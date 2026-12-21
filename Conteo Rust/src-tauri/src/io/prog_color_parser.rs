@@ -663,8 +663,29 @@ pub fn parse_archivo_programacion_con_colores(
             continue;
         }
 
-        // Extraer leyenda de días (filas 3..=12, cols 1..=4)
+        // Extraer leyenda de días (filas 3..=12, cols 1..=4) y columna "LIDER DE TURNO" por día (ej. D4="LIDER DE TURNO", D5=DNI del líder de Lunes)
+        let col_lider_turno = cells
+            .iter()
+            .filter(|c| (3..=6).contains(&c.row) && (1..=6).contains(&c.col))
+            .find_map(|c| {
+                let txt = c.text.as_deref()?;
+                let norm: String = txt
+                    .chars()
+                    .map(|ch| match ch {
+                        'í' | 'Í' => 'I',
+                        _ => ch.to_ascii_uppercase(),
+                    })
+                    .collect();
+                if norm.contains("LIDER") && norm.contains("TURNO") {
+                    Some(c.col)
+                } else {
+                    None
+                }
+            })
+            .unwrap_or(4);
+
         let mut leyenda: HashMap<String, (&'static str, NaiveDate)> = HashMap::new();
+        let mut lider_por_dia: HashMap<&'static str, String> = HashMap::new();
         for c in &cells {
             if (3..=12).contains(&c.row) && (1..=4).contains(&c.col) {
                 if let Some(ref txt) = c.text {
@@ -683,6 +704,22 @@ pub fn parse_archivo_programacion_con_colores(
                                 dia_norm,
                                 fecha_lunes + Duration::days(offset),
                             ));
+                        }
+                        // Leer LIDER DE TURNO asignado a este día (misma fila, col D / col_lider_turno)
+                        if let Some(lt_cell) = cells.iter().find(|x| x.row == c.row && x.col == col_lider_turno) {
+                            let lt_raw = if let Some(n) = lt_cell.num {
+                                if n > 0.0 { (n.round() as i64).to_string() } else { String::new() }
+                            } else {
+                                lt_cell.text.as_deref().unwrap_or("").trim().to_string()
+                            };
+                            if !lt_raw.is_empty() && !matches!(lt_raw.as_str(), "0" | "-" | "--" | "N/A" | "NA") {
+                                let resolved = dni_lookup
+                                    .get(&lt_raw)
+                                    .map(|d| d.nombre_completo.clone())
+                                    .filter(|s| !s.trim().is_empty())
+                                    .unwrap_or(lt_raw);
+                                lider_por_dia.insert(dia_norm, resolved);
+                            }
                         }
                     }
                 }
@@ -883,6 +920,12 @@ pub fn parse_archivo_programacion_con_colores(
                     .unwrap_or_else(|| "No".to_string());
                 let tiene_equipo = dni_info.map(|d| d.tiene_equipo).unwrap_or(false);
 
+                // Priorizar LIDER DE TURNO asignado al día (columna D de la leyenda) sobre el encabezado estático B2
+                let lider_row = lider_por_dia
+                    .get(dia_prog)
+                    .cloned()
+                    .unwrap_or_else(|| lider_modulo.clone());
+
                 out_rows.push(ProgramacionRow {
                     semana: Some(format!("Sem {}", sem_val)),
                     semana_num: Some(sem_val),
@@ -899,7 +942,7 @@ pub fn parse_archivo_programacion_con_colores(
                     dia_programado: Some(dia_prog.to_string()),
                     fecha_programada: Some(fecha_prog.format("%Y-%m-%d").to_string()),
                     fill_rgb: cell_lab.fill_rgb.clone(),
-                    lider_modulo: Some(lider_modulo.clone()),
+                    lider_modulo: Some(lider_row),
                     origen: Some(origen.to_string()),
                     cargo,
                     equipo: Some(equipo),
