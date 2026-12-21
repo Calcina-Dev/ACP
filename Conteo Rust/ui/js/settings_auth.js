@@ -623,7 +623,11 @@ function renderSettingsBody() {
 
   const isProdMode = cfg.entorno_default === "produccion";
   body.innerHTML = `
-    <div style="display:flex; justify-content:flex-end; margin-bottom:10px;">
+    <div style="display:flex; align-items:center; justify-content:space-between; gap:10px; margin-bottom:10px; flex-wrap:wrap;">
+      <div style="display:flex; align-items:center; gap:8px;">
+        <button type="button" id="btn_cfg_check_update" class="rust-btn-sm">Buscar actualizaciones</button>
+        <span id="cfg_update_status" style="font-size:11.5px; color:#64748b;"></span>
+      </div>
       <button type="button" id="btn_relaunch_wizard" class="rust-btn-sm">Usar Asistente Paso a Paso</button>
     </div>
 
@@ -672,6 +676,34 @@ function renderSettingsBody() {
       CFG_STATE.config.entorno_default = swProd.checked ? "produccion" : "test";
       CFG_STATE.activeTab = swProd.checked ? "prod" : "test";
       renderSettingsBody();
+    };
+  }
+
+  const btnCheckUpd = document.getElementById("btn_cfg_check_update");
+  const lblUpdStatus = document.getElementById("cfg_update_status");
+  if (btnCheckUpd) {
+    btnCheckUpd.onclick = async () => {
+      if (typeof window.checkAppUpdate !== "function") return;
+      btnCheckUpd.disabled = true;
+      btnCheckUpd.textContent = "Buscando...";
+      if (lblUpdStatus) {
+        lblUpdStatus.style.color = "#64748b";
+        lblUpdStatus.textContent = "Consultando GitHub Releases...";
+      }
+      const res = await window.checkAppUpdate(true);
+      btnCheckUpd.disabled = false;
+      btnCheckUpd.textContent = "Buscar actualizaciones";
+      if (!lblUpdStatus) return;
+      if (!res || !res.ok) {
+        lblUpdStatus.style.color = "#b91c1c";
+        lblUpdStatus.textContent = "No se pudo consultar (sin conexión).";
+      } else if (res.hasUpdate) {
+        lblUpdStatus.style.color = "#047857";
+        lblUpdStatus.textContent = `Nueva versión v${res.info.latest_version} disponible.`;
+      } else {
+        lblUpdStatus.style.color = "#047857";
+        lblUpdStatus.textContent = `✓ Ya tienes la última versión${res.currentVersion ? " (v" + res.currentVersion + ")" : ""}.`;
+      }
     };
   }
 
