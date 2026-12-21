@@ -271,7 +271,7 @@ async function renderDatosTab() {
   body.innerHTML = `
     <div class="rust-table-toolbar">
       <input id="datos_search" class="rust-search-input" placeholder="Buscar DNI, evaluador, variedad, observación..." value="${esc(STATE.search)}" />
-      <span style="font-size:12px;color:#64748b;">Clic en cualquier fila para ver tendencia histórica o editar · ${data.total_rows.toLocaleString()} registros</span>
+      <span style="font-size:12px;color:#64748b;">Clic en cualquier fila para ver detalle y fecha/hora de subida · ${data.total_rows.toLocaleString()} registros</span>
     </div>
     <div id="datos_tbl_slot"></div>
     <div class="rust-pager">
@@ -294,7 +294,7 @@ async function renderDatosTab() {
         Number(r.Valvula || 0),
         String(r["Tipo de Evaluación"] || "").toLowerCase().includes("flor"),
         r.row_id,
-        "Edición Datos"
+        "Detalle Datos"
       ),
   });
 
@@ -1471,14 +1471,24 @@ async function openTendenciaModal(modulo, turno, valvula, esFlores, focusRowId, 
     modoModal === "fase1" ||
     (modoModal !== "fase2" &&
       STATE.vista === "general" &&
-      ["Sobrante", "Fuera de Fecha", "Eval. No Asignado", "Ubicación Inválida", "Variedad Inválida", "Válvula sin Programación", "Sin Muestra Programada", "Sin Líder de Turno", "Día Futuro", "Reevaluado en Otro Día", "Sin Fecha Registro/Subida", "Edición Datos"].includes(categoriaError));
+      ["Sobrante", "Fuera de Fecha", "Eval. No Asignado", "Ubicación Inválida", "Variedad Inválida", "Válvula sin Programación", "Sin Muestra Programada", "Sin Líder de Turno", "Día Futuro", "Reevaluado en Otro Día", "Sin Fecha Registro/Subida", "Edición Datos", "Detalle Datos"].includes(categoriaError));
 
   const isDigModal = !isFase1Modal && categoriaError === "Digitación";
   const isMalaModal = !isFase1Modal && categoriaError === "Mala Evaluación";
   const isDupModal = !isFase1Modal && categoriaError === "Duplicidad";
 
+  const isDetalleDatos = isFase1Modal && categoriaError === "Detalle Datos";
+
   const titleEl = document.getElementById("modal_tend_title");
-  if (isFase1Modal) {
+  if (isDetalleDatos) {
+    const labCls = esFlores ? "is-flores" : "is-fases";
+    titleEl.innerHTML = `
+      <span class="dig-modal-title-row" style="display:inline-flex;align-items:center;gap:8px;flex-wrap:wrap;">
+        <span class="dig-modal-title">Detalle de Registro · M${esc(payload.modulo)}-T${payload.turno}-V${payload.valvula}</span>
+        ${payload.variedad ? `<span class="dig-modal-var-pill">${esc(payload.variedad)}</span>` : ""}
+        <span class="dig-modal-labor-pill ${labCls}">${esc(payload.labor)}</span>
+      </span>`;
+  } else if (isFase1Modal) {
     titleEl.textContent = `Corrección Fase 1 (${categoriaError || "Registro"}) — M${payload.modulo} · T${payload.turno} · V${payload.valvula}`;
   } else {
     const pref = isDigModal
@@ -1786,8 +1796,8 @@ async function openTendenciaModal(modulo, turno, valvula, esFlores, focusRowId, 
     }
 
     const isReadOnlySummary =
-      isFase1Modal && ["Eval. No Asignado", "Fuera de Fecha"].includes(categoriaError || "");
-    // Paridad Conteo R: Digitación y Mala Evaluación no eliminan registros; Duplicidad / Datos BD / F1 Sobrante sí permiten eliminar
+      isFase1Modal && ["Eval. No Asignado", "Fuera de Fecha", "Detalle Datos"].includes(categoriaError || "");
+    // Paridad Conteo R: Digitación y Mala Evaluación no eliminan registros; Duplicidad / F1 Sobrante sí permiten eliminar
     const allowDeleteInModal = !isReadOnlySummary && !isDigModal && !isMalaModal;
     const saveBtn = document.getElementById("btn_modal_save");
 
@@ -1809,7 +1819,156 @@ async function openTendenciaModal(modulo, turno, valvula, esFlores, focusRowId, 
            </div>`
         : "";
 
-    if (isFase1Modal) {
+    if (isDetalleDatos) {
+      const extractTime = (s) => {
+        const str = String(s || "").trim();
+        const m = str.match(/\d{2}:\d{2}(:\d{2})?/);
+        return m ? m[0] : "—";
+      };
+      const fmtFullTs = (s) => {
+        const str = String(s || "").trim();
+        return str || "Sin registro";
+      };
+      const mues = Math.max(1, Number(row.Muestra || 0));
+      const totOrg = Number(row["TOTAL ORGANOS"] ?? 0);
+      const orgPl = (totOrg / mues).toFixed(1);
+      const fSubRaw = row["Fecha Subida"] || row["Fecha de Subida"] || "";
+      const fEvalRaw = row["Evaluación Fecha"] || "";
+      const obsTxt = String(row["Observación"] || "").trim();
+
+      const organItems = esFlores
+        ? [
+            { lbl: "Botones", val: row["Botones Florales"] ?? 0 },
+            { lbl: "Flores", val: row.Flores ?? 0 },
+            { lbl: "Yemas", val: row["Yemas Hinchadas"] ?? 0 },
+          ]
+        : [
+            { lbl: "B. Peq.", val: row["Bayas Pequeñas"] ?? 0 },
+            { lbl: "B. Verdes", val: row["Bayas Grandes Verdes"] ?? 0 },
+            { lbl: "Fase 1", val: row["Fase 1"] ?? 0 },
+            { lbl: "Fase 2", val: row["Fase 2"] ?? 0 },
+            { lbl: "Cremas", val: row["Bayas Cremas"] ?? 0 },
+            { lbl: "Maduras", val: row["Bayas Maduras"] ?? 0 },
+          ];
+
+      const pillsHtml =
+        payload.filas_actuales.length > 1
+          ? `<div class="ek-det-pills">
+              ${payload.filas_actuales
+                .map(
+                  (pt) =>
+                    `<button type="button" class="ek-det-pill ${pt.row_id === row.row_id ? "is-active" : ""}" data-switch-row="${pt.row_id}">
+                      <span>Punto ${pt.Punto ?? "-"}</span>
+                      <span class="ek-det-pill-sub">${esc(extractTime(pt["Fecha Subida"] || pt["Fecha de Subida"]))}</span>
+                    </button>`
+                )
+                .join("")}
+            </div>`
+          : "";
+
+      const summaryRowsHtml = payload.filas_actuales
+        .map((pt) => {
+          const isSel = pt.row_id === row.row_id;
+          const pMues = Math.max(1, Number(pt.Muestra || 0));
+          const pTot = Number(pt["TOTAL ORGANOS"] ?? 0);
+          const pSub = pt["Fecha Subida"] || pt["Fecha de Subida"] || "";
+          const pEvalH = extractTime(pt["Evaluación Fecha"]);
+          return `<tr class="${isSel ? "is-selected" : ""}" data-switch-row="${pt.row_id}" style="cursor:pointer;">
+            <td><b>P${pt.Punto ?? "-"}</b></td>
+            <td style="font-variant-numeric:tabular-nums;">${esc(pt.Fecha || "—")}</td>
+            <td style="font-variant-numeric:tabular-nums;color:#475569;">${esc(pEvalH)}</td>
+            <td style="font-variant-numeric:tabular-nums;font-weight:600;color:#0f172a;">${esc(pSub || "—")}</td>
+            <td>${esc(pt.Nombres || "—")}</td>
+            <td style="text-align:right;font-variant-numeric:tabular-nums;">${pt.Muestra ?? 0}</td>
+            <td style="text-align:right;font-weight:700;font-variant-numeric:tabular-nums;">${pTot}</td>
+            <td style="text-align:right;color:#2563eb;font-weight:600;font-variant-numeric:tabular-nums;">${(pTot / pMues).toFixed(1)}</td>
+          </tr>`;
+        })
+        .join("");
+
+      ed.innerHTML = `
+        <div class="ek-det-shell">
+          <div class="ek-det-top">
+            <div>
+              <div class="ek-det-kicker">Vista de solo lectura · ${esc(row.Semana || "")} ${row.Dia ? "· " + esc(row.Dia) : ""}</div>
+              <div class="ek-det-heading">Punto ${row.Punto ?? "-"} · ${esc(row.Nombres || "—")} <span class="ek-det-dni">DNI ${esc(row.DNI || "—")}</span></div>
+            </div>
+            ${pillsHtml}
+          </div>
+
+          <div class="ek-det-grid">
+            <div class="ek-det-card is-highlight">
+              <div class="ek-det-lbl">Fecha y Hora de Subida</div>
+              <div class="ek-det-val-lg">${esc(fmtFullTs(fSubRaw))}</div>
+              <div class="ek-det-sub">Registro en servidor / reporte</div>
+            </div>
+            <div class="ek-det-card">
+              <div class="ek-det-lbl">Evaluación en Campo</div>
+              <div class="ek-det-val-lg">${esc(fEvalRaw || row.Fecha || "—")}</div>
+              <div class="ek-det-sub">Fecha: ${esc(row.Fecha || "—")} · Hora: ${esc(extractTime(fEvalRaw))}</div>
+            </div>
+            <div class="ek-det-card">
+              <div class="ek-det-lbl">Ubicación y Variedad</div>
+              <div class="ek-det-val-lg">M${esc(row.Modulo || payload.modulo)} · T${row.Turno ?? payload.turno} · V${row.Valvula ?? payload.valvula}</div>
+              <div class="ek-det-sub">${esc(row.VARIEDAD || payload.variedad || "—")} · Muestra: ${row.Muestra ?? 0} pl.</div>
+            </div>
+            <div class="ek-det-card">
+              <div class="ek-det-lbl">Resumen de Conteo</div>
+              <div class="ek-det-val-lg">${totOrg} <span class="ek-det-unit">órg.</span></div>
+              <div class="ek-det-sub">Promedio: <b>${orgPl} órg./planta</b></div>
+            </div>
+          </div>
+
+          <div class="ek-det-organs">
+            <div class="ek-det-section-title">Desglose por estadio (${esc(payload.labor)})</div>
+            <div class="ek-det-organ-strip">
+              ${organItems
+                .map(
+                  (it) => `<div class="ek-det-organ-cell">
+                    <span class="ek-det-organ-lbl">${esc(it.lbl)}</span>
+                    <span class="ek-det-organ-val">${it.val}</span>
+                  </div>`
+                )
+                .join("")}
+              <div class="ek-det-organ-cell is-total">
+                <span class="ek-det-organ-lbl">Total</span>
+                <span class="ek-det-organ-val">${totOrg}</span>
+              </div>
+            </div>
+          </div>
+
+          ${
+            obsTxt
+              ? `<div class="ek-det-obs"><span>Observación:</span> ${esc(obsTxt)}</div>`
+              : ""
+          }
+
+          ${
+            payload.filas_actuales.length > 1
+              ? `<div class="ek-det-table-block">
+                  <div class="ek-det-section-title">Todos los puntos de M${esc(payload.modulo)}-T${payload.turno}-V${payload.valvula} (${payload.filas_actuales.length})</div>
+                  <div class="ek-f1-table-wrap" style="margin:0;">
+                    <table class="ek-f1-table">
+                      <thead>
+                        <tr>
+                          <th>Pto</th>
+                          <th>Fecha</th>
+                          <th>Hora Eval.</th>
+                          <th>Fecha y Hora Subida</th>
+                          <th>Evaluador</th>
+                          <th style="text-align:right;">Mues.</th>
+                          <th style="text-align:right;">Tot. Órg.</th>
+                          <th style="text-align:right;">Órg/Pl</th>
+                        </tr>
+                      </thead>
+                      <tbody>${summaryRowsHtml}</tbody>
+                    </table>
+                  </div>
+                </div>`
+              : ""
+          }
+        </div>`;
+    } else if (isFase1Modal) {
       // Contar repeticiones por número de punto para marcar visualmente qué está duplicado
       const ptoCounts = {};
       payload.filas_actuales.forEach((pt) => {
@@ -1842,7 +2001,7 @@ async function openTendenciaModal(modulo, turno, valvula, esFlores, focusRowId, 
               ? `<span class="rust-pill sev-media">Rep. (${cnt}×)</span>`
               : `<span class="rust-pill sev-baja">Único</span>`;
           const horaEval = extractTime(pt["Evaluación Fecha"]);
-          const horaSub = extractTime(pt["Fecha de Subida"]);
+          const horaSub = extractTime(pt["Fecha Subida"] || pt["Fecha de Subida"]);
           const organCells = esFlores
             ? `<td style="text-align:right;">${pt["Botones Florales"] ?? 0}</td>
                <td style="text-align:right;">${pt.Flores ?? 0}</td>
@@ -1918,7 +2077,7 @@ async function openTendenciaModal(modulo, turno, valvula, esFlores, focusRowId, 
             ? `<div class="ek-kv-card">
                 <div class="ek-kv-row"><div class="ek-kv-key">Válvula / Variedad</div><div class="ek-kv-val"><span class="ek-kv-code">M${esc(payload.modulo)}-T${payload.turno}-V${payload.valvula} · ${esc(row.VARIEDAD || payload.variedad || "—")}</span></div></div>
                 <div class="ek-kv-row"><div class="ek-kv-key">Evaluador que subió</div><div class="ek-kv-val"><b>${esc(row.Nombres || "—")}</b><span class="ek-kv-hint">DNI ${esc(row.DNI || "—")}</span></div></div>
-                <div class="ek-kv-row"><div class="ek-kv-key">Fecha Eval. / Subida</div><div class="ek-kv-val"><span>${esc(row.Fecha || "—")}</span><span class="ek-kv-hint">Subida: ${esc(row["Fecha de Subida"] || "—")}</span></div></div>
+                <div class="ek-kv-row"><div class="ek-kv-key">Fecha Eval. / Subida</div><div class="ek-kv-val"><span>${esc(row.Fecha || "—")}</span><span class="ek-kv-hint">Subida: ${esc(row["Fecha Subida"] || row["Fecha de Subida"] || "—")}</span></div></div>
                 <div class="ek-kv-row"><div class="ek-kv-key">Observación</div><div class="ek-kv-val"><span>${esc(row["Observación"] || "—")}</span></div></div>
               </div>`
             : `<div class="ek-f1-editor-card">
