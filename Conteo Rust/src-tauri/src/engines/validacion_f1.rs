@@ -203,10 +203,127 @@ pub fn filtrar_prog_con_corte(
         .collect()
 }
 
+fn es_lider_valido(s: &str) -> bool {
+    let t = s.trim();
+    if t.is_empty() {
+        return false;
+    }
+    let low = t.to_lowercase();
+    !matches!(
+        low.as_str(),
+        "no asignado" | "no especificado" | "sin líder" | "sin lider" | "sin asignar" | "-" | "—"
+    )
+}
+
+fn modulo_base(m: &str) -> &str {
+    m.split('.').next().unwrap_or(m).trim()
+}
+
+fn build_lider_by_mod(
+    prog_context: &[ProgramacionRow],
+    sem_eval: i32,
+    master_dni: &HashMap<String, DniInfo>,
+) -> HashMap<String, String> {
+    let mut exact: HashMap<String, (i32, String)> = HashMap::new();
+    let mut base: HashMap<String, (i32, String)> = HashMap::new();
+
+    // Tier 1 & 2: TODAS las labores de la programación (no solo Conteo de Flores/Fases),
+    // priorizando exactamente la semana evaluada (`sem_eval`) y luego la semana más reciente.
+    for p in prog_context {
+        let Some(ref m_raw) = p.modulo else { continue };
+        let m = m_raw.trim();
+        if m.is_empty() {
+            continue;
+        }
+        let Some(ref lid_raw) = p.lider_modulo else { continue };
+        let lid = lid_raw.trim();
+        if !es_lider_valido(lid) {
+            continue;
+        }
+        let sem_p = p.semana_num.unwrap_or(0);
+        // Prioridad: coincidencia exacta con sem_eval gana siempre (peso 10000); si no, semana más reciente.
+        let score = if sem_p == sem_eval { 10_000 } else { sem_p };
+
+        let update = |map: &mut HashMap<String, (i32, String)>, key: String| {
+            map.entry(key)
+                .and_modify(|e| {
+                    if score > e.0 {
+                        *e = (score, lid.to_string());
+                    }
+                })
+                .or_insert_with(|| (score, lid.to_string()));
+        };
+        update(&mut exact, m.to_string());
+        let mb = modulo_base(m);
+        if mb != m && !mb.is_empty() {
+            update(&mut base, mb.to_string());
+        }
+    }
+
+    let mut out: HashMap<String, String> = exact
+        .into_iter()
+        .map(|(k, (_, v))| (k, v))
+        .collect();
+    for (k, (_, v)) in base {
+        out.entry(k).or_insert(v);
+    }
+
+    // Tier 3: fallback desde hoja DNI (Cargo == Lider) para módulos sin ninguna fila en programación
+    for info in master_dni.values() {
+        let cg = info.cargo.to_lowercase();
+        if !(cg.contains("lider") || cg.contains("líder")) {
+            continue;
+        }
+        let nom = info.nombre_completo.trim();
+        if !es_lider_valido(nom) {
+            continue;
+        }
+        let mod_raw = info.modulo_asignado.trim();
+        if mod_raw.is_empty() {
+            continue;
+        }
+        for tok in mod_raw.split(|c: char| c == '-' || c == ',' || c == '/' || c.is_whitespace()) {
+            let t = tok.trim();
+            if t.is_empty() || !t.chars().next().map(|c| c.is_ascii_digit()).unwrap_or(false) {
+                continue;
+            }
+            out.entry(t.to_string()).or_insert_with(|| nom.to_string());
+            let tb = modulo_base(t);
+            if tb != t && !tb.is_empty() {
+                out.entry(tb.to_string()).or_insert_with(|| nom.to_string());
+            }
+        }
+    }
+
+    out
+}
+
+fn resolver_lider(
+    opt_lid: Option<&str>,
+    modulo: &str,
+    lider_by_mod: &HashMap<String, String>,
+) -> String {
+    if let Some(s) = opt_lid {
+        if es_lider_valido(s) {
+            return s.trim().to_string();
+        }
+    }
+    let m = modulo.trim();
+    if let Some(l) = lider_by_mod.get(m) {
+        return l.clone();
+    }
+    let mb = modulo_base(m);
+    if let Some(l) = lider_by_mod.get(mb) {
+        return l.clone();
+    }
+    "No asignado".to_string()
+}
+
 /// Ejecuta todas las validaciones de Fase 1 (Faltante + secuencia, Sobrante, Ubicación/Variedad/Reevaluado/Futuro, Fuera de Fecha 17:30/18:30, Eval. No Asignado y Resumen).
 pub fn calcular_validacion_f1(
     datos: &[ConteoBdRow],
     prog_all: &[ProgramacionRow],
+    prog_context: &[ProgramacionRow],
     filters: &MasterFilters,
     kmz_valvulas: &HashMap<String, HashSet<String>>,
     master_dni: &HashMap<String, DniInfo>,
@@ -232,7 +349,11 @@ pub fn calcular_validacion_f1(
     type Key5 = (String, i32, i32, String, String);
     let mut prog_by_key: HashMap<Key5, Vec<&ProgramacionRow>> = HashMap::new();
     let mut prog_vars_by_mtv: HashMap<(String, i32, i32), HashSet<String>> = HashMap::new();
-    let mut lider_by_mod: HashMap<String, String> = HashMap::new();
+    let lider_by_mod = build_lider_by_mod(
+        if prog_context.is_empty() { prog_all } else { prog_context },
+        sem_eval,
+        master_dni,
+    );
     for p in &prog_eval_all {
         let m_s = p.modulo.clone().unwrap_or_default();
         let t_i = p.turno.unwrap_or(0);
@@ -242,11 +363,6 @@ pub fn calcular_validacion_f1(
         prog_by_key.entry(k).or_default().push(p);
         if !var_k.is_empty() {
             prog_vars_by_mtv.entry((m_s.clone(), t_i, v_i)).or_default().insert(var_k);
-        }
-        if let Some(ref lid) = p.lider_modulo {
-            if !lid.trim().is_empty() {
-                lider_by_mod.entry(m_s).or_insert_with(|| lid.trim().to_string());
-            }
         }
     }
 
@@ -324,7 +440,7 @@ pub fn calcular_validacion_f1(
                     labor: k.4.clone(),
                     dni_programado: p.dni_o_codigo.clone().unwrap_or_default(),
                     evaluador_programado: p.trabajador.clone().unwrap_or_default(),
-                    lider_modulo: p.lider_modulo.clone().unwrap_or_else(|| "No asignado".to_string()),
+                    lider_modulo: resolver_lider(p.lider_modulo.as_deref(), &k.0, &lider_by_mod),
                     pts_programados: pts_prog,
                     pts_ejecutados: pts_exec,
                     pts_faltantes: (pts_prog - pts_exec).max(0),
@@ -346,7 +462,7 @@ pub fn calcular_validacion_f1(
                 labor: k.4.clone(),
                 dni_programado: p.dni_o_codigo.clone().unwrap_or_default(),
                 evaluador_programado: p.trabajador.clone().unwrap_or_default(),
-                lider_modulo: p.lider_modulo.clone().unwrap_or_else(|| "No asignado".to_string()),
+                lider_modulo: resolver_lider(p.lider_modulo.as_deref(), &k.0, &lider_by_mod),
                 pts_programados: 0,
                 pts_ejecutados: 0,
                 pts_faltantes: 1,
@@ -392,7 +508,7 @@ pub fn calcular_validacion_f1(
                 labor: k.4.clone(),
                 dni_programado: p0.dni_o_codigo.clone().unwrap_or_default(),
                 evaluador_programado: p0.trabajador.clone().unwrap_or_default(),
-                lider_modulo: p0.lider_modulo.clone().unwrap_or_else(|| "No asignado".to_string()),
+                lider_modulo: resolver_lider(p0.lider_modulo.as_deref(), &k.0, &lider_by_mod),
                 pts_programados: pts_prog,
                 pts_ejecutados: pts_exec,
                 pts_faltantes: (pts_prog - pts_exec).max(0),
@@ -436,11 +552,14 @@ pub fn calcular_validacion_f1(
                 .collect::<HashSet<_>>()
                 .into_iter()
                 .collect();
-            let lid = plist[0]
-                .lider_modulo
-                .clone()
-                .filter(|s| !s.trim().is_empty())
-                .unwrap_or_else(|| "No asignado".to_string());
+            let row_sem = rows.first().and_then(|r| r.semana_num());
+            let p_sobr = plist
+                .iter()
+                .copied()
+                .filter(|p| row_sem.map(|s| p.semana_num == Some(s)).unwrap_or(true))
+                .max_by_key(|p| p.fecha_programada.as_deref().and_then(extraer_solo_fecha))
+                .unwrap_or(plist[0]);
+            let lid = resolver_lider(p_sobr.lider_modulo.as_deref(), &k.0, &lider_by_mod);
             sobrante.push(SobranteRow {
                 semana: rows[0].semana.clone().unwrap_or_else(|| format!("Sem {}", sem_eval)),
                 modulo: k.0.clone(),
@@ -634,23 +753,34 @@ pub fn calcular_validacion_f1(
             continue;
         };
 
-    // Seleccionar la programación más relevante si hay múltiples entradas para la misma válvula:
-        // priorizar la que coincide con el DNI del evaluador o la fecha programada más tardía.
+        // Seleccionar la programación más relevante si hay múltiples entradas para la misma válvula:
+        // primero acotar a la misma semana de la evaluación (si aplica), luego priorizar DNI coincidente o fecha más tardía.
         let dni_exec_tmp = r.dni.as_deref().unwrap_or("").trim();
-        let p0 = plist
+        let r_sem = r.semana_num();
+        let plist_sem: Vec<&ProgramacionRow> = if let Some(rs) = r_sem {
+            let m: Vec<&ProgramacionRow> = plist
+                .iter()
+                .copied()
+                .filter(|p| p.semana_num == Some(rs))
+                .collect();
+            if m.is_empty() { plist.clone() } else { m }
+        } else {
+            plist.clone()
+        };
+        let p0 = plist_sem
             .iter()
             .copied()
             .find(|p| p.dni_o_codigo.as_deref().map(|d| d.trim()) == Some(dni_exec_tmp))
             .or_else(|| {
-                plist
+                plist_sem
                     .iter()
                     .copied()
                     .max_by_key(|p| p.fecha_programada.as_deref().and_then(extraer_solo_fecha))
             })
-            .unwrap_or(plist[0]);
+            .unwrap_or(plist_sem[0]);
 
         // Si el líder programó la válvula pero dejó M. flores / M. fases vacío, contar como error de Líder ("Sin Muestra Programada")
-        if plist.iter().filter_map(|p| pts_prog_definidos(p)).next().is_none() {
+        if plist_sem.iter().filter_map(|p| pts_prog_definidos(p)).next().is_none() {
             valv_futuro.push(ValvSinProgRow {
                 row_id,
                 semana: r.semana.clone().unwrap_or_default(),
@@ -664,11 +794,7 @@ pub fn calcular_validacion_f1(
                 labor: k.4.clone(),
                 dni: r.dni.clone().unwrap_or_default(),
                 nombres: r.nombres.clone().unwrap_or_default(),
-                lider_modulo: p0
-                    .lider_modulo
-                    .clone()
-                    .filter(|s| !s.trim().is_empty())
-                    .unwrap_or_default(),
+                lider_modulo: resolver_lider(p0.lider_modulo.as_deref(), &k.0, &lider_by_mod),
                 tipo_incidencia: "Sin Muestra Programada".to_string(),
                 detalle: "Ejecutado con programación sin muestras definidas (M. flores / M. fases vacío)".to_string(),
             });
@@ -707,11 +833,7 @@ pub fn calcular_validacion_f1(
             }
         }
 
-        let lider_mod = p0
-            .lider_modulo
-            .clone()
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or_else(|| "No asignado".to_string());
+        let lider_mod = resolver_lider(p0.lider_modulo.as_deref(), &k.0, &lider_by_mod);
 
         // Regla ACP Fuera de Fecha: corte 17:30 (Con Equipo) o 18:30 (Sin Equipo), formato exacto R (+X min / +Xh YYm)
         if let Some(fp) = f_prog_d {
@@ -788,7 +910,7 @@ pub fn calcular_validacion_f1(
 
         // Regla Evaluador No Asignado (paridad 1:1 con `programaciones_engine.R:4605-4620`)
         let dni_exec = r.dni.as_deref().unwrap_or("").trim();
-        let dnis_prog: Vec<&str> = plist
+        let dnis_prog: Vec<&str> = plist_sem
             .iter()
             .filter_map(|p| p.dni_o_codigo.as_deref())
             .map(|s| s.trim())
@@ -840,17 +962,23 @@ pub fn calcular_validacion_f1(
     // 6. RESUMEN FASE 1 POR EVALUADOR
     let mut res_map: HashMap<String, ResumenF1Row> = HashMap::new();
     let mut mods_map: HashMap<String, HashSet<String>> = HashMap::new();
+    let mut liders_map: HashMap<String, std::collections::BTreeSet<String>> = HashMap::new();
 
     fn touch<'a>(
         res_map: &'a mut HashMap<String, ResumenF1Row>,
         mods_map: &mut HashMap<String, HashSet<String>>,
+        liders_map: &mut HashMap<String, std::collections::BTreeSet<String>>,
         dni: &str,
         nom: &str,
         m: &str,
+        lid: &str,
     ) -> &'a mut ResumenF1Row {
         let key = if dni.is_empty() { nom.to_string() } else { dni.to_string() };
         if !m.is_empty() {
             mods_map.entry(key.clone()).or_default().insert(m.to_string());
+        }
+        if es_lider_valido(lid) {
+            liders_map.entry(key.clone()).or_default().insert(lid.trim().to_string());
         }
         res_map.entry(key).or_insert_with(|| ResumenF1Row {
             dni: dni.to_string(),
@@ -868,9 +996,8 @@ pub fn calcular_validacion_f1(
     }
 
     for f in &faltante {
-        let r = touch(&mut res_map, &mut mods_map, &f.dni_programado, &f.evaluador_programado, &f.modulo);
+        let r = touch(&mut res_map, &mut mods_map, &mut liders_map, &f.dni_programado, &f.evaluador_programado, &f.modulo, &f.lider_modulo);
         r.faltantes += 1;
-        if r.lider_modulo.is_empty() && !f.lider_modulo.is_empty() { r.lider_modulo = f.lider_modulo.clone(); }
     }
     for s in &sobrante {
         let k = (s.modulo.clone(), s.turno, s.valvula, normalizar_variedad_clave(&s.variedad), s.labor.clone());
@@ -881,25 +1008,18 @@ pub fn calcular_validacion_f1(
                 let nom = r.nombres.as_deref().unwrap_or("").trim();
                 let ek = if dni.is_empty() { nom.to_string() } else { dni.to_string() };
                 if seen_evals.insert(ek) {
-                    let row_res = touch(&mut res_map, &mut mods_map, dni, nom, &s.modulo);
+                    let row_res = touch(&mut res_map, &mut mods_map, &mut liders_map, dni, nom, &s.modulo, &s.lider_modulo);
                     row_res.sobrantes += 1;
-                    if row_res.lider_modulo.is_empty() && !s.lider_modulo.is_empty() { row_res.lider_modulo = s.lider_modulo.clone(); }
                 }
             }
         }
     }
     for ff in &fuera_fecha {
-        let r = touch(&mut res_map, &mut mods_map, &ff.dni, &ff.nombres, &ff.modulo);
+        let r = touch(&mut res_map, &mut mods_map, &mut liders_map, &ff.dni, &ff.nombres, &ff.modulo, &ff.lider_modulo);
         r.fuera_fecha += 1;
-        if r.lider_modulo.is_empty() && !ff.lider_modulo.is_empty() { r.lider_modulo = ff.lider_modulo.clone(); }
     }
     for vs in &mut valv_futuro {
-        if vs.lider_modulo.is_empty() {
-            vs.lider_modulo = lider_by_mod
-                .get(&vs.modulo)
-                .cloned()
-                .unwrap_or_else(|| "No asignado".to_string());
-        }
+        vs.lider_modulo = resolver_lider(Some(&vs.lider_modulo), &vs.modulo, &lider_by_mod);
     }
     for vs in &valv_futuro {
         // "Válvula sin Programación" y "Sin Muestra Programada" corresponden a errores de Líderes (Bloque 02), no a ejecución de evaluadores
@@ -909,11 +1029,8 @@ pub fn calcular_validacion_f1(
         ) {
             continue;
         }
-        let r = touch(&mut res_map, &mut mods_map, &vs.dni, &vs.nombres, &vs.modulo);
+        let r = touch(&mut res_map, &mut mods_map, &mut liders_map, &vs.dni, &vs.nombres, &vs.modulo, &vs.lider_modulo);
         r.valv_sin_prog += 1;
-        if r.lider_modulo.is_empty() && !vs.lider_modulo.is_empty() && vs.lider_modulo != "No asignado" {
-            r.lider_modulo = vs.lider_modulo.clone();
-        }
     }
     for (k, row) in &mut res_map {
         row.total_incidencias =
@@ -922,12 +1039,19 @@ pub fn calcular_validacion_f1(
             let mut v: Vec<String> = ms.iter().cloned().collect();
             v.sort();
             row.modulos = v.join(", ");
-            if row.lider_modulo.is_empty() {
-                if let Some(first_m) = v.first() {
-                    if let Some(l) = lider_by_mod.get(first_m) {
-                        row.lider_modulo = l.clone();
+            let entry = liders_map.entry(k.clone()).or_default();
+            if entry.is_empty() {
+                for m_item in &v {
+                    let resolved = resolver_lider(None, m_item, &lider_by_mod);
+                    if es_lider_valido(&resolved) {
+                        entry.insert(resolved);
                     }
                 }
+            }
+        }
+        if let Some(lids) = liders_map.get(k) {
+            if !lids.is_empty() {
+                row.lider_modulo = lids.iter().cloned().collect::<Vec<_>>().join(" / ");
             }
         }
         if row.lider_modulo.is_empty() {

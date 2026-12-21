@@ -388,6 +388,7 @@ fn get_validacion_f1(
     Ok(calcular_validacion_f1(
         &datos,
         &prog,
+        &st.prog_bundle.data,
         &filters,
         &st.kmz_valvulas,
         &st.master_dni,
@@ -447,7 +448,7 @@ fn get_evaluadores(
     let prog = st.filtrar_prog(&filters);
     let umbral = filters.umbral_mala_eval.unwrap_or(30.0);
 
-    let f1 = calcular_validacion_f1(&datos, &prog, &filters, &st.kmz_valvulas, &st.master_dni);
+    let f1 = calcular_validacion_f1(&datos, &prog, &st.prog_bundle.data, &filters, &st.kmz_valvulas, &st.master_dni);
     let base_fl = st.get_baseline(true);
     let base_fa = st.get_baseline(false);
     let f2_fl = calcular_auditoria_f2_con_baseline(&datos, &st.bd_hist, &prog, true, umbral, &base_fl);
@@ -1236,7 +1237,7 @@ mod integration_tests {
         let t1 = Instant::now();
         let datos = st.filtrar_bd(&filters);
         let prog = st.filtrar_prog(&filters);
-        let f1 = calcular_validacion_f1(&datos, &prog, &filters, &st.kmz_valvulas, &st.master_dni);
+        let f1 = calcular_validacion_f1(&datos, &prog, &st.prog_bundle.data, &filters, &st.kmz_valvulas, &st.master_dni);
         let base_fl = st.get_baseline(true);
         let base_fa = st.get_baseline(false);
         let f2_fl = calcular_auditoria_f2_con_baseline(&datos, &st.bd_hist, &prog, true, 30.0, &base_fl);

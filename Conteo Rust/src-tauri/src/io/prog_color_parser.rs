@@ -689,22 +689,47 @@ pub fn parse_archivo_programacion_con_colores(
             }
         }
 
-        // Extraer líder de módulo (row <= 3)
+        // Extraer líder de módulo (row <= 3, soporta "LIDER" y "LÍDER" y celda adyacente si está tras ":")
         let lider_modulo = cells
             .iter()
             .filter(|c| c.row <= 3)
             .find_map(|c| {
                 let txt = c.text.as_deref()?;
-                let up = txt.to_uppercase();
-                let pos = up.find("LIDER")?;
-                let after = &txt[pos + 5..];
-                let after_colon = after.split_once(':').map(|(_, r)| r).unwrap_or(after);
-                let clean = after_colon.trim();
-                if clean.is_empty() {
-                    None
-                } else {
-                    Some(clean.to_string())
+                let norm: String = txt
+                    .chars()
+                    .map(|ch| match ch {
+                        'í' | 'Í' => 'I',
+                        _ => ch.to_ascii_uppercase(),
+                    })
+                    .collect();
+                if !norm.contains("LIDER") {
+                    return None;
                 }
+                let after_colon = txt
+                    .split_once(':')
+                    .map(|(_, r)| r.trim())
+                    .unwrap_or_else(|| {
+                        // Sin ":", quitar la palabra LIDER / LÍDER
+                        let mut s = txt.trim();
+                        for prefix in ["LIDER", "LÍDER", "Lider", "Líder", "lider", "líder"] {
+                            if let Some(rest) = s.strip_prefix(prefix) {
+                                s = rest.trim();
+                                break;
+                            }
+                        }
+                        s
+                    });
+                if !after_colon.is_empty() {
+                    return Some(after_colon.to_string());
+                }
+                // Si el nombre está en la celda adyacente derecha (ej. B2="LIDER:", C2="NORA")
+                cells
+                    .iter()
+                    .find(|adj| adj.row == c.row && adj.col == c.col + 1)
+                    .and_then(|adj| adj.text.as_deref())
+                    .map(|s| s.trim())
+                    .filter(|s| !s.is_empty())
+                    .map(|s| s.to_string())
             })
             .unwrap_or_else(|| "No especificado".to_string());
 

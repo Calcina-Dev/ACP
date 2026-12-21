@@ -434,6 +434,7 @@ pub fn consolidar_lote(
     let f1_lote = calcular_validacion_f1(
         &lote,
         &prog_sem,
+        &state.prog_bundle.data,
         &f_lote,
         &state.kmz_valvulas,
         &state.master_dni,
@@ -518,16 +519,36 @@ pub fn consolidar_lote(
     // 2B. Eval. No Asignado -> Mala Programación (Líder)
     for ena in &f1_lote.eval_no_asignado {
         let sem_n = sem_lote.unwrap_or(0);
-        let lider_nom = prog_sem
-            .iter()
-            .find(|p| {
-                p.modulo.as_deref() == Some(ena.modulo.as_str())
-                    && p.turno == Some(ena.turno)
-                    && p.valvula == Some(ena.valvula)
-            })
-            .and_then(|p| p.lider_modulo.clone())
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or_else(|| "No asignado".to_string());
+        let lider_nom = if !ena.lider_modulo.trim().is_empty()
+            && !matches!(
+                ena.lider_modulo.trim().to_lowercase().as_str(),
+                "no asignado" | "no especificado"
+            )
+        {
+            ena.lider_modulo.trim().to_string()
+        } else {
+            prog_sem
+                .iter()
+                .find(|p| {
+                    p.modulo.as_deref() == Some(ena.modulo.as_str())
+                        && p.turno == Some(ena.turno)
+                        && p.valvula == Some(ena.valvula)
+                        && p.labor.as_deref() == Some(ena.labor.as_str())
+                })
+                .or_else(|| {
+                    prog_sem.iter().find(|p| {
+                        p.modulo.as_deref() == Some(ena.modulo.as_str())
+                            && p.turno == Some(ena.turno)
+                            && p.valvula == Some(ena.valvula)
+                    })
+                })
+                .or_else(|| {
+                    prog_sem.iter().find(|p| p.modulo.as_deref() == Some(ena.modulo.as_str()))
+                })
+                .and_then(|p| p.lider_modulo.clone())
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| "No asignado".to_string())
+        };
         let lider_key = format!("LIDER_{}", lider_nom.replace(' ', "_"));
         err_lote.push(RegistroErrorRow {
             id_error: generar_id_error_unico(

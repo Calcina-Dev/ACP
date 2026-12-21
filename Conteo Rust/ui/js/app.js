@@ -2597,7 +2597,7 @@ function openExportErroresPngModal({ fase, semana, f1, f2Rows }) {
 
     const spGrp = new Map();
     sinProgRows.forEach((r) => {
-      const lid = r.lider_modulo || liderByDni.get(r.dni) || "No asignado";
+      const lid = r.lider_modulo || "No asignado";
       const valv = `M${r.modulo}-T${r.turno}-V${r.valvula}`;
       mpValvs.add(valv);
       mpLiders.add(lid);

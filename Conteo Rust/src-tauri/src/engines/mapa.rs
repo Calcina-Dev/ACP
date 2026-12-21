@@ -167,7 +167,7 @@ pub fn calcular_mapa_payload(
     let prog: Vec<ProgramacionRow> = prog_in.iter().filter(|p| filter_lab_prog(p)).cloned().collect();
 
     // Reutilizar Fase 1 para clasificar exactamente: fuera_fecha, faltante (0%) e incompleto/sobrante
-    let f1 = calcular_validacion_f1(&datos, &prog, filters, kmz_valvulas, master_dni);
+    let f1 = calcular_validacion_f1(&datos, &prog, prog_in, filters, kmz_valvulas, master_dni);
     let ids_ff: HashSet<Key3> = f1
         .fuera_fecha
         .iter()
