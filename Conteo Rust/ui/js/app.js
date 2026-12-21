@@ -127,9 +127,8 @@ function updateHeaderFromBoot(boot) {
 
   const hasLote = !!boot.lote_activo;
   document.getElementById("btn_open_consolidar").style.display = hasLote && !inF2 ? "" : "none";
-  // Regla ACP: en PRODUCCIÓN, si hay un lote activo cargado, NO se puede saltar directo a Fase 2 (debe Consolidar con 0 bloqueantes).
-  // En TEST sí se puede acceder directo a Fase 2 siempre.
-  const canDirectFase2 = !inF2 && (isTest || (!hasLote && boot.total_bd > 0));
+  // Metodología punto evaluado / punto enviado: Fase 2 siempre disponible (en TEST y PRODUCCIÓN) sin bloqueo
+  const canDirectFase2 = !inF2 && (hasLote || boot.total_bd > 0);
   document.getElementById("btn_go_fase2").style.display = canDirectFase2 ? "" : "none";
   document.getElementById("btn_back_general").style.display = inF2 ? "" : "none";
   document.getElementById("btn_volcar_excel_f2").style.display = inF2 ? "" : "none";
@@ -331,8 +330,8 @@ async function renderValidacionTab() {
   const bloqueantes = f1.n_bloqueantes ?? f1.faltante.length + f1.sobrante.length + f1.valv_futuro.length;
   const statusPill =
     bloqueantes === 0
-      ? `<span class="rust-pill sev-ok" style="margin-left:auto;">✓ 0 bloqueantes · Listo para consolidar</span>`
-      : `<span class="rust-pill sev-critica" style="margin-left:auto;">${bloqueantes} errores bloqueantes (Fase 1)</span>`;
+      ? `<span class="rust-pill sev-ok" style="margin-left:auto;">✓ 0 incidencias en campo (Fase 1)</span>`
+      : `<span class="rust-pill sev-media" style="margin-left:auto;">${bloqueantes} incidencia(s) en campo (Fase 1)</span>`;
 
   const isSinProgInc = (t) =>
     t === "Válvula sin Programación" || t === "Sin Muestra Programada" || t === "Sin Líder de Turno";
@@ -3454,17 +3453,15 @@ function bindEvents() {
 
     const destCard = document.getElementById("consolidar_dest_card");
     const btnConfirm = document.getElementById("btn_confirm_consolidar");
-    const bloqueadoEnProd = esProd && nBloq > 0;
 
     if (destCard) {
       const alertHtml =
         nBloq > 0
-          ? `<div style="margin-bottom:10px;padding:10px 12px;border-radius:10px;border:1px solid ${bloqueadoEnProd ? "#fecaca" : "#fde68a"};background:${bloqueadoEnProd ? "#fef2f2" : "#fffbeb"};color:${bloqueadoEnProd ? "#991b1b" : "#92400e"};font-size:12px;">
+          ? `<div style="margin-bottom:10px;padding:10px 12px;border-radius:10px;border:1px solid #fde68a;background:#fffbeb;color:#92400e;font-size:12px;">
               <div style="font-weight:700;margin-bottom:4px;">
-                ${bloqueadoEnProd ? "⛔ Bloqueado en PRODUCCIÓN: hay " + nBloq + " error(es) bloqueantes en Fase 1" : "⚠️ Aviso TEST: hay " + nBloq + " error(es) bloqueantes en Fase 1 (permitido solo en TEST)"}
+                ⚠️ Aviso: hay ${nBloq} incidencia(s) en Fase 1 (no bloquea consolidación ni Fase 2)
               </div>
               <div>Faltantes: <b>${nFalt}</b> · Sobrantes: <b>${nSobr}</b> · Ubic./Var./Futuro: <b>${nUbic}</b></div>
-              ${bloqueadoEnProd ? `<div style="margin-top:4px;font-size:11.5px;">Corrige estas incidencias en la pestaña <b>Validación</b> antes de consolidar y pasar a Fase 2. (Errores del Líder y Fuera de Fecha no bloquean.)</div>` : ""}
             </div>`
           : "";
       destCard.innerHTML = `
@@ -3479,8 +3476,8 @@ function bindEvents() {
         </div>`;
     }
     if (btnConfirm) {
-      btnConfirm.disabled = bloqueadoEnProd;
-      btnConfirm.title = bloqueadoEnProd ? "Corrige los errores bloqueantes de Fase 1 antes de consolidar en Producción" : "";
+      btnConfirm.disabled = false;
+      btnConfirm.title = "";
     }
     const lblTitle = document.getElementById("cons_excel_lbl_title");
     if (lblTitle) {
