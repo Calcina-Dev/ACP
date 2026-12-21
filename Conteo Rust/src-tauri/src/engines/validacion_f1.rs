@@ -211,7 +211,15 @@ fn es_lider_valido(s: &str) -> bool {
     let low = t.to_lowercase();
     !matches!(
         low.as_str(),
-        "no asignado" | "no especificado" | "sin líder" | "sin lider" | "sin asignar" | "-" | "—"
+        "no asignado"
+            | "no especificado"
+            | "sin líder"
+            | "sin lider"
+            | "sin líder de turno"
+            | "sin lider de turno"
+            | "sin asignar"
+            | "-"
+            | "—"
     )
 }
 
@@ -219,17 +227,20 @@ fn modulo_base(m: &str) -> &str {
     m.split('.').next().unwrap_or(m).trim()
 }
 
+/// Construye mapa de Líder de Turno SOLO desde la programación de la semana evaluada (`sem_eval`).
+/// No hace fallback a semanas anteriores ni al encabezado estático ni a la hoja DNI: si un módulo/día
+/// no tiene `LIDER DE TURNO` en la semana evaluada, debe quedar como `"Sin líder de turno"`.
 fn build_lider_by_mod(
     prog_context: &[ProgramacionRow],
     sem_eval: i32,
-    master_dni: &HashMap<String, DniInfo>,
 ) -> HashMap<String, String> {
-    let mut exact: HashMap<String, (i32, String)> = HashMap::new();
-    let mut base: HashMap<String, (i32, String)> = HashMap::new();
+    let mut out: HashMap<String, String> = HashMap::new();
+    let mut base: HashMap<String, String> = HashMap::new();
 
-    // Tier 1 & 2: TODAS las labores de la programación (no solo Conteo de Flores/Fases),
-    // priorizando exactamente la semana evaluada (`sem_eval`) y luego la semana más reciente.
     for p in prog_context {
+        if p.semana_num != Some(sem_eval) {
+            continue;
+        }
         let Some(ref m_raw) = p.modulo else { continue };
         let m = m_raw.trim();
         if m.is_empty() {
@@ -240,61 +251,16 @@ fn build_lider_by_mod(
         if !es_lider_valido(lid) {
             continue;
         }
-        let sem_p = p.semana_num.unwrap_or(0);
-        // Prioridad: coincidencia exacta con sem_eval gana siempre (peso 10000); si no, semana más reciente.
-        let score = if sem_p == sem_eval { 10_000 } else { sem_p };
-
-        let update = |map: &mut HashMap<String, (i32, String)>, key: String| {
-            map.entry(key)
-                .and_modify(|e| {
-                    if score > e.0 {
-                        *e = (score, lid.to_string());
-                    }
-                })
-                .or_insert_with(|| (score, lid.to_string()));
-        };
-        update(&mut exact, m.to_string());
+        out.entry(m.to_string()).or_insert_with(|| lid.to_string());
         let mb = modulo_base(m);
         if mb != m && !mb.is_empty() {
-            update(&mut base, mb.to_string());
+            base.entry(mb.to_string()).or_insert_with(|| lid.to_string());
         }
     }
 
-    let mut out: HashMap<String, String> = exact
-        .into_iter()
-        .map(|(k, (_, v))| (k, v))
-        .collect();
-    for (k, (_, v)) in base {
+    for (k, v) in base {
         out.entry(k).or_insert(v);
     }
-
-    // Tier 3: fallback desde hoja DNI (Cargo == Lider) para módulos sin ninguna fila en programación
-    for info in master_dni.values() {
-        let cg = info.cargo.to_lowercase();
-        if !(cg.contains("lider") || cg.contains("líder")) {
-            continue;
-        }
-        let nom = info.nombre_completo.trim();
-        if !es_lider_valido(nom) {
-            continue;
-        }
-        let mod_raw = info.modulo_asignado.trim();
-        if mod_raw.is_empty() {
-            continue;
-        }
-        for tok in mod_raw.split(|c: char| c == '-' || c == ',' || c == '/' || c.is_whitespace()) {
-            let t = tok.trim();
-            if t.is_empty() || !t.chars().next().map(|c| c.is_ascii_digit()).unwrap_or(false) {
-                continue;
-            }
-            out.entry(t.to_string()).or_insert_with(|| nom.to_string());
-            let tb = modulo_base(t);
-            if tb != t && !tb.is_empty() {
-                out.entry(tb.to_string()).or_insert_with(|| nom.to_string());
-            }
-        }
-    }
-
     out
 }
 
@@ -307,6 +273,11 @@ fn resolver_lider(
         if es_lider_valido(s) {
             return s.trim().to_string();
         }
+        // Si la programación explícitamente dijo "Sin líder de turno", respetarlo (NO sustituir con otro día)
+        let low = s.trim().to_lowercase();
+        if low == "sin líder de turno" || low == "sin lider de turno" {
+            return "Sin líder de turno".to_string();
+        }
     }
     let m = modulo.trim();
     if let Some(l) = lider_by_mod.get(m) {
@@ -316,7 +287,7 @@ fn resolver_lider(
     if let Some(l) = lider_by_mod.get(mb) {
         return l.clone();
     }
-    "No asignado".to_string()
+    "Sin líder de turno".to_string()
 }
 
 /// Ejecuta todas las validaciones de Fase 1 (Faltante + secuencia, Sobrante, Ubicación/Variedad/Reevaluado/Futuro, Fuera de Fecha 17:30/18:30, Eval. No Asignado y Resumen).
@@ -352,7 +323,6 @@ pub fn calcular_validacion_f1(
     let lider_by_mod = build_lider_by_mod(
         if prog_context.is_empty() { prog_all } else { prog_context },
         sem_eval,
-        master_dni,
     );
     for p in &prog_eval_all {
         let m_s = p.modulo.clone().unwrap_or_default();
@@ -779,6 +749,31 @@ pub fn calcular_validacion_f1(
             })
             .unwrap_or(plist_sem[0]);
 
+        // Si el día programado NO tiene LIDER DE TURNO en la columna D del Excel, registrarlo como error de Líder ("Sin Líder de Turno")
+        let lider_p0_valido = p0.lider_modulo.as_deref().map(es_lider_valido).unwrap_or(false);
+        if !lider_p0_valido {
+            valv_futuro.push(ValvSinProgRow {
+                row_id,
+                semana: r.semana.clone().unwrap_or_default(),
+                fecha: r.fecha.clone().unwrap_or_default(),
+                dia: dia_eval_lbl.clone(),
+                modulo: k.0.clone(),
+                turno: k.1,
+                valvula: k.2,
+                punto: r.punto.unwrap_or(0),
+                variedad: r.variedad.clone().unwrap_or_default(),
+                labor: k.4.clone(),
+                dni: r.dni.clone().unwrap_or_default(),
+                nombres: r.nombres.clone().unwrap_or_default(),
+                lider_modulo: "Sin líder de turno".to_string(),
+                tipo_incidencia: "Sin Líder de Turno".to_string(),
+                detalle: format!(
+                    "Programado para {} sin Líder de Turno asignado en Excel (col. D)",
+                    p0.dia_programado.as_deref().unwrap_or("el día")
+                ),
+            });
+        }
+
         // Si el líder programó la válvula pero dejó M. flores / M. fases vacío, contar como error de Líder ("Sin Muestra Programada")
         if plist_sem.iter().filter_map(|p| pts_prog_definidos(p)).next().is_none() {
             valv_futuro.push(ValvSinProgRow {
@@ -1022,10 +1017,10 @@ pub fn calcular_validacion_f1(
         vs.lider_modulo = resolver_lider(Some(&vs.lider_modulo), &vs.modulo, &lider_by_mod);
     }
     for vs in &valv_futuro {
-        // "Válvula sin Programación" y "Sin Muestra Programada" corresponden a errores de Líderes (Bloque 02), no a ejecución de evaluadores
+        // "Válvula sin Programación", "Sin Muestra Programada" y "Sin Líder de Turno" corresponden a errores de Líderes (Bloque 02)
         if matches!(
             vs.tipo_incidencia.as_str(),
-            "Válvula sin Programación" | "Sin Muestra Programada"
+            "Válvula sin Programación" | "Sin Muestra Programada" | "Sin Líder de Turno"
         ) {
             continue;
         }
@@ -1102,13 +1097,13 @@ pub fn calcular_validacion_f1(
     ];
 
     // Solo bloquean errores de ejecución en campo: Faltantes, Sobrantes y Ubicación/Variedad/Futuro.
-    // Errores del Líder (Eval. No Asignado, Válvula sin Programación, Sin Muestra Programada) y Fuera de Fecha NO bloquean.
+    // Errores del Líder (Eval. No Asignado, Válvula sin Programación, Sin Muestra Programada, Sin Líder de Turno) y Fuera de Fecha NO bloquean.
     let n_ubic_var_fut = valv_futuro
         .iter()
         .filter(|r| {
             !matches!(
                 r.tipo_incidencia.as_str(),
-                "Válvula sin Programación" | "Sin Muestra Programada"
+                "Válvula sin Programación" | "Sin Muestra Programada" | "Sin Líder de Turno"
             )
         })
         .count();

@@ -334,7 +334,8 @@ async function renderValidacionTab() {
       ? `<span class="rust-pill sev-ok" style="margin-left:auto;">✓ 0 bloqueantes · Listo para consolidar</span>`
       : `<span class="rust-pill sev-critica" style="margin-left:auto;">${bloqueantes} errores bloqueantes (Fase 1)</span>`;
 
-  const isSinProgInc = (t) => t === "Válvula sin Programación" || t === "Sin Muestra Programada";
+  const isSinProgInc = (t) =>
+    t === "Válvula sin Programación" || t === "Sin Muestra Programada" || t === "Sin Líder de Turno";
   const sinProgList = f1.valv_futuro.filter((r) => isSinProgInc(r.tipo_incidencia || ""));
   const ubicVarFutList = f1.valv_futuro.filter((r) => !isSinProgInc(r.tipo_incidencia || ""));
   const totalResumenF1 = f1.resumen_f1.length + (f1.eval_no_asignado.length + sinProgList.length > 0 ? 1 : 0);
@@ -461,7 +462,12 @@ async function renderValidacionTab() {
     sinProgList.forEach((r) => {
       const lid = r.lider_modulo || "No asignado";
       const valv = `M${r.modulo}-T${r.turno}-V${r.valvula}`;
-      const mot = r.tipo_incidencia === "Sin Muestra Programada" ? "Sin muestra prog." : "Sin programación";
+      const mot =
+        r.tipo_incidencia === "Sin Muestra Programada"
+          ? "Sin muestra prog."
+          : r.tipo_incidencia === "Sin Líder de Turno"
+          ? "Sin líder de turno"
+          : "Sin programación";
       const k = `SINP|${lid}|${valv}|${r.dni}|${mot}`;
       if (!liderGrp.has(k)) {
         liderGrp.set(k, {
@@ -1465,7 +1471,7 @@ async function openTendenciaModal(modulo, turno, valvula, esFlores, focusRowId, 
     modoModal === "fase1" ||
     (modoModal !== "fase2" &&
       STATE.vista === "general" &&
-      ["Sobrante", "Fuera de Fecha", "Eval. No Asignado", "Ubicación Inválida", "Variedad Inválida", "Válvula sin Programación", "Sin Muestra Programada", "Día Futuro", "Reevaluado en Otro Día", "Sin Fecha Registro/Subida", "Edición Datos"].includes(categoriaError));
+      ["Sobrante", "Fuera de Fecha", "Eval. No Asignado", "Ubicación Inválida", "Variedad Inválida", "Válvula sin Programación", "Sin Muestra Programada", "Sin Líder de Turno", "Día Futuro", "Reevaluado en Otro Día", "Sin Fecha Registro/Subida", "Edición Datos"].includes(categoriaError));
 
   const isDigModal = !isFase1Modal && categoriaError === "Digitación";
   const isMalaModal = !isFase1Modal && categoriaError === "Mala Evaluación";
@@ -2420,7 +2426,7 @@ function openExportErroresPngModal({ fase, semana, f1, f2Rows }) {
     const totFalt = f1.faltante.length;
     const totSobr = f1.sobrante.length;
     const sinProgRows = f1.valv_futuro.filter((r) =>
-      ["Válvula sin Programación", "Sin Muestra Programada"].includes(r.tipo_incidencia || "")
+      ["Válvula sin Programación", "Sin Muestra Programada", "Sin Líder de Turno"].includes(r.tipo_incidencia || "")
     );
     const totSinProg = sinProgRows.length;
     const totUbic = f1.valv_futuro.length - totSinProg;
@@ -2607,7 +2613,12 @@ function openExportErroresPngModal({ fase, semana, f1, f2Rows }) {
           lid,
           valv,
           vr: r.variedad || "—",
-          tipo: r.tipo_incidencia === "Sin Muestra Programada" ? "Sin muestra" : "Sin prog.",
+          tipo:
+            r.tipo_incidencia === "Sin Muestra Programada"
+              ? "Sin muestra"
+              : r.tipo_incidencia === "Sin Líder de Turno"
+              ? "Sin líder turno"
+              : "Sin prog.",
           fecha: r.fecha || "",
           ev: r.nombres || r.dni,
           fl: 0,
@@ -3272,7 +3283,8 @@ function bindEvents() {
 
     const nFalt = f1Check ? f1Check.faltante.length : 0;
     const nSobr = f1Check ? f1Check.sobrante.length : 0;
-    const isSinP = (t) => t === "Válvula sin Programación" || t === "Sin Muestra Programada";
+    const isSinP = (t) =>
+      t === "Válvula sin Programación" || t === "Sin Muestra Programada" || t === "Sin Líder de Turno";
     const nSinProg = f1Check ? f1Check.valv_futuro.filter((r) => isSinP(r.tipo_incidencia || "")).length : 0;
     const nUbic = f1Check ? f1Check.valv_futuro.length - nSinProg : 0;
     // Regla ACP: errores del Líder (Sin Prog./Muestra y Eval. No Asignado) y Fuera de Fecha NO bloquean

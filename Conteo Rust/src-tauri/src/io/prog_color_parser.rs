@@ -726,8 +726,8 @@ pub fn parse_archivo_programacion_con_colores(
             }
         }
 
-        // Extraer líder de módulo (row <= 3, soporta "LIDER" y "LÍDER" y celda adyacente si está tras ":")
-        let lider_modulo = cells
+        // Encabezado estático B2 ya no se usa como fallback (solo LIDER DE TURNO de col. D); se conserva referencia por claridad
+        let _lider_modulo = cells
             .iter()
             .filter(|c| c.row <= 3)
             .find_map(|c| {
@@ -920,11 +920,12 @@ pub fn parse_archivo_programacion_con_colores(
                     .unwrap_or_else(|| "No".to_string());
                 let tiene_equipo = dni_info.map(|d| d.tiene_equipo).unwrap_or(false);
 
-                // Priorizar LIDER DE TURNO asignado al día (columna D de la leyenda) sobre el encabezado estático B2
+                // Usar EXCLUSIVAMENTE el LIDER DE TURNO asignado al día (columna D de la leyenda).
+                // Si ese día no tiene Líder de Turno en col. D, NO se usa el encabezado estático B2: se marca como "Sin líder de turno".
                 let lider_row = lider_por_dia
                     .get(dia_prog)
                     .cloned()
-                    .unwrap_or_else(|| lider_modulo.clone());
+                    .unwrap_or_else(|| "Sin líder de turno".to_string());
 
                 out_rows.push(ProgramacionRow {
                     semana: Some(format!("Sem {}", sem_val)),
