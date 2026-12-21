@@ -154,8 +154,38 @@ clean_variety_name <- function(v) {
   ifelse(is.na(res), v_trim, res)
 }
 
+# Resolvedor dinámico de raíz OneDrive por usuario
+if (!exists("resolver_raiz_arandano", mode = "function")) {
+  resolver_raiz_arandano <- function() {
+    subruta <- file.path("Proyecciones Agrícolas ACP - General", "3.- Arándano")
+    candidatos <- character(0)
+    env_custom <- Sys.getenv("ACP_ARANDANO_ROOT", unset = "")
+    if (nzchar(env_custom)) candidatos <- c(candidatos, env_custom)
+    for (v in c("OneDriveCommercial", "OneDrive")) {
+      od <- Sys.getenv(v, unset = "")
+      if (nzchar(od)) candidatos <- c(candidatos, file.path(od, subruta))
+    }
+    up <- Sys.getenv("USERPROFILE", unset = "")
+    if (nzchar(up)) {
+      candidatos <- c(
+        candidatos,
+        file.path(up, "OneDrive - AGRICOLA CERRO PRIETO S.A", subruta),
+        file.path(up, "AGRICOLA CERRO PRIETO S.A", subruta)
+      )
+      od_dirs <- tryCatch(list.dirs(up, full.names = TRUE, recursive = FALSE), error = function(e) character(0))
+      od_dirs <- od_dirs[grepl("OneDrive", basename(od_dirs), ignore.case = TRUE)]
+      if (length(od_dirs) > 0) candidatos <- c(candidatos, file.path(od_dirs, subruta))
+    }
+    candidatos <- unique(gsub("\\\\", "/", candidatos[nzchar(candidatos)]))
+    for (p in candidatos) {
+      if (dir.exists(p)) return(p)
+    }
+    if (length(candidatos) > 0) candidatos[1] else file.path(path.expand("~"), "OneDrive - AGRICOLA CERRO PRIETO S.A", subruta)
+  }
+}
+
 # Main Excel loader
-load_fenologia_excel <- function(path = "G:/Unidades compartidas/Compartido Proyecciones/3.- Arándano/Data Histórica/Etapas Fenologicas/Historico_Etapas_Fenologicas.xlsx") {
+load_fenologia_excel <- function(path = file.path(resolver_raiz_arandano(), "Data Histórica", "Etapas Fenologicas", "Historico_Etapas_Fenologicas.xlsx")) {
   if (!file.exists(path)) {
     warning("Excel file not found at: ", path)
     return(NULL)

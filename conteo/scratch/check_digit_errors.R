@@ -1,0 +1,25 @@
+library(dplyr)
+library(readxl)
+
+source("d:/ACP/conteo/programaciones_engine.R")
+
+df_up <- read_excel("d:/ACP/conteo/reporte_Conteo_de_Fruta.xlsx", skip = 1)
+df_up_mapped <- mapear_reporte_a_bd_acp(df_up)
+
+cat("Checking Conteo de Flores columns:\n")
+df_flo <- df_up_mapped %>% filter(`Tipo de Evaluación` == "Conteo de Flores")
+cat("Rows:", nrow(df_flo), "\n")
+cat("Any 0 TOTAL ORGANOS:", sum(df_flo$`TOTAL ORGANOS` == 0), "\n")
+cat("Any Muestra != 8:", sum(df_flo$Muestra != 8), "\n")
+cat("Outliers > 800 TOTAL ORGANOS:", sum(df_flo$`TOTAL ORGANOS` > 800), "\n")
+cat("Any Botones > 500:", sum(df_flo$`Botones Florales` > 500), "\n")
+cat("Any Flores > 500:", sum(df_flo$Flores > 500), "\n")
+cat("Any Bayas Pequeñas > 500:", sum(df_flo$`Bayas Pequeñas` > 500), "\n")
+
+cat("\nChecking Conteo de Fases columns:\n")
+df_fas <- df_up_mapped %>% filter(`Tipo de Evaluación` == "Conteo de Fases")
+cat("Rows:", nrow(df_fas), "\n")
+cat("Any 0 TOTAL ORGANOS:", sum(df_fas$`TOTAL ORGANOS` == 0), "\n")
+cat("Outliers > 2500 TOTAL ORGANOS:", sum(df_fas$`TOTAL ORGANOS` > 2500), "\n")
+cat("Any Total plantas == 0:", sum(df_fas$`Total plantas` == 0), "\n")
+cat("Any Total plantas > 1000:", sum(df_fas$`Total plantas` > 1000), "\n")

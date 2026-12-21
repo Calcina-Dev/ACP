@@ -1,0 +1,381 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ACP Conteo &amp; Auditoría (Rust)</title>
+  <link rel="stylesheet" href="css/maplibre-gl.css" />
+  <link rel="stylesheet" href="css/styles.css" />
+  <link rel="stylesheet" href="css/rust_additions.css" />
+  <script src="js/maplibre-gl.js"></script>
+  <script src="js/plotly.min.js"></script>
+  <script src="js/html2canvas.min.js"></script>
+</head>
+<body>
+  <!-- SPLASH SCREEN CORPORATIVO -->
+  <div id="acp_splash" class="acp-splash-overlay">
+    <div class="acp-splash-card">
+      <img src="assets/logo_cerro_prieto.png" alt="Agrícola Cerro Prieto" class="acp-splash-logo" onerror="this.style.display='none';" />
+      <div><span id="splash_env_badge" class="acp-splash-env">INICIANDO...</span></div>
+      <h2 class="acp-splash-title">Conteo &amp; Auditoría</h2>
+      <p class="acp-splash-sub">Agrícola Cerro Prieto · Motor Nativo en Rust</p>
+      <div class="acp-splash-bar-track">
+        <div id="splash_bar_fill" class="acp-splash-bar-fill"></div>
+      </div>
+      <div id="splash_status_txt" class="acp-splash-status">Cargando base de datos histórica y programaciones...</div>
+    </div>
+  </div>
+
+  <!-- MICROSOFT AUTH GATE (OBLIGATORIO) -->
+  <div id="ms_auth_gate" class="acp-auth-overlay" style="display:none;">
+    <div class="acp-splash-card" style="width:min(460px,94vw);">
+      <img src="assets/logo_cerro_prieto.png" alt="Agrícola Cerro Prieto" class="acp-splash-logo" onerror="this.style.display='none';" />
+      <div><span class="acp-splash-env is-prod">ACCESO CORPORATIVO MICROSOFT</span></div>
+      <h2 class="acp-splash-title">Conteo &amp; Auditoría</h2>
+      <p class="acp-splash-sub">Inicia sesión con tu cuenta corporativa <b>@acpagro.com</b> para continuar.</p>
+      <button id="btn_ms_login" type="button" class="rust-btn-sm rust-btn-primary acp-ms-btn">
+        <svg width="18" height="18" viewBox="0 0 21 21" aria-hidden="true"><rect x="1" y="1" width="9" height="9" fill="#f25022"/><rect x="11" y="1" width="9" height="9" fill="#7fba00"/><rect x="1" y="11" width="9" height="9" fill="#00a4ef"/><rect x="11" y="11" width="9" height="9" fill="#ffb900"/></svg>
+        <span>Iniciar sesión con Microsoft</span>
+      </button>
+      <div id="ms_auth_status_msg" class="acp-splash-status" style="margin-top:12px; min-height:18px;"></div>
+      <div style="margin-top:14px;">
+        <button id="btn_auth_open_settings" type="button" class="rust-btn-sm" style="font-size:11.5px;">Configurar Tenant / Client ID</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- TOASTS -->
+  <div id="rust_toasts" class="rust-toast-stack"></div>
+
+  <div class="app-container">
+    <!-- TOP HEADER -->
+    <header class="top-header">
+      <div class="brand-cluster">
+        <div class="brand-logo-wrap">
+          <img src="assets/logo_cerro_prieto.png" alt="Cerro Prieto" class="brand-logo" onerror="this.style.display='none';" />
+        </div>
+        <div class="brand-title-wrap">
+          <div class="title-badge-row">
+            <h1 class="brand-title">Conteo &amp; Auditoría</h1>
+            <span class="brand-sep">/</span>
+            <span id="header_env_pill" class="brand-env-pill">TEST</span>
+          </div>
+          <p class="brand-subtext">Campaña 26–27 · Programación, Mapa KMZ y Auditoría Nativa</p>
+        </div>
+      </div>
+
+      <div class="header-actions-cluster">
+        <span id="header_corte_pill" class="rust-pill sev-baja">Cargando corte...</span>
+        <button id="btn_toggle_upload" type="button" class="ek-header-btn">Subir reporte</button>
+        <button id="btn_sync_onedrive" type="button" class="ek-header-btn">Sincronizar</button>
+        <button id="btn_refresh_test" type="button" class="ek-header-btn is-test-refresh" style="display:none;">Actualizar Test</button>
+        <button id="btn_back_general" type="button" class="ek-header-btn" style="display:none;">← Vista General</button>
+        <button id="btn_go_fase2" type="button" class="ek-header-btn" style="display:none;">Auditoría (Fase 2) →</button>
+        <button id="btn_open_consolidar" type="button" class="ek-header-btn rust-btn-primary" style="display:none;">Consolidar →</button>
+        <button id="btn_volcar_excel_f2" type="button" class="ek-header-btn rust-btn-primary" style="display:none;" title="Guardar cambios de auditoría en el Excel maestro BD">Guardar en Excel</button>
+        <button id="btn_app_update" type="button" class="ek-header-btn" style="display:none; background:#ecfdf5; border-color:#86efac; color:#15803d; font-weight:600;" title="Hay una nueva versión disponible en GitHub Releases">Actualizar</button>
+        <button id="btn_open_settings" type="button" class="ek-header-btn" title="Configuración de rutas, nube y conexión" style="padding:6px 9px; display:inline-flex; align-items:center; justify-content:center;">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="3"></circle>
+            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
+          </svg>
+        </button>
+        <div id="ms_user_pill" class="acp-user-pill" style="display:none;">
+          <span id="ms_user_label"></span>
+          <button id="btn_ms_logout" type="button" class="acp-user-logout" title="Cerrar sesión Microsoft">Salir</button>
+        </div>
+      </div>
+    </header>
+
+    <div class="main-layout">
+      <!-- DRAWER DE CARGA DE REPORTE -->
+      <div id="upload_drawer" class="sidebar-card upload-card ek-upload-drawer is-collapsed">
+        <div class="upload-card-header" id="upload_drawer_header">
+          <div class="upload-card-header-left">
+            <span class="upload-header-title">Cargar reporte semanal (.xlsx / .xls)</span>
+            <span id="upload_badge_info" class="rust-pill sev-ok" style="display:none; margin-left:8px;"></span>
+          </div>
+          <button type="button" id="btn_close_upload" class="btn-upload-close">×</button>
+        </div>
+        <div class="upload-collapsible-body" style="padding:14px;">
+          <div style="display:flex; flex-wrap:wrap; align-items:center; gap:14px;">
+            <label for="input_excel_file" class="rust-btn-sm rust-btn-primary" style="cursor:pointer;">Seleccionar Excel de Conteo...</label>
+            <input id="input_excel_file" type="file" accept=".xlsx,.xls" style="display:none;" />
+            <div id="upload_meta_txt" style="font-size:12.5px; color:#475569;">Ningún reporte semanal cargado en sesión (mostrando base histórica consolidada).</div>
+            <button id="btn_clear_lote" type="button" class="rust-btn-sm" style="display:none;">Quitar lote</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- BARRA DE FILTROS MAESTROS -->
+      <section class="ek-filter-bar">
+        <div class="ek-filter-grid">
+          <div class="ek-filter-cell">
+            <label class="config-label">Semana</label>
+            <select id="f_semana" class="form-control"></select>
+          </div>
+          <div class="ek-filter-cell">
+            <label class="config-label">Día</label>
+            <select id="f_dia" class="form-control">
+              <option value="">Todos los días</option>
+              <option value="Lunes">Lunes</option>
+              <option value="Martes">Martes</option>
+              <option value="Miércoles">Miércoles</option>
+              <option value="Jueves">Jueves</option>
+              <option value="Viernes">Viernes</option>
+            </select>
+          </div>
+          <div class="ek-filter-cell">
+            <label class="config-label">Módulo</label>
+            <select id="f_modulo" class="form-control"><option value="">Todos</option></select>
+          </div>
+          <div class="ek-filter-cell">
+            <label class="config-label">Turno</label>
+            <select id="f_turno" class="form-control"><option value="">Todos</option></select>
+          </div>
+          <div class="ek-filter-cell">
+            <label class="config-label">Válvula</label>
+            <select id="f_valvula" class="form-control"><option value="">Todas</option></select>
+          </div>
+          <div class="ek-filter-cell">
+            <label class="config-label">Variedad</label>
+            <select id="f_variedad" class="form-control"><option value="">Todas</option></select>
+          </div>
+          <div class="ek-filter-cell is-wide">
+            <label class="config-label">DNI - Evaluador</label>
+            <select id="f_trabajador" class="form-control"><option value="">Todos los evaluadores</option></select>
+          </div>
+          <div class="ek-filter-actions">
+            <div class="ek-more-filters-wrap">
+              <button id="btn_more_filters" type="button" class="ek-bar-btn is-ghost">Filtros</button>
+              <div id="popover_filters" class="ek-more-filters-popover">
+                <div class="ek-more-filters-head">
+                  <span>Filtros avanzados</span>
+                  <button type="button" id="btn_close_popover" class="ek-more-filters-close">×</button>
+                </div>
+                <div class="ek-more-filters-body">
+                  <div class="ek-filter-cell">
+                    <label class="config-label">Evaluación</label>
+                    <select id="f_labor" class="form-control">
+                      <option value="">Flores y Fases</option>
+                      <option value="Conteo de Flores">Conteo de Flores</option>
+                      <option value="Conteo de Fases">Conteo de Fases</option>
+                    </select>
+                  </div>
+                  <div class="ek-filter-cell">
+                    <label class="config-label">Umbral Mala Eval (%)</label>
+                    <input id="f_umbral_mala" type="number" value="30" min="10" max="90" step="5" class="form-control" />
+                  </div>
+                  <div class="ek-filter-cell" style="margin-top:6px;">
+                    <label style="font-size:12px; display:flex; align-items:center; gap:6px;">
+                      <input id="f_solo_lote" type="checkbox" /> Solo lote subido
+                    </label>
+                  </div>
+                </div>
+              </div>
+            </div>
+            <button id="btn_limpiar_filtros" type="button" class="ek-bar-btn is-ghost">Limpiar</button>
+            <button id="btn_export_xlsx" type="button" class="ek-bar-btn is-ghost">Excel</button>
+            <button id="btn_export_csv" type="button" class="ek-bar-btn is-ghost">CSV</button>
+            <button id="btn_export_png" type="button" class="ek-bar-btn is-ghost" title="Capturar vista actual como imagen PNG">PNG</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- MAIN PANEL -->
+      <main class="content-panel">
+        <div id="kpi_strip" class="rust-kpi-strip"></div>
+
+        <div class="table-card">
+          <div id="general_tab_bar" class="ek-tab-bar">
+            <div class="ek-tabs-list">
+              <button class="ek-tab-button is-active" data-tab="datos">Datos <span id="badge_datos" class="rust-subtab-count">0</span></button>
+              <button class="ek-tab-button" data-tab="mapa">Mapa <span id="badge_mapa" class="rust-subtab-count">0</span></button>
+              <button class="ek-tab-button" data-tab="validacion">Validación <span id="badge_validacion" class="rust-subtab-count">0</span></button>
+              <button class="ek-tab-button" data-tab="programacion">Programación <span id="badge_prog" class="rust-subtab-count">0</span></button>
+              <button id="tab_btn_comparar" class="ek-tab-button" data-tab="comparar_prod" style="display:none;">Comparar Prod <span id="badge_comparar" class="rust-subtab-count">0</span></button>
+            </div>
+            <div id="toolbar_right_info" class="table-toolbar-right" style="font-size:12px; color:#64748b;"></div>
+          </div>
+
+          <div id="fase2_tab_bar" class="ek-tab-bar" style="display:none;">
+            <div class="ek-tabs-list">
+              <button class="ek-tab-button is-active" data-f2seg="flores">Conteo (Flores) <span id="badge_f2_flores" class="rust-subtab-count">0</span></button>
+              <button class="ek-tab-button" data-f2seg="fases">Fase (Fases) <span id="badge_f2_fases" class="rust-subtab-count">0</span></button>
+              <button class="ek-tab-button" data-f2seg="evaluadores">Evaluadores &amp; Ranking</button>
+              <button class="ek-tab-button" data-f2seg="resumen">Resumen de Errores <span id="badge_f2_resumen" class="rust-subtab-count">0</span></button>
+            </div>
+            <div class="table-toolbar-right" style="font-size:12px; font-weight:600; color:#1d4ed8;">Auditoría Detallada · Fase 2</div>
+          </div>
+
+          <div id="main_tab_body"></div>
+        </div>
+      </main>
+    </div>
+  </div>
+
+  <!-- MODAL DE TENDENCIA HISTÓRICA & EDICIÓN INLINE -->
+  <div id="modal_tendencia" class="rust-modal-backdrop">
+    <div class="rust-modal-card">
+      <div class="rust-modal-head">
+        <h3 id="modal_tend_title">Tendencia Histórica &amp; Edición</h3>
+        <button type="button" class="rust-btn-sm" onclick="closeModal('modal_tendencia')">Cerrar</button>
+      </div>
+      <div class="rust-modal-body">
+        <div id="modal_tend_plot" style="height:260px; width:100%;"></div>
+        <div id="modal_tend_editor"></div>
+      </div>
+      <div class="rust-modal-foot">
+        <button type="button" id="btn_modal_delete" class="rust-btn-sm rust-btn-danger" style="margin-right:auto; display:none;">Eliminar registro</button>
+        <button type="button" id="btn_modal_validar_ok" class="rust-btn-sm" style="display:none; border-color:#16a34a; color:#15803d;">Validar como correcto</button>
+        <button type="button" class="rust-btn-sm" onclick="closeModal('modal_tendencia')">Cancelar</button>
+        <button type="button" id="btn_modal_save" class="rust-btn-sm rust-btn-primary">Guardar cambios</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL DE CONSOLIDACIÓN (EMIL KOWALSKI STYLE) -->
+  <div id="modal_consolidar" class="rust-modal-backdrop ek-modal-backdrop">
+    <div class="rust-modal-card ek-test-dialog" style="width:min(540px, 94vw);">
+      <div class="ek-test-dialog-head">
+        <div>
+          <h3 class="ek-test-dialog-title">Consolidar lote en base de datos</h3>
+          <p id="consolidar_summary_txt" class="ek-test-dialog-sub">Se guardarán los registros del reporte cargado y pasarás a Auditoría (Fase 2).</p>
+        </div>
+        <button type="button" class="ek-icon-close" onclick="closeModal('modal_consolidar')" aria-label="Cerrar">×</button>
+      </div>
+      <div class="ek-test-dialog-body">
+        <div id="consolidar_dest_card" class="ek-kv-card"></div>
+
+        <div class="rust-field">
+          <label for="cons_modo_dup">Si ya existen registros repetidos</label>
+          <select id="cons_modo_dup">
+            <option value="omitir">Conservar el registro existente (omitir duplicados)</option>
+            <option value="reemplazar">Sobrescribir con los datos de este lote</option>
+          </select>
+        </div>
+
+        <label class="ek-radio-card is-selected" style="cursor:pointer; align-items:flex-start;">
+          <input id="cons_volcar_excel" type="checkbox" checked style="margin-top:3px;" />
+          <div>
+            <div id="cons_excel_lbl_title" class="ek-radio-title">Guardar también en el Excel maestro (hoja BD)</div>
+            <div class="ek-radio-desc">Agrega estos registros al Excel compartido (creando un respaldo automático previo). Desmárcalo si solo quieres guardarlos en el caché local de tu PC.</div>
+          </div>
+        </label>
+
+        <div id="consolidar_loader" style="display:none; align-items:center; gap:12px; padding:12px 14px; border-radius:10px; background:#eff6ff; border:1px solid #bfdbfe; color:#1e40af; font-size:12.5px;">
+          <span class="ek-spinner"></span>
+          <div>
+            <div style="font-weight:600;">Consolidando registros...</div>
+            <div id="consolidar_loader_sub" style="font-size:11.5px; color:#3b82f6; margin-top:2px;">Actualizando caché local y escribiendo en el Excel maestro (hoja BD). No cierres la aplicación.</div>
+          </div>
+        </div>
+      </div>
+      <div class="ek-test-dialog-foot">
+        <button type="button" class="ek-btn-ghost" onclick="closeModal('modal_consolidar')">Cancelar</button>
+        <button type="button" id="btn_confirm_consolidar" class="ek-btn-dark">Confirmar consolidación</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL ACTUALIZAR TEST DESDE PRODUCCIÓN (EMIL KOWALSKI STYLE) -->
+  <div id="modal_refresh_test" class="rust-modal-backdrop ek-modal-backdrop">
+    <div class="rust-modal-card ek-test-dialog">
+      <div class="ek-test-dialog-head">
+        <div>
+          <h3 class="ek-test-dialog-title">Actualizar entorno TEST desde Producción</h3>
+          <p class="ek-test-dialog-sub">Clona la base de producción al entorno de pruebas sin alterar el archivo original.</p>
+        </div>
+        <button type="button" class="ek-icon-close" onclick="closeModal('modal_refresh_test')" aria-label="Cerrar">×</button>
+      </div>
+      <div class="ek-test-dialog-body" id="modal_refresh_test_body"></div>
+      <div class="ek-test-dialog-foot">
+        <button type="button" class="ek-btn-ghost" onclick="closeModal('modal_refresh_test')">Cancelar</button>
+        <button type="button" id="btn_confirm_refresh_test" class="ek-btn-dark">Actualizar entorno TEST</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL EXPORTAR IMAGEN DE ERRORES (PARIDAD CONTEO R: COPIAR + DESCARGAR PNG) -->
+  <div id="modal_export_err_png" class="rust-modal-backdrop ek-modal-backdrop">
+    <div class="rust-modal-card" style="width:min(1060px, 96vw);">
+      <div class="ek-test-dialog-head">
+        <div>
+          <h3 class="ek-test-dialog-title" id="exp_err_png_title">Exportar Resumen de Errores como Imagen</h3>
+          <p class="ek-test-dialog-sub">Copia directamente al portapapeles (WhatsApp / Teams / correo) o descarga en PNG HD.</p>
+        </div>
+        <button type="button" class="ek-icon-close" onclick="closeModal('modal_export_err_png')">×</button>
+      </div>
+      <div class="rust-modal-body" style="background:#f1f5f9;">
+        <div id="exp_err_png_tabs" style="display:none; align-items:center; gap:8px; margin-bottom:12px; flex-wrap:wrap;"></div>
+        <div id="exp_err_png_canvas_host" style="background:#ffffff; border-radius:12px; padding:18px 20px; border:1px solid #e2e8f0;"></div>
+      </div>
+      <div class="ek-test-dialog-foot">
+        <button type="button" class="ek-btn-ghost" onclick="closeModal('modal_export_err_png')">Cerrar</button>
+        <button type="button" id="btn_dl_err_png_both" class="ek-btn-ghost" style="display:none;">Descargar ambas (2 PNG)</button>
+        <button type="button" id="btn_copy_err_png" class="ek-btn-ghost">Copiar imagen</button>
+        <button type="button" id="btn_dl_err_png" class="ek-btn-dark">Descargar PNG</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL ACTUALIZACIÓN DISPONIBLE (GITHUB RELEASES) -->
+  <div id="modal_app_update" class="rust-modal-backdrop ek-modal-backdrop">
+    <div class="rust-modal-card ek-test-dialog" style="width:min(500px, 94vw);">
+      <div class="ek-test-dialog-head">
+        <div>
+          <h3 id="upd_modal_title" class="ek-test-dialog-title">Nueva versión disponible</h3>
+          <p id="upd_modal_sub" class="ek-test-dialog-sub">Actualiza en un clic sin perder tu configuración ni caché local.</p>
+        </div>
+        <button type="button" class="ek-icon-close" onclick="closeModal('modal_app_update')" aria-label="Cerrar">×</button>
+      </div>
+      <div class="ek-test-dialog-body">
+        <div id="upd_modal_notes" style="font-size:12.5px; color:#334155; background:#f8fafc; border:1px solid #e2e8f0; border-radius:10px; padding:10px 12px; max-height:180px; overflow-y:auto; white-space:pre-wrap;"></div>
+        <div id="upd_modal_loader" style="display:none; align-items:center; gap:10px; padding:10px 12px; border-radius:10px; background:#eff6ff; border:1px solid #bfdbfe; color:#1e40af; font-size:12.5px;">
+          <span class="ek-spinner"></span>
+          <span>Descargando actualización... La aplicación se reiniciará automáticamente.</span>
+        </div>
+      </div>
+      <div class="ek-test-dialog-foot">
+        <button type="button" class="ek-btn-ghost" onclick="closeModal('modal_app_update')">Más tarde</button>
+        <button type="button" id="btn_confirm_app_update" class="ek-btn-dark">Actualizar ahora</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL UMBRALES EMPÍRICOS 2026 -->
+  <div id="modal_umbrales" class="rust-modal-backdrop">
+    <div class="rust-modal-card" style="width:min(760px, 95vw);">
+      <div class="rust-modal-head">
+        <h3>Umbrales Empíricos Campaña 2026 (P50 / P85 / P90 / P95)</h3>
+        <button type="button" class="rust-btn-sm" onclick="closeModal('modal_umbrales')">Cerrar</button>
+      </div>
+      <div class="rust-modal-body" id="modal_umbrales_body"></div>
+    </div>
+  </div>
+
+  <!-- MODAL CONFIGURACIÓN / WIZARD PRIMERA CORRIDA -->
+  <div id="modal_settings" class="rust-modal-backdrop" style="z-index:8500;">
+    <div class="rust-modal-card" style="width:min(860px, 96vw);">
+      <div class="rust-modal-head">
+        <div>
+          <h3 id="settings_modal_title">Configuración de Fuentes y Conexión</h3>
+          <div id="settings_modal_sub" style="font-size:12px; color:#64748b; margin-top:2px;">
+            Selecciona carpetas locales/sincronizadas (Google Drive, OneDrive, SharePoint) o pega URLs en la nube para extracción automática de IDs.
+          </div>
+        </div>
+        <button type="button" id="btn_close_settings" class="rust-btn-sm">Cerrar</button>
+      </div>
+      <div class="rust-modal-body" id="settings_modal_body"></div>
+      <div class="rust-modal-foot">
+        <button type="button" id="btn_settings_validate" class="rust-btn-sm" style="margin-right:auto;">Validar Conexiones</button>
+        <button type="button" id="btn_settings_cancel" class="rust-btn-sm">Cancelar</button>
+        <button type="button" id="btn_settings_save" class="rust-btn-sm rust-btn-primary">Guardar y Aplicar</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="js/settings_auth.js"></script>
+  <script src="js/app.js"></script>
+</body>
+</html>

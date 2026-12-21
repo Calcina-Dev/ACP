@@ -6,11 +6,39 @@
 if (!requireNamespace("readxl", quietly = TRUE)) install.packages("readxl")
 library(readxl)
 
-# 2. Definir las carpetas y los nombres de los archivos
-ruta_conteo  <- "G:/Unidades compartidas/Compartido Proyecciones/3.- Arándano/Data Histórica/Conteo"
-ruta_etapas  <- "G:/Unidades compartidas/Compartido Proyecciones/3.- Arándano/Data Histórica/Etapas Fenologicas"
-ruta_cosecha <- "G:/Unidades compartidas/Compartido Proyecciones/3.- Arándano/Histórico de Cosecha"
-ruta_censo   <- "G:/Unidades compartidas/Compartido Proyecciones/3.- Arándano/Data Histórica/Censo"
+# 2. Definir las carpetas dinámicamente desde OneDrive del usuario
+resolver_raiz_arandano <- function() {
+  subruta <- file.path("Proyecciones Agrícolas ACP - General", "3.- Arándano")
+  candidatos <- character(0)
+  env_custom <- Sys.getenv("ACP_ARANDANO_ROOT", unset = "")
+  if (nzchar(env_custom)) candidatos <- c(candidatos, env_custom)
+  for (v in c("OneDriveCommercial", "OneDrive")) {
+    od <- Sys.getenv(v, unset = "")
+    if (nzchar(od)) candidatos <- c(candidatos, file.path(od, subruta))
+  }
+  up <- Sys.getenv("USERPROFILE", unset = "")
+  if (nzchar(up)) {
+    candidatos <- c(
+      candidatos,
+      file.path(up, "OneDrive - AGRICOLA CERRO PRIETO S.A", subruta),
+      file.path(up, "AGRICOLA CERRO PRIETO S.A", subruta)
+    )
+    od_dirs <- tryCatch(list.dirs(up, full.names = TRUE, recursive = FALSE), error = function(e) character(0))
+    od_dirs <- od_dirs[grepl("OneDrive", basename(od_dirs), ignore.case = TRUE)]
+    if (length(od_dirs) > 0) candidatos <- c(candidatos, file.path(od_dirs, subruta))
+  }
+  candidatos <- unique(gsub("\\\\", "/", candidatos[nzchar(candidatos)]))
+  for (p in candidatos) {
+    if (dir.exists(p)) return(p)
+  }
+  if (length(candidatos) > 0) candidatos[1] else file.path(path.expand("~"), "OneDrive - AGRICOLA CERRO PRIETO S.A", subruta)
+}
+
+ruta_raiz_arandano <- resolver_raiz_arandano()
+ruta_conteo  <- file.path(ruta_raiz_arandano, "Data Histórica", "Conteo")
+ruta_etapas  <- file.path(ruta_raiz_arandano, "Data Histórica", "Etapas Fenologicas")
+ruta_cosecha <- file.path(ruta_raiz_arandano, "Histórico de Cosecha")
+ruta_censo   <- file.path(ruta_raiz_arandano, "Data Histórica", "Censo")
 
 # 3. Función auxiliar para encontrar y leer el archivo (sea .xlsx o .xls)
 cargar_excel <- function(directorio, nombre_base) {

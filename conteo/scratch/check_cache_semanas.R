@@ -1,0 +1,7 @@
+source('d:/ACP/conteo/programaciones_engine.R')
+cache <- readRDS(RUTA_CACHE_RDS)
+cat('Total rows in cache:', nrow(cache$data), '\n')
+cat('Table Semana_Num:\n')
+print(table(cache$data$Semana_Num))
+cat('Table Semana:\n')
+print(table(cache$data$Semana))

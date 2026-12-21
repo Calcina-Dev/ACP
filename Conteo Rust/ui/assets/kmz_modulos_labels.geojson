@@ -1,0 +1,25 @@
+{
+"type": "FeatureCollection",
+"name": "kmz_modulos_labels",
+"crs": { "type": "name", "properties": { "name": "urn:ogc:def:crs:OGC:1.3:CRS84" } },
+"features": [
+{ "type": "Feature", "properties": { "Modulo": "1", "n_valvulas": 20, "area_ha": 46.2, "label": "M1", "mod_color": "#3B82F6" }, "geometry": { "type": "Point", "coordinates": [ -79.540239486836043, -7.039546743396828 ] } },
+{ "type": "Feature", "properties": { "Modulo": "10", "n_valvulas": 60, "area_ha": 109.7, "label": "M10", "mod_color": "#10B981" }, "geometry": { "type": "Point", "coordinates": [ -79.584150888942972, -7.018171527211253 ] } },
+{ "type": "Feature", "properties": { "Modulo": "11.1", "n_valvulas": 35, "area_ha": 61.0, "label": "M11.1", "mod_color": "#F59E0B" }, "geometry": { "type": "Point", "coordinates": [ -79.566961213073412, -7.008497111731113 ] } },
+{ "type": "Feature", "properties": { "Modulo": "11.2", "n_valvulas": 66, "area_ha": 54.0, "label": "M11.2", "mod_color": "#8B5CF6" }, "geometry": { "type": "Point", "coordinates": [ -79.578648249728445, -7.004577180944835 ] } },
+{ "type": "Feature", "properties": { "Modulo": "12", "n_valvulas": 73, "area_ha": 94.5, "label": "M12", "mod_color": "#EC4899" }, "geometry": { "type": "Point", "coordinates": [ -79.558258755268298, -7.008204918701222 ] } },
+{ "type": "Feature", "properties": { "Modulo": "13.1", "n_valvulas": 36, "area_ha": 54.7, "label": "M13.1", "mod_color": "#06B6D4" }, "geometry": { "type": "Point", "coordinates": [ -79.550377173734645, -7.03910719450338 ] } },
+{ "type": "Feature", "properties": { "Modulo": "13.2", "n_valvulas": 40, "area_ha": 59.6, "label": "M13.2", "mod_color": "#84CC16" }, "geometry": { "type": "Point", "coordinates": [ -79.558196140097166, -7.04403554107143 ] } },
+{ "type": "Feature", "properties": { "Modulo": "14.1", "n_valvulas": 32, "area_ha": 49.6, "label": "M14.1", "mod_color": "#EF4444" }, "geometry": { "type": "Point", "coordinates": [ -79.548593107170149, -7.044003062843522 ] } },
+{ "type": "Feature", "properties": { "Modulo": "14.2", "n_valvulas": 40, "area_ha": 62.9, "label": "M14.2", "mod_color": "#6366F1" }, "geometry": { "type": "Point", "coordinates": [ -79.555069329078663, -7.048971121596265 ] } },
+{ "type": "Feature", "properties": { "Modulo": "2", "n_valvulas": 24, "area_ha": 55.9, "label": "M2", "mod_color": "#3B82F6" }, "geometry": { "type": "Point", "coordinates": [ -79.543172624460027, -7.03457538694016 ] } },
+{ "type": "Feature", "properties": { "Modulo": "3", "n_valvulas": 44, "area_ha": 106.6, "label": "M3", "mod_color": "#10B981" }, "geometry": { "type": "Point", "coordinates": [ -79.535071173514353, -7.032553216431681 ] } },
+{ "type": "Feature", "properties": { "Modulo": "4", "n_valvulas": 33, "area_ha": 52.1, "label": "M4", "mod_color": "#F59E0B" }, "geometry": { "type": "Point", "coordinates": [ -79.549674571495984, -7.027952316458212 ] } },
+{ "type": "Feature", "properties": { "Modulo": "5", "n_valvulas": 32, "area_ha": 51.2, "label": "M5", "mod_color": "#8B5CF6" }, "geometry": { "type": "Point", "coordinates": [ -79.546334877482849, -7.025890810871683 ] } },
+{ "type": "Feature", "properties": { "Modulo": "6", "n_valvulas": 59, "area_ha": 92.3, "label": "M6", "mod_color": "#EC4899" }, "geometry": { "type": "Point", "coordinates": [ -79.54049070075007, -7.023930461385164 ] } },
+{ "type": "Feature", "properties": { "Modulo": "7", "n_valvulas": 46, "area_ha": 135.6, "label": "M7", "mod_color": "#06B6D4" }, "geometry": { "type": "Point", "coordinates": [ -79.551718298435645, -7.016517638264723 ] } },
+{ "type": "Feature", "properties": { "Modulo": "8", "n_valvulas": 48, "area_ha": 130.6, "label": "M8", "mod_color": "#84CC16" }, "geometry": { "type": "Point", "coordinates": [ -79.571753910919796, -7.011984498259251 ] } },
+{ "type": "Feature", "properties": { "Modulo": "9.1", "n_valvulas": 49, "area_ha": 167.9, "label": "M9.1", "mod_color": "#EF4444" }, "geometry": { "type": "Point", "coordinates": [ -79.580749541661902, -7.011300353519587 ] } },
+{ "type": "Feature", "properties": { "Modulo": "9.2", "n_valvulas": 32, "area_ha": 55.6, "label": "M9.2", "mod_color": "#6366F1" }, "geometry": { "type": "Point", "coordinates": [ -79.577781070670312, -7.018223917926499 ] } }
+]
+}

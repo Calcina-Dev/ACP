@@ -9,3 +9,18 @@ rsconnect/
 Thumbs.db
 *.bak
 *backup*
+
+# Rust build cache & binaries
+.cargo-target-conteo-rust/
+**/target/
+Conteo Rust/dist-windows/*.exe
+Conteo Rust/data/*.json.gz
+Conteo Rust/data/*.xlsx
+Conteo Rust/data/*.rds
+
+# Todos los directorios de compilación Cargo/Rust en D:\ACP
+.cargo-target*/
+**/dist-windows/*.exe
+**/*.rlib
+**/*.rmeta
+**/*.pdb

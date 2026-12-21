@@ -28,9 +28,43 @@ cat(sprintf("⏰ Hora de inicio (Perú): %s\n", format(t_inicio, "%Y-%m-%d %H:%M
 cat("==============================================================================\n\n")
 
 # ------------------------------------------------------------------------------
-# 1. DEFINICIÓN DE RUTAS Y FUNCIONES AUXILIARES
+# 1. DEFINICIÓN DE RUTAS Y FUNCIONES AUXILIARES (OneDrive dinámico por usuario)
 # ------------------------------------------------------------------------------
-ruta_drive_raiz <- "G:/Unidades compartidas/Compartido Proyecciones/3.- Arándano"
+resolver_raiz_arandano <- function() {
+  subruta <- file.path("Proyecciones Agrícolas ACP - General", "3.- Arándano")
+  candidatos <- character(0)
+  env_custom <- Sys.getenv("ACP_ARANDANO_ROOT", unset = "")
+  if (nzchar(env_custom)) candidatos <- c(candidatos, env_custom)
+  for (v in c("OneDriveCommercial", "OneDrive")) {
+    od <- Sys.getenv(v, unset = "")
+    if (nzchar(od)) candidatos <- c(candidatos, file.path(od, subruta))
+  }
+  up <- Sys.getenv("USERPROFILE", unset = "")
+  if (nzchar(up)) {
+    candidatos <- c(
+      candidatos,
+      file.path(up, "OneDrive - AGRICOLA CERRO PRIETO S.A", subruta),
+      file.path(up, "AGRICOLA CERRO PRIETO S.A", subruta)
+    )
+    od_dirs <- tryCatch(list.dirs(up, full.names = TRUE, recursive = FALSE), error = function(e) character(0))
+    od_dirs <- od_dirs[grepl("OneDrive", basename(od_dirs), ignore.case = TRUE)]
+    if (length(od_dirs) > 0) candidatos <- c(candidatos, file.path(od_dirs, subruta))
+  }
+  candidatos <- unique(gsub("\\\\", "/", candidatos[nzchar(candidatos)]))
+  for (p in candidatos) {
+    if (dir.exists(p)) return(p)
+  }
+  if (length(candidatos) > 0) candidatos[1] else file.path(path.expand("~"), "OneDrive - AGRICOLA CERRO PRIETO S.A", subruta)
+}
+
+ruta_drive_raiz  <- resolver_raiz_arandano()
+ruta_proyectos_r <- file.path(ruta_drive_raiz, "Proyectos R")
+ruta_estado_apps <- file.path(ruta_proyectos_r, "estado_apps")
+cat(sprintf("📁 Raíz OneDrive detectada: %s\n", ruta_drive_raiz))
+if (dir.exists(ruta_drive_raiz)) {
+  if (!dir.exists(ruta_proyectos_r)) dir.create(ruta_proyectos_r, recursive = TRUE, showWarnings = FALSE)
+  if (!dir.exists(ruta_estado_apps)) dir.create(ruta_estado_apps, recursive = TRUE, showWarnings = FALSE)
+}
 
 # Funciones de normalización estándar
 normalizar_texto <- function(x) {
@@ -54,7 +88,8 @@ norm_codigo_valvula <- function(x) {
 
 # Subdivisión geométrica de válvulas compuestas por múltiples variedades (ej: M12-T17-V59)
 aplicar_particiones_multivariedad <- function(df) {
-  ruta_part <- "D:/ACP/Rutas de Cosecha/particiones_multivariedad.rds"
+  ruta_part <- if (exists("ruta_estado_apps")) file.path(ruta_estado_apps, "RUTAS_particiones_multivariedad.rds") else ""
+  if (!nzchar(ruta_part) || !file.exists(ruta_part)) ruta_part <- "D:/ACP/Rutas de Cosecha/particiones_multivariedad.rds"
   if (!file.exists(ruta_part) && exists("ruta_drive_raiz")) ruta_part <- file.path(ruta_drive_raiz, "particiones_multivariedad.rds")
   if (!file.exists(ruta_part)) ruta_part <- "particiones_multivariedad.rds"
   if (!file.exists(ruta_part)) return(df)
@@ -184,13 +219,18 @@ cat(sprintf("   ✔ df_cosecha histórico cargado: %d registros (Campañas: %s)\
             nrow(df_cosecha), paste(sort(unique(df_cosecha$Campaña)), collapse = ", ")))
 
 # Cargar RData maestro previo
-ruta_rdata_prev <- "D:/ACP/Actualizacion data maestra/datos_maestros_cosecha_2026.RData"
+ruta_rdata_prev <- file.path(ruta_proyectos_r, "MASTER_datos_arandano_2026.RData")
+if (!file.exists(ruta_rdata_prev)) {
+  ruta_rdata_prev <- "D:/ACP/Actualizacion data maestra/datos_maestros_cosecha_2026.RData"
+}
 if (!file.exists(ruta_rdata_prev)) {
   ruta_rdata_prev <- file.path(ruta_drive_raiz, "datos_maestros_cosecha_2026.RData")
 }
-df_proyecciones_prev  <- tibble()
-df_manifest_proy_prev <- tibble()
-df_cosecha_prev       <- tibble()
+df_proyecciones_prev    <- tibble()
+df_conteo_fruta_prev    <- tibble()
+df_manifest_proy_prev   <- tibble()
+df_cosecha_prev         <- tibble()
+df_sap_homologados_prev <- tibble()
 
 if (file.exists(ruta_rdata_prev)) {
   env_prev <- new.env()
@@ -198,6 +238,12 @@ if (file.exists(ruta_rdata_prev)) {
     load(ruta_rdata_prev, envir = env_prev)
     if (exists("df_cosecha", envir = env_prev) && is.data.frame(env_prev$df_cosecha)) {
       df_cosecha_prev <- env_prev$df_cosecha
+    }
+    if (exists("df_sap_homologados", envir = env_prev) && is.data.frame(env_prev$df_sap_homologados)) {
+      df_sap_homologados_prev <- env_prev$df_sap_homologados
+    }
+    if (exists("df_conteo_fruta_semanal", envir = env_prev) && is.data.frame(env_prev$df_conteo_fruta_semanal)) {
+      df_conteo_fruta_prev <- env_prev$df_conteo_fruta_semanal
     }
     if (exists("df_proyecciones", envir = env_prev) && is.data.frame(env_prev$df_proyecciones)) {
       df_proyecciones_prev <- env_prev$df_proyecciones %>%
@@ -246,8 +292,8 @@ df_valvulas <- readRDS(ruta_valvs) %>%
     Sector      = case_when(as.character(Módulo) == "12" ~ "9", TRUE ~ as.character(Sector)),
     Módulo      = as.character(suppressWarnings(as.numeric(sub("\\..*", "", as.character(Módulo))))),
     Turno       = as.character(suppressWarnings(as.numeric(Turno))),
-    Variedad    = ifelse(codigo_norm == "M11-T15-V74", "SEKOYA BEAUTY", limpiar_variedad(Variedad)),
-    color_base  = if ("color_base" %in% names(.)) ifelse(codigo_norm == "M11-T15-V74", "#E0F2FE", color_base) else "#E0F2FE",
+    Variedad    = case_when(codigo_norm == "M11-T15-V74" ~ "SEKOYA BEAUTY", codigo_norm == "M11-T19-V55" ~ "SEKOYA POP", TRUE ~ limpiar_variedad(Variedad)),
+    color_base  = if ("color_base" %in% names(.)) case_when(codigo_norm == "M11-T15-V74" ~ "#E0F2FE", codigo_norm == "M11-T19-V55" ~ "#FDE68A", TRUE ~ color_base) else "#E0F2FE",
     Área        = suppressWarnings(as.numeric(Área)),
     Grupo       = asignar_grupo_modulo(Módulo)
   )
@@ -445,6 +491,80 @@ if (nrow(df_dias_maduracion_calculados) > 0) {
   cat("   ⚠️ No se pudieron calcular días de maduración desde curvas. Se usará respaldo.\n\n")
 }
 
+# ------------------------------------------------------------------------------
+# 2D. INGESTAR VARIABLES CLIMÁTICAS SEMANALES (FILTRADO 7 Y FILTRADO 9)
+# ------------------------------------------------------------------------------
+cat("🌡️ [1.9/5] Ingestando variables climáticas (Filtrado 7 y Filtrado 9)...\n")
+rutas_clima_cand <- c(
+  file.path(ruta_drive_raiz, "Data Histórica", "Clima", "Variables_Filtrados_7_9.xlsx"),
+  "D:/ACP/Variables_Filtrados_7_9.xlsx",
+  "D:/ACP/Analisis de Productividad/Variables_Filtrados_7_9.xlsx"
+)
+ruta_clima_excel <- rutas_clima_cand[file.exists(rutas_clima_cand)][1]
+df_clima_semanal <- tibble()
+clima_meta_info  <- list(archivo = NA_character_, mtime_str = NA_character_, sem_ultima_real = NA_real_, sem_ultima_temp = NA_real_)
+
+if (!is.na(ruta_clima_excel) && file.exists(ruta_clima_excel)) {
+  tryCatch({
+    s7 <- suppressMessages(read_excel(ruta_clima_excel, sheet = "Variables_Meteo_Filtrado7"))[, 1:6]
+    d7 <- s7[[1]]
+    s7_clean <- s7 %>%
+      mutate(
+        Fecha    = make_date(as.numeric(Año), as.numeric(format(d7, "%m")), as.numeric(format(d7, "%d"))),
+        Semana   = pmin(isoweek(Fecha), 52),
+        AñoISO   = isoyear(Fecha),
+        Zona     = "Filtrado 7",
+        Variable = ifelse(Variable == "Temperatura Exterior (°C)", "Temperatura promedio", trimws(as.character(Variable)))
+      ) %>%
+      filter(!is.na(Fecha), !is.na(Valor)) %>%
+      select(Zona, Variable, AñoISO, Semana, Fecha, Valor)
+    
+    s9 <- suppressMessages(read_excel(ruta_clima_excel, sheet = "Variables_Meteo_Filtrado9"))[, 1:6]
+    d9 <- s9[[2]]
+    s9_clean <- s9 %>%
+      mutate(
+        Fecha    = make_date(as.numeric(Año), as.numeric(format(d9, "%m")), as.numeric(format(d9, "%d"))),
+        Semana   = pmin(isoweek(Fecha), 52),
+        AñoISO   = isoyear(Fecha),
+        Zona     = "Filtrado 9",
+        Variable = ifelse(Variable == "Temperatura Exterior (°C)", "Temperatura promedio", trimws(as.character(Variable)))
+      ) %>%
+      filter(!is.na(Fecha), !is.na(Valor)) %>%
+      select(Zona, Variable, AñoISO, Semana, Fecha, Valor)
+    
+    df_cl_all <- bind_rows(s7_clean, s9_clean) %>%
+      filter(Variable %in% c("Temperatura promedio", "Temperatura Máxima (°C)", "Temperatura Mínima (°C)", "Radiación (W/m²)"))
+    
+    df_cl_hist <- df_cl_all %>%
+      filter(AñoISO < 2026) %>%
+      group_by(Zona, Variable, Semana) %>%
+      summarise(Media_Hist = round(mean(Valor, na.rm = TRUE), 2), .groups = "drop")
+    
+    df_clima_semanal <- df_cl_all %>%
+      filter(AñoISO == 2026) %>%
+      group_by(Zona, Variable, AñoISO, Semana) %>%
+      summarise(Valor = round(mean(Valor, na.rm = TRUE), 2), .groups = "drop") %>%
+      left_join(df_cl_hist, by = c("Zona", "Variable", "Semana")) %>%
+      mutate(Delta_Hist = round(Valor - Media_Hist, 2))
+    
+    sem_rad_max <- suppressWarnings(max(df_clima_semanal$Semana[df_clima_semanal$Variable == "Radiación (W/m²)"], na.rm = TRUE))
+    sem_tmp_max <- suppressWarnings(max(df_clima_semanal$Semana[df_clima_semanal$Variable == "Temperatura promedio"], na.rm = TRUE))
+    clima_meta_info <- list(
+      archivo         = basename(ruta_clima_excel),
+      mtime_str       = format(file.info(ruta_clima_excel)$mtime, "%d/%m/%Y %H:%M"),
+      sem_ultima_real = if (is.finite(sem_rad_max)) sem_rad_max else NA_real_,
+      sem_ultima_temp = if (is.finite(sem_tmp_max)) sem_tmp_max else NA_real_
+    )
+    cat(sprintf("   ✔ Clima 2026 cargado (%s | Mod: %s): %d registros | Última sem real (Rad): S%s | Temp hasta: S%s\n\n",
+                clima_meta_info$archivo, clima_meta_info$mtime_str, nrow(df_clima_semanal),
+                clima_meta_info$sem_ultima_real, clima_meta_info$sem_ultima_temp))
+  }, error = function(e) {
+    cat(sprintf("   ⚠️ Aviso al leer clima (%s): %s\n\n", basename(ruta_clima_excel), e$message))
+  })
+} else {
+  cat("   ⚠️ No se encontró Variables_Filtrados_7_9.xlsx. Se omite clima.\n\n")
+}
+
 
 
 # ------------------------------------------------------------------------------
@@ -499,13 +619,55 @@ if (tiene_sap) {
   es_tb <- es_tb | grepl("^TB|\\bS0*4\\b", consum_vals, ignore.case = TRUE)
   tipo_cosecha_vec <- ifelse(es_tb, "Testblock", "Comercial")
   
+  # Catálogo único (Módulo, Válvula) -> Código oficial del mapa para homologar turnos mal registrados en SAP
+  mapa_mod_val <- df_valvulas %>%
+    mutate(
+      Mod_Num_Cat = suppressWarnings(as.numeric(sub("^M([0-9]+)-.*", "\\1", codigo_norm))),
+      Tur_Num_Cat = suppressWarnings(as.numeric(sub("^M[0-9]+-T([0-9]+)-.*", "\\1", codigo_norm))),
+      Val_Num_Cat = suppressWarnings(as.numeric(sub("^M[0-9]+-T[0-9]+-V([0-9]+)$", "\\1", codigo_norm)))
+    ) %>%
+    filter(!is.na(Mod_Num_Cat), !is.na(Tur_Num_Cat), !is.na(Val_Num_Cat)) %>%
+    distinct(Mod_Num_Cat, Val_Num_Cat, codigo_mapa = codigo_norm, Tur_Mapa = Tur_Num_Cat, Sector_Mapa = Sector, Mod_Mapa = Módulo) %>%
+    group_by(Mod_Num_Cat, Val_Num_Cat) %>%
+    filter(n() == 1) %>%
+    ungroup()
+  
+  # Detectar registros SAP cuyo código M-T-V no existe en el mapa y homologarlos por (Módulo, Válvula)
+  mod_valv_raw <- suppressWarnings(as.numeric(sub("^M0*", "", df_sap_raw$MODULO)))
+  tur_valv_raw <- suppressWarnings(as.numeric(sub("^T0*", "", df_sap_raw$TURNO)))
+  val_valv_raw <- suppressWarnings(as.numeric(sub("^0*", "", coalesce(df_sap_raw$NROVALVULA, df_sap_raw$VALVULA_CAMPO))))
+  cod_sap_orig <- ifelse(!is.na(mod_valv_raw) & !is.na(tur_valv_raw) & !is.na(val_valv_raw),
+                         sprintf("M%d-T%d-V%d", mod_valv_raw, tur_valv_raw, val_valv_raw),
+                         NA_character_)
+  
+  df_hom_match <- tibble(Mod_Num_Cat = mod_valv_raw, Val_Num_Cat = val_valv_raw) %>%
+    left_join(mapa_mod_val, by = c("Mod_Num_Cat", "Val_Num_Cat"))
+  
+  fue_homologado <- !es_tb &
+                    !is.na(cod_sap_orig) &
+                    !(cod_sap_orig %in% df_valvulas$codigo_norm) &
+                    !is.na(df_hom_match$codigo_mapa)
+  
+  tur_vec_hom <- ifelse(fue_homologado, df_hom_match$Tur_Mapa, tur_vec)
+  sec_vec_hom <- ifelse(fue_homologado & !is.na(suppressWarnings(as.numeric(df_hom_match$Sector_Mapa))),
+                        suppressWarnings(as.numeric(df_hom_match$Sector_Mapa)),
+                        sec_vec)
+  
+  df_sap_raw$Codigo_SAP_Original <- cod_sap_orig
+  df_sap_raw$Turno_SAP_Original  <- tur_valv_raw
+  df_sap_raw$Codigo_Mapa_Hom     <- ifelse(fue_homologado, df_hom_match$codigo_mapa, cod_sap_orig)
+  df_sap_raw$Turno_Mapa_Hom      <- ifelse(fue_homologado, df_hom_match$Tur_Mapa, tur_valv_raw)
+  df_sap_raw$Sector_Mapa_Hom     <- df_hom_match$Sector_Mapa
+  df_sap_raw$Modulo_Mapa_Hom     <- df_hom_match$Mod_Mapa
+  df_sap_raw$Fue_Homologado      <- fue_homologado
+  
   df_sap_turno <- df_sap_raw %>%
     mutate(
       Fecha        = Fecha_Parsed,
       Real         = suppressWarnings(as.numeric(gsub("[^0-9.-]", "", as.character(PESONETO)))),
-      Sector       = ifelse(es_tb, 4, sec_vec),
+      Sector       = ifelse(es_tb, 4, sec_vec_hom),
       Módulo       = ifelse(es_tb, "Test Block", mod_vec),
-      Turno        = ifelse(es_tb, 0, tur_vec),
+      Turno        = ifelse(es_tb, 0, tur_vec_hom),
       Variedad     = limpiar_variedad(sub("^.*\\|\\s*", "", as.character(VARIEDAD))),
       Semana       = Semana_ISO,
       Campaña      = 2026,
@@ -552,19 +714,83 @@ if (tiene_sap) {
   
   df_sap_valvs_raw <- df_sap_raw %>%
     mutate(
-      Fecha_Date   = Fecha_Parsed,
-      Semana       = Semana_ISO,
-      Dia_Num      = lubridate::wday(Fecha_Date, week_start = 1),
-      Kg           = suppressWarnings(as.numeric(PESONETO)),
-      Mod_Num      = suppressWarnings(as.numeric(sub("^M0*", "", MODULO))),
-      Tur_Num      = suppressWarnings(as.numeric(sub("^T0*", "", TURNO))),
-      Val_Num      = suppressWarnings(as.numeric(sub("^0*", "", coalesce(NROVALVULA, VALVULA_CAMPO)))),
-      codigo_norm  = sprintf("M%d-T%d-V%d", Mod_Num, Tur_Num, Val_Num),
-      Variedad     = limpiar_variedad(sub("^.*\\|\\s*", "", as.character(VARIEDAD))),
-      Tipo_Cosecha = tipo_cosecha_vec,
-      Es_Testblock = es_tb
+      Fecha_Date          = Fecha_Parsed,
+      Semana              = Semana_ISO,
+      Dia_Num             = lubridate::wday(Fecha_Date, week_start = 1),
+      Kg                  = suppressWarnings(as.numeric(PESONETO)),
+      Mod_Num             = suppressWarnings(as.numeric(sub("^M0*", "", MODULO))),
+      Tur_Num             = ifelse(Fue_Homologado, Turno_Mapa_Hom, suppressWarnings(as.numeric(sub("^T0*", "", TURNO)))),
+      Val_Num             = suppressWarnings(as.numeric(sub("^0*", "", coalesce(NROVALVULA, VALVULA_CAMPO)))),
+      codigo_norm         = ifelse(Fue_Homologado, Codigo_Mapa_Hom, sprintf("M%d-T%d-V%d", Mod_Num, Tur_Num, Val_Num)),
+      Variedad            = limpiar_variedad(sub("^.*\\|\\s*", "", as.character(VARIEDAD))),
+      Tipo_Cosecha        = tipo_cosecha_vec,
+      Es_Testblock        = es_tb
     ) %>%
     filter(!is.na(Kg), Kg > 0, !is.na(Mod_Num), !is.na(Tur_Num), !is.na(Val_Num), !is.na(Dia_Num))
+  
+  # Consolidar bitácora de válvulas SAP homologadas al código oficial del mapa (preservando el código SAP original)
+  df_sap_homologados_act <- df_sap_valvs_raw %>%
+    filter(!Es_Testblock, Fue_Homologado) %>%
+    mutate(
+      dia_col = case_when(
+        Dia_Num == 1 ~ "Lunes",
+        Dia_Num == 2 ~ "Martes",
+        Dia_Num == 3 ~ "Miércoles",
+        Dia_Num == 4 ~ "Jueves",
+        Dia_Num == 5 ~ "Viernes",
+        Dia_Num %in% c(6, 7) ~ "Sábado",
+        TRUE ~ "Otro"
+      )
+    ) %>%
+    filter(dia_col != "Otro") %>%
+    group_by(
+      Semana,
+      Sector = as.character(Sector_Mapa_Hom),
+      Módulo = as.character(Modulo_Mapa_Hom),
+      Codigo_SAP_Original,
+      Codigo_Mapa = codigo_norm,
+      Turno_SAP = Turno_SAP_Original,
+      Turno_Mapa = Tur_Num,
+      Valvula = Val_Num,
+      Variedad,
+      dia_col
+    ) %>%
+    summarise(Kg_Dia = sum(Kg, na.rm = TRUE), Reg_Dia = n(), .groups = "drop") %>%
+    group_by(Semana, Sector, Módulo, Codigo_SAP_Original, Codigo_Mapa, Turno_SAP, Turno_Mapa, Valvula, Variedad) %>%
+    summarise(
+      Campaña        = 2026,
+      Registros      = sum(Reg_Dia, na.rm = TRUE),
+      Kg_Homologados = round(sum(Kg_Dia, na.rm = TRUE), 2),
+      Dias_SAP       = paste(sprintf("%s (%.1f kg)", dia_col, Kg_Dia), collapse = ", "),
+      Motivo         = sprintf("Turno SAP (T%d) homologado a Turno Mapa (T%d)", first(Turno_SAP), first(Turno_Mapa)),
+      .groups        = "drop"
+    ) %>%
+    select(Campaña, Semana, Sector, Módulo, Codigo_SAP_Original, Codigo_Mapa, Turno_SAP, Turno_Mapa, Valvula, Variedad, Registros, Kg_Homologados, Dias_SAP, Motivo) %>%
+    arrange(Semana, Codigo_SAP_Original)
+  
+  if (nrow(df_sap_homologados_prev) > 0) {
+    df_sap_homologados <- df_sap_homologados_prev %>%
+      filter(!Semana %in% semanas_en_sap) %>%
+      bind_rows(df_sap_homologados_act)
+  } else {
+    df_sap_homologados <- df_sap_homologados_act
+  }
+  
+  if (nrow(df_sap_homologados_act) > 0) {
+    cat(sprintf("   🔄 HOMOLOGACIÓN SAP -> MAPA: %d código(s) SAP homologados (%.2f Kg preservando código original):\n",
+                nrow(df_sap_homologados_act), sum(df_sap_homologados_act$Kg_Homologados, na.rm = TRUE)))
+    for (idx_hm in seq_len(nrow(df_sap_homologados_act))) {
+      cat(sprintf("      ↪ Sem %d | %s -> %s (%s): %.2f Kg (%d reg)\n",
+                  df_sap_homologados_act$Semana[idx_hm],
+                  df_sap_homologados_act$Codigo_SAP_Original[idx_hm],
+                  df_sap_homologados_act$Codigo_Mapa[idx_hm],
+                  df_sap_homologados_act$Variedad[idx_hm],
+                  df_sap_homologados_act$Kg_Homologados[idx_hm],
+                  df_sap_homologados_act$Registros[idx_hm]))
+    }
+  } else {
+    cat("   ✔ Homologación SAP -> Mapa: 0 códigos requerían corrección de turno.\n")
+  }
   
   kg_domingo <- sum(df_sap_valvs_raw$Kg[df_sap_valvs_raw$Dia_Num == 7], na.rm = TRUE)
   if (kg_domingo > 0) {
@@ -718,6 +944,7 @@ if (tiene_sap) {
               nrow(df_hist_oficial_wide)))
 } else {
   auditoria_sap_huerfanas <- tibble()
+  df_sap_homologados      <- df_sap_homologados_prev
   cat("   ⚠️ Archivo SAP no encontrado en Drive. Se conservan datos históricos existentes.\n\n")
 }
 
@@ -752,6 +979,73 @@ leer_proyeccion_excel <- function(f_p, s_num, v_num) {
   
   col_p <- nms[grepl("proyecci[oó]n", nms, ignore.case = TRUE) & !grepl("ha", nms, ignore.case = TRUE)][1]
   if (is.na(col_p) && ncol(raw_p) >= 13) col_p <- nms[13]
+  
+  # Evitar valores en caché desactualizados de Excel en 'Proyección (kg)':
+  # En los archivos semanales, 'Proyección (kg)' suele ser la fórmula =[@[Kg Sem 2]].
+  # Si el archivo se guardó sin recalcular toda la hoja, read_excel() lee el valor
+  # cacheado antiguo de 'Proyección (kg)' mientras 'Kg Sem 2' ya tiene los kg reales por válvula.
+  col_k2 <- nms[grepl("^kg\\s*sem\\s*2$", trimws(nms), ignore.case = TRUE)][1]
+  col_k1 <- nms[grepl("^kg\\s*sem\\s*1$", trimws(nms), ignore.case = TRUE)][1]
+  if (!is.na(col_k2) && !is.na(col_p)) {
+    p_tmp  <- suppressWarnings(as.numeric(gsub("[^0-9.-]", "", as.character(raw_p[[col_p]]))))
+    k2_tmp <- suppressWarnings(as.numeric(gsub("[^0-9.-]", "", as.character(raw_p[[col_k2]]))))
+    k1_tmp <- if (!is.na(col_k1)) suppressWarnings(as.numeric(gsub("[^0-9.-]", "", as.character(raw_p[[col_k1]])))) else rep(NA_real_, nrow(raw_p))
+    valid_idx <- !is.na(raw_p[[col_s]]) & !is.na(raw_p[[col_t]]) & !is.na(p_tmp) & p_tmp > 0
+    if (sum(valid_idx) > 0 && sum(k2_tmp[valid_idx], na.rm = TRUE) > 0) {
+      # 1) Verificar directamente en el XML del .xlsx si las fórmulas de la hoja apuntan a [Kg Sem 2]
+      #    (cubre el caso en que 100% de las filas cambiaron y match_k2 == 0 por caché obsoleto)
+      xml_apunta_k2 <- FALSE
+      if (grepl("\\.xlsx$", f_p, ignore.case = TRUE)) {
+        xml_apunta_k2 <- tryCatch({
+          td <- tempfile()
+          dir.create(td)
+          on.exit(unlink(td, recursive = TRUE), add = TRUE)
+          unzip(f_p, files = c("xl/workbook.xml", "xl/_rels/workbook.xml.rels"), exdir = td)
+          wb   <- paste(readLines(file.path(td, "xl", "workbook.xml"), warn = FALSE), collapse = "")
+          rels <- paste(readLines(file.path(td, "xl", "_rels", "workbook.xml.rels"), warn = FALSE), collapse = "")
+          sheets <- regmatches(wb, gregexpr('<sheet [^>]+/>', wb, perl = TRUE))[[1]]
+          rid <- NA_character_
+          for (s in sheets) {
+            nm <- sub('.*name="([^"]+)".*', '\\1', s, perl = TRUE)
+            if (tolower(trimws(nm)) == tolower(trimws(h_calc))) {
+              rid <- sub('.*r:id="([^"]+)".*', '\\1', s, perl = TRUE)
+              break
+            }
+          }
+          if (!is.na(rid)) {
+            rel_tags <- regmatches(rels, gregexpr('<Relationship [^>]+/>', rels, perl = TRUE))[[1]]
+            target <- NA_character_
+            for (rt in rel_tags) {
+              if (grepl(paste0('Id="', rid, '"'), rt, fixed = TRUE)) {
+                target <- sub('.*Target="([^"]+)".*', '\\1', rt, perl = TRUE)
+                break
+              }
+            }
+            if (!is.na(target)) {
+              target_path <- sub("^/", "", ifelse(grepl("^xl/", target), target, paste0("xl/", target)))
+              unzip(f_p, files = target_path, exdir = td)
+              con <- file(file.path(td, target_path), "rb")
+              raw_chunk <- readChar(con, nchars = 300000, useBytes = TRUE)
+              close(con)
+              m_k2 <- gregexpr('<f[^>]*>\\+?[^/\\*\\+\\-<]*\\[Kg Sem 2\\]\\]?\\s*</f>', raw_chunk, perl = TRUE, ignore.case = TRUE)[[1]]
+              n_k2 <- if (length(m_k2) == 1 && m_k2[1] == -1) 0L else length(m_k2)
+              n_k2 >= 5L
+            } else {
+              FALSE
+            }
+          } else {
+            FALSE
+          }
+        }, error = function(e) FALSE)
+      }
+      # 2) Respaldo por coincidencia de valores (útil para .xls u otros formatos)
+      match_k2 <- sum(!is.na(k2_tmp[valid_idx]) & abs(p_tmp[valid_idx] - k2_tmp[valid_idx]) < 0.01)
+      match_k1 <- sum(!is.na(k1_tmp[valid_idx]) & abs(p_tmp[valid_idx] - k1_tmp[valid_idx]) < 0.01)
+      if (xml_apunta_k2 || (match_k2 > match_k1 && match_k2 >= 10)) {
+        col_p <- col_k2
+      }
+    }
+  }
   
   raw_p_proc <- raw_p %>%
     filter(!is.na(.data[[col_s]]), !is.na(.data[[col_t]])) %>%
@@ -805,33 +1099,58 @@ leer_proyeccion_excel <- function(f_p, s_num, v_num) {
       select(-any_of(c('Kg_Delta', 'Base_Mod_Var', 'factor_aj')))
   }
   
-
-  # Reconciliación oficial con Resumen Proyección Edit (Semana 47)
-  # En el archivo oficial S47_V2, se aplicaron ajustes directos a nivel módulo (-28,200 kg totales)
-  # en la hoja 'Resumen Proyección Edit' que no fueron distribuidos en la hoja 'Calculo'.
-  if (s_num == 47) {
-    ajustes_s47 <- tibble(
-      Módulo   = c('1', '10', '10', '10', '10', '12', '12', '13', '14', '4', '5', '6', '7', '7'),
-      Variedad = c('SEKOYA POP', 'MADEIRA', 'MALIBU', 'ROCIO', 'SEKOYA BEAUTY', 'MADEIRA', 'ROCIO', 'ROCIO', 'ROCIO', 'MAGICA', 'MAGICA', 'MAGICA', 'BILOXI', 'VENTURA'),
-      Kg_Delta = c(-300, -300, -1000, -3000, -2000, -2000, -1000, -600, -1000, -1000, -4000, -2000, -1000, -9000)
-    )
-    raw_p_proc <- raw_p_proc %>%
-      left_join(ajustes_s47, by = c('Módulo', 'Variedad')) %>%
-      group_by(Módulo, Variedad) %>%
-      mutate(
-        Base_Mod_Var = sum(Proyección, na.rm = TRUE),
-        factor_aj    = if (!is.na(first(Kg_Delta)) && first(Base_Mod_Var) > 0) {
-          (1 + first(Kg_Delta) / first(Base_Mod_Var))
-        } else {
-          1
-        },
-        Proyección    = round(Proyección * factor_aj, 2),
-        Kg_Proy_Turno = Proyección
-      ) %>%
-      ungroup() %>%
-      select(-any_of(c('Kg_Delta', 'Base_Mod_Var', 'factor_aj')))
+  # Extraer resumen de conteo de fruta por turno (Verdes, Fase 1, Fase 2, Cremas, Maduras, Kg Sem 1-3)
+  # para el motor de Alertas de Destrabe y Sesgo de Proyección
+  get_num_col <- function(df_x, pat) {
+    cn <- names(df_x)[grepl(pat, trimws(names(df_x)), ignore.case = TRUE)][1]
+    if (is.na(cn)) return(rep(NA_real_, nrow(df_x)))
+    suppressWarnings(as.numeric(gsub("[^0-9.-]", "", as.character(df_x[[cn]]))))
   }
-  raw_p_proc
+  
+  raw_fruta_proc <- raw_p %>%
+    filter(!is.na(.data[[col_s]]), !is.na(.data[[col_t]])) %>%
+    mutate(
+      Campaña     = 2026,
+      Semana      = s_num,
+      Version     = v_num,
+      Sem_Conteo  = get_num_col(., "^sem$"),
+      Sector      = trimws(as.character(.data[[col_s]])),
+      Modulo_Raw  = limpiar_modulo_str(.data[[col_m]]),
+      Módulo      = as.character(suppressWarnings(as.numeric(sub("\\..*", "", Modulo_Raw)))),
+      Turno       = as.character(suppressWarnings(as.numeric(trimws(as.character(.data[[col_t]]))))),
+      Variedad    = limpiar_variedad(.data[[col_v]]),
+      Boton_v     = get_num_col(., "^bot[oó]n"),
+      Flor_v      = get_num_col(., "^flor$"),
+      Pequena_v   = get_num_col(., "^peque"),
+      Verdes_v    = get_num_col(., "^verdes?$"),
+      Fase1_v     = get_num_col(., "^fase\\s*1$"),
+      Fase2_v     = get_num_col(., "^fase\\s*2$"),
+      Cremas_v    = get_num_col(., "^cremas?$"),
+      Maduras_v   = get_num_col(., "^maduras?$"),
+      Kg_Sem1_v   = get_num_col(., "^kg\\s*sem\\s*1$"),
+      Kg_Sem2_v   = get_num_col(., "^kg\\s*sem\\s*2$"),
+      Kg_Sem3_v   = get_num_col(., "^kg\\s*sem\\s*3$")
+    ) %>%
+    filter(!is.na(Turno)) %>%
+    group_by(Campaña, Semana, Version, Sector, Modulo_Raw, Módulo, Turno, Variedad) %>%
+    summarise(
+      Sem_Conteo = suppressWarnings(round(mean(Sem_Conteo, na.rm = TRUE))),
+      N_Valvulas = n(),
+      Boton_Pl   = round(mean(Boton_v, na.rm = TRUE), 2),
+      Flor_Pl    = round(mean(Flor_v, na.rm = TRUE), 2),
+      Pequena_Pl = round(mean(Pequena_v, na.rm = TRUE), 2),
+      Verdes_Pl  = round(mean(Verdes_v, na.rm = TRUE), 2),
+      Fase1_Pl   = round(mean(Fase1_v, na.rm = TRUE), 2),
+      Fase2_Pl   = round(mean(Fase2_v, na.rm = TRUE), 2),
+      Cremas_Pl  = round(mean(Cremas_v, na.rm = TRUE), 2),
+      Maduras_Pl = round(mean(Maduras_v, na.rm = TRUE), 2),
+      Kg_Sem1    = round(sum(Kg_Sem1_v, na.rm = TRUE), 1),
+      Kg_Sem2    = round(sum(Kg_Sem2_v, na.rm = TRUE), 1),
+      Kg_Sem3    = round(sum(Kg_Sem3_v, na.rm = TRUE), 1),
+      .groups    = "drop"
+    )
+  
+  list(proy = raw_p_proc, fruta = raw_fruta_proc)
 }
 
 if (dir.exists(dir_proy_det)) {
@@ -877,13 +1196,15 @@ if (dir.exists(dir_proy_det)) {
       ) %>%
       mutate(
         en_datos_prev = semana %in% unique(df_proyecciones_prev$Semana),
+        en_fruta_prev = (semana < 40) | ((nrow(df_conteo_fruta_prev) > 0) & (semana %in% unique(df_conteo_fruta_prev$Semana))),
         requiere_lectura = is.na(nombre_prev) |
           !en_datos_prev |
+          !en_fruta_prev |
           (nombre != nombre_prev) |
           (version != version_prev) |
           (mtime_str != mtime_prev) |
           (fsize != fsize_prev) |
-          (semana %in% c(46, 47))
+          (semana %in% c(46))
       )
   } else {
     df_comp <- df_archivos_proy %>%
@@ -901,24 +1222,37 @@ if (dir.exists(dir_proy_det)) {
   } else {
     tibble()
   }
+  df_fruta_conservadas <- if (nrow(sems_en_cache) > 0 && nrow(df_conteo_fruta_prev) > 0) {
+    df_conteo_fruta_prev %>% filter(Semana %in% sems_en_cache$semana)
+  } else {
+    tibble()
+  }
   
   if (nrow(sems_a_leer) > 0) {
-    lista_nuevas <- vector("list", nrow(sems_a_leer))
+    lista_nuevas       <- vector("list", nrow(sems_a_leer))
+    lista_fruta_nuevas <- vector("list", nrow(sems_a_leer))
     for (i in seq_len(nrow(sems_a_leer))) {
       f_p   <- sems_a_leer$archivo[i]
       s_num <- sems_a_leer$semana[i]
       v_num <- sems_a_leer$version[i]
       cat(sprintf("      🔄 Leyendo Sem %02d (V%d): %s [Modificado: %s]\n",
                   s_num, v_num, sems_a_leer$nombre[i], sems_a_leer$mtime_str[i]))
-      lista_nuevas[[i]] <- leer_proyeccion_excel(f_p, s_num, v_num)
+      res_l <- leer_proyeccion_excel(f_p, s_num, v_num)
+      lista_nuevas[[i]]       <- res_l$proy
+      lista_fruta_nuevas[[i]] <- res_l$fruta
     }
-    df_proy_nuevas <- bind_rows(lista_nuevas)
+    df_proy_nuevas  <- bind_rows(lista_nuevas)
+    df_fruta_nuevas <- bind_rows(lista_fruta_nuevas)
   } else {
     cat("      ⚡ Todas las semanas de proyección están al día en caché (0 archivos Excel leídos).\n")
-    df_proy_nuevas <- tibble()
+    df_proy_nuevas  <- tibble()
+    df_fruta_nuevas <- tibble()
   }
   
   df_proyecciones <- bind_rows(df_proy_conservadas, df_proy_nuevas) %>%
+    arrange(Semana, suppressWarnings(as.numeric(Sector)), suppressWarnings(as.numeric(Módulo)), suppressWarnings(as.numeric(Turno)))
+  
+  df_conteo_fruta_semanal <- bind_rows(df_fruta_conservadas, df_fruta_nuevas) %>%
     arrange(Semana, suppressWarnings(as.numeric(Sector)), suppressWarnings(as.numeric(Módulo)), suppressWarnings(as.numeric(Turno)))
   
   resumen_kg_sem <- df_proyecciones %>%
@@ -933,8 +1267,9 @@ if (dir.exists(dir_proy_det)) {
               nrow(df_proyecciones), format(round(sum(df_proyecciones$Proyección)), big.mark = ",")))
 } else {
   cat("   ⚠️ No se encontró la carpeta de Proyecciones Detalladas. Se conserva caché previo.\n\n")
-  df_proyecciones  <- df_proyecciones_prev
-  df_manifest_proy <- df_manifest_proy_prev
+  df_proyecciones         <- df_proyecciones_prev
+  df_conteo_fruta_semanal <- df_conteo_fruta_prev
+  df_manifest_proy        <- df_manifest_proy_prev
 }
 
 
@@ -956,18 +1291,110 @@ metadata_actualizacion <- list(
   Filas_Conteo_Historico          = nrow(df_conteo_historico),
   Filas_Curvas_Maduracion         = nrow(df_curvas_maduracion),
   Total_Combos_Maduracion         = nrow(df_dias_maduracion_calculados),
+  Clima_Info                      = clima_meta_info,
+  Maduracion_Mtime_Str            = if (file.exists(ruta_mad_csv)) format(file.info(ruta_mad_csv)$mtime, "%d/%m/%Y %H:%M") else NA_character_,
   Matriz_Control_Proyecciones     = df_manifest_proy,
-  Auditoria_Valvulas_Huerfanas    = auditoria_sap_huerfanas
+  Auditoria_Valvulas_Huerfanas    = auditoria_sap_huerfanas,
+  Auditoria_Valvulas_Homologadas  = df_sap_homologados
 )
 
 
 # ------------------------------------------------------------------------------
-# 6. GUARDAR EL ARCHIVO RDATA MAESTRO UNIFICADO
+# 5B. CONSOLIDACIÓN DE PROGRAMACIONES DE CONTEO (OneDrive + Red G:)
 # ------------------------------------------------------------------------------
-cat("💾 [4/5] Guardando datos maestros unificados...\n")
+cat("📅 [4/5] Consolidando programaciones de Conteo (OneDrive + Red G:)...\n")
+programaciones_consolidadas <- NULL
+tryCatch({
+  eng_path <- "D:/ACP/conteo/programaciones_engine.R"
+  if (file.exists(eng_path)) {
+    env_prog <- new.env(parent = globalenv())
+    sys.source(eng_path, envir = env_prog)
+    if (exists("cargar_o_sincronizar_programaciones", envir = env_prog)) {
+      res_p <- env_prog$cargar_o_sincronizar_programaciones(forzar_descarga_onedrive = TRUE)
+      if (!is.null(res_p) && is.list(res_p) && !is.null(res_p$data) && nrow(res_p$data) > 0) {
+        programaciones_consolidadas <- res_p
+        cat(sprintf("   ✔ Programaciones consolidadas: %s filas (%d semanas)\n",
+                    format(nrow(res_p$data), big.mark = ","),
+                    length(unique(na.omit(res_p$data$Semana_Num)))))
+        tryCatch(saveRDS(res_p, file.path(ruta_estado_apps, "CONTEO_programaciones_consolidadas.rds")), error = function(e) NULL)
+      }
+    }
+  }
+}, error = function(e) {
+  cat(sprintf("   ⚠️ Programaciones no actualizadas en este ciclo: %s\n", e$message))
+})
+if (is.null(programaciones_consolidadas)) {
+  ruta_p_bak <- file.path(ruta_estado_apps, "CONTEO_programaciones_consolidadas.rds")
+  if (!file.exists(ruta_p_bak)) ruta_p_bak <- "D:/ACP/conteo/programaciones_consolidadas.rds"
+  if (file.exists(ruta_p_bak)) {
+    programaciones_consolidadas <- tryCatch(readRDS(ruta_p_bak), error = function(e) NULL)
+  }
+}
 
-ruta_rdata_drive <- file.path(ruta_drive_raiz, "datos_maestros_cosecha_2026.RData")
-ruta_rdata_d1    <- "D:/ACP/Actualizacion data maestra/datos_maestros_cosecha_2026.RData"
+# Snapshots de lectura de Conteo Producción y estado_apps para que Dashboard General lea todo de 1 solo RData
+leer_rds_seguro <- function(rutas) {
+  for (r in rutas) {
+    if (!is.null(r) && nzchar(r) && file.exists(r)) {
+      obj <- tryCatch(readRDS(r), error = function(e) NULL)
+      if (!is.null(obj)) return(obj)
+    }
+  }
+  NULL
+}
+
+ruta_conteo_bd_rds_drive <- file.path(ruta_drive_raiz, "Campaña 26-27", "Conteo de Fruta", "conteo_bd_produccion.rds")
+ruta_conteo_bd_rds_local <- "D:/ACP/conteo/conteo_bd_produccion.rds"
+ruta_conteo_bd_xlsx      <- file.path(ruta_drive_raiz, "Campaña 26-27", "Conteo de Fruta", "Conteo_de_Fruta_2026.xlsx")
+
+df_conteo_bd_prod <- tryCatch({
+  xlsx_ok <- file.exists(ruta_conteo_bd_xlsx)
+  rds_ok  <- file.exists(ruta_conteo_bd_rds_drive)
+  leer_desde_xlsx <- xlsx_ok && (!rds_ok || file.info(ruta_conteo_bd_xlsx)$mtime > file.info(ruta_conteo_bd_rds_drive)$mtime)
+  if (leer_desde_xlsx) {
+    cat(sprintf("   🔄 Leyendo Conteo actualizado desde Excel (más reciente que RDS): %s\n", basename(ruta_conteo_bd_xlsx)))
+    df_bd_new <- suppressWarnings(readxl::read_excel(ruta_conteo_bd_xlsx, sheet = "BD", guess_max = 10000))
+    if (!is.null(df_bd_new) && is.data.frame(df_bd_new) && nrow(df_bd_new) > 0) {
+      tryCatch(saveRDS(df_bd_new, ruta_conteo_bd_rds_drive), error = function(e) NULL)
+      tryCatch({
+        if (dir.exists(dirname(ruta_conteo_bd_rds_local))) saveRDS(df_bd_new, ruta_conteo_bd_rds_local)
+      }, error = function(e) NULL)
+      cat(sprintf("   ✔ conteo_bd_produccion.rds sincronizado (%s filas)\n", format(nrow(df_bd_new), big.mark = ",")))
+      df_bd_new
+    } else {
+      leer_rds_seguro(c(ruta_conteo_bd_rds_drive, ruta_conteo_bd_rds_local))
+    }
+  } else {
+    leer_rds_seguro(c(ruta_conteo_bd_rds_drive, ruta_conteo_bd_rds_local))
+  }
+}, error = function(e) {
+  cat(sprintf("   ⚠️ Error leyendo Conteo_de_Fruta_2026.xlsx (%s); usando RDS previo.\n", e$message))
+  leer_rds_seguro(c(ruta_conteo_bd_rds_drive, ruta_conteo_bd_rds_local))
+})
+estado_rutas_cosecha <- leer_rds_seguro(c(
+  file.path(ruta_estado_apps, "RUTAS_mapa_cosecha.rds"),
+  "D:/ACP/Rutas de Cosecha/rutas_cosecha_mapa.rds"
+))
+estado_escenarios_ajuste <- leer_rds_seguro(c(
+  file.path(ruta_estado_apps, "AJUSTE_escenarios_semanales.rds"),
+  "D:/ACP/Actualizacion Semanal/escenarios_ajuste_semanal.rds"
+))
+estado_ajuste_valvulas <- leer_rds_seguro(c(
+  file.path(ruta_estado_apps, "AJUSTE_valvulas_semana.rds"),
+  "D:/ACP/Actualizacion Semanal/ajuste_valvulas_semana.rds"
+))
+estado_frecuencias_obj <- leer_rds_seguro(c(
+  file.path(ruta_estado_apps, "AJUSTE_frecuencias_modulo_variedad.rds"),
+  "D:/ACP/Actualizacion Semanal/frecuencias_modulo_variedad_cosecha.rds"
+))
+
+# ------------------------------------------------------------------------------
+# 6. GUARDAR EL ARCHIVO RDATA MAESTRO UNIFICADO (Proyectos R/MASTER_datos_arandano_2026.RData)
+# ------------------------------------------------------------------------------
+cat("💾 [5/5] Guardando datos maestros unificados...\n")
+
+ruta_rdata_drive <- file.path(ruta_proyectos_r, "MASTER_datos_arandano_2026.RData")
+ruta_rdata_d1    <- "D:/ACP/Actualizacion data maestra/MASTER_datos_arandano_2026.RData"
+ruta_rdata_d1_leg<- "D:/ACP/Actualizacion data maestra/datos_maestros_cosecha_2026.RData"
 ruta_rdata_d2    <- "D:/ACP/Rutas de Cosecha/datos_maestros_cosecha_2026.RData"
 ruta_rdata_d3    <- "D:/ACP/Actualizacion Semanal/datos_maestros_cosecha_2026.RData"
 
@@ -976,17 +1403,27 @@ save(
   df_tratamientos,
   df_valvulas,
   df_hist_oficial_wide,
+  df_sap_homologados,
   df_proyecciones,
+  df_conteo_fruta_semanal,
   df_manifest_proy,
   df_conteo_historico,
   df_curvas_maduracion,
   df_dias_maduracion_calculados,
+  df_clima_semanal,
+  programaciones_consolidadas,
+  df_conteo_bd_prod,
+  estado_rutas_cosecha,
+  estado_escenarios_ajuste,
+  estado_ajuste_valvulas,
+  estado_frecuencias_obj,
   metadata_actualizacion,
   file = ruta_rdata_d1
 )
 cat(sprintf("   ✔ Guardado local exitoso en: %s (Tamaño: %.2f MB)\n", 
             ruta_rdata_d1, file.size(ruta_rdata_d1) / (1024 * 1024)))
 
+file.copy(ruta_rdata_d1, ruta_rdata_d1_leg, overwrite = TRUE)
 file.copy(ruta_rdata_d1, ruta_rdata_d2, overwrite = TRUE)
 cat(sprintf("   ✔ Espejo local actualizado en: %s\n", ruta_rdata_d2))
 
@@ -996,18 +1433,18 @@ cat(sprintf("   ✔ Espejo local actualizado en: %s\n", ruta_rdata_d3))
 saveRDS(df_hist_oficial_wide, "D:/ACP/Rutas de Cosecha/historico_oficial_wide_2026.rds")
 saveRDS(df_valvulas, "D:/ACP/Rutas de Cosecha/valvulas_normalizadas.rds")
 
-# Guardar RDS de conteo histórico en rutas accesibles
+# Guardar RDS de conteo histórico en rutas accesibles (estándar MASTER_)
 saveRDS(df_conteo_historico, "D:/ACP/Actualizacion Semanal/historico_conteo.rds")
 saveRDS(df_conteo_historico, "D:/ACP/Rutas de Cosecha/historico_conteo.rds")
 tryCatch({
-  saveRDS(df_conteo_historico, file.path(ruta_drive_raiz, "historico_conteo.rds"))
+  saveRDS(df_conteo_historico, file.path(ruta_proyectos_r, "MASTER_historico_conteo.rds"))
 }, error = function(e) NULL)
 
-# Guardar RDS de días de maduración calculados en rutas accesibles
+# Guardar RDS de días de maduración calculados en rutas accesibles (estándar MASTER_)
 saveRDS(df_dias_maduracion_calculados, "D:/ACP/Actualizacion Semanal/dias_maduracion_calculados.rds")
 saveRDS(df_dias_maduracion_calculados, "D:/ACP/Rutas de Cosecha/dias_maduracion_calculados.rds")
 tryCatch({
-  saveRDS(df_dias_maduracion_calculados, file.path(ruta_drive_raiz, "dias_maduracion_calculados.rds"))
+  saveRDS(df_dias_maduracion_calculados, file.path(ruta_proyectos_r, "MASTER_dias_maduracion.rds"))
 }, error = function(e) NULL)
 
 guardado_drive <- FALSE
@@ -1019,6 +1456,30 @@ tryCatch({
   cat(sprintf("   ⚠️ No se pudo copiar a Google Drive directamente: %s\n", e$message))
 })
 
+# Exportar también bundle JSON.gz para Dashboard Rust (Windows / iOS / Android)
+tryCatch({
+  rust_exp_script <- "D:/ACP/Dashboard Rust/scripts/exportar_bundle_rust.R"
+  if (file.exists(rust_exp_script)) {
+    env_rust_exp <- new.env(parent = globalenv())
+    source(rust_exp_script, local = env_rust_exp, encoding = "UTF-8")
+    env_rust_exp$exportar_bundle_dashboard_rust()
+  }
+}, error = function(e) {
+  cat(sprintf("   ⚠️ Bundle Dashboard Rust no exportado en este ciclo: %s\n", e$message))
+})
+
+# Exportar también bundle JSON.gz para Ajuste Semanal Rust
+tryCatch({
+  ajuste_rust_script <- "D:/ACP/Ajuste Semanal Rust/scripts/exportar_bundle_ajuste.R"
+  if (file.exists(ajuste_rust_script)) {
+    env_ajuste_exp <- new.env(parent = globalenv())
+    source(ajuste_rust_script, local = env_ajuste_exp, encoding = "UTF-8")
+    env_ajuste_exp$exportar_bundle_ajuste_rust()
+  }
+}, error = function(e) {
+  cat(sprintf("   ⚠️ Bundle Ajuste Semanal Rust no exportado en este ciclo: %s\n", e$message))
+})
+
 t_fin <- Sys.time()
 duracion_seg <- as.numeric(t_fin - t_inicio, units = "secs")
 
@@ -1026,7 +1487,7 @@ cat("\n")
 cat("==============================================================================\n")
 cat("✅ ACTUALIZACIÓN MAESTRA FINALIZADA CON ÉXITO\n")
 cat(sprintf("⏱️ Tiempo total de procesamiento: %.2f segundos\n", duracion_seg))
-cat(sprintf("📦 Archivo generado: datos_maestros_cosecha_2026.RData (%.2f MB)\n", file.size(ruta_rdata_d1) / (1024 * 1024)))
+cat(sprintf("📦 Archivo generado: Proyectos R/MASTER_datos_arandano_2026.RData (%.2f MB)\n", file.size(ruta_rdata_d1) / (1024 * 1024)))
 cat(sprintf("📊 Semanas Proyección consolidadas: %s\n", paste(metadata_actualizacion$Semanas_Proyeccion, collapse = ", ")))
 cat(sprintf("🍇 Semanas Cosecha 2026 disponibles: %s\n", paste(metadata_actualizacion$Semanas_Cosecha_2026, collapse = ", ")))
 cat(sprintf("🗺️ Válvulas con cosecha oficial en mapa: %d registros\n", nrow(df_hist_oficial_wide)))

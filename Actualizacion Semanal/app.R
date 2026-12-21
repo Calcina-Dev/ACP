@@ -2,7 +2,7 @@
 # SHINY APP: CONTROL SEMANAL DE COSECHA (VERSIÓN CORREGIDA Y OPTIMIZADA)
 # ==============================================================================
 
-paquetes <- c("shiny", "dplyr", "tidyr", "lubridate", "DT", "readxl", "readr", "stringi", "plotly", "writexl", "httr", "jsonlite")
+paquetes <- c("shiny", "dplyr", "tidyr", "lubridate", "DT", "readxl", "readr", "stringi", "plotly", "writexl", "openxlsx", "httr", "jsonlite")
 nuevos <- paquetes[!(paquetes %in% installed.packages()[, "Package"])]
 if (length(nuevos)) install.packages(nuevos)
 
@@ -62,9 +62,19 @@ formatear_var_resumen <- function(var, tipo) {
   return(tools::toTitleCase(tolower(v_upper)))
 }
 
-clasificar_programa_comercial <- function(var, tipo, mod) {
+clasificar_programa_comercial <- function(var, tipo = "", mod = NULL) {
   v <- toupper(trimws(as.character(var)))
   t <- tolower(trimws(as.character(tipo)))
+  
+  if (t == "" || is.na(t)) {
+    if (!is.null(mod)) {
+      m_clean <- gsub("[^0-9.]", "", as.character(mod))
+      m_num   <- suppressWarnings(as.numeric(sub("[.].*", "", m_clean)))
+      if (!is.na(m_num)) {
+        t <- if (m_num %in% c(5, 6, 7)) "convencional" else "organico"
+      }
+    }
+  }
   
   if (v %in% c("MADEIRA", "MALIBU", "MANILA")) return("Kg Planasa")
   if (v %in% c("ATLAS BLUE", "TEST BLOCK") || grepl("test|tb", t)) return("Kg vivero varios (Test Block)")
@@ -77,6 +87,47 @@ clasificar_programa_comercial <- function(var, tipo, mod) {
   if (v %in% c("ROCIO", "IMPERIAL", "MILAGROS", "VARIEDADES")) return("Kg Orgánico Hortifrut")
   if (grepl("org", t)) paste0("Kg Orgánico ", v) else paste0("Kg Convencional ", v)
 }
+
+cumple_filtro_breeder <- function(programas, filtro_sel) {
+  if (is.null(filtro_sel) || length(filtro_sel) == 0) return(rep(TRUE, length(programas)))
+  
+  match_exacto <- programas %in% filtro_sel
+  p_upper <- toupper(as.character(programas))
+  match_breeder <- rep(FALSE, length(programas))
+  
+  if ("North Bay" %in% filtro_sel) {
+    match_breeder <- match_breeder | grepl("NORTH BAY|SEKOYA", p_upper)
+  }
+  if ("Hortifrut" %in% filtro_sel) {
+    match_breeder <- match_breeder | grepl("HORTIFRUT", p_upper)
+  }
+  if ("OZ Blue" %in% filtro_sel) {
+    match_breeder <- match_breeder | grepl("OZ BLUE|OZBLU", p_upper)
+  }
+  if ("Planasa" %in% filtro_sel) {
+    match_breeder <- match_breeder | grepl("PLANASA", p_upper)
+  }
+  if ("ACP" %in% filtro_sel) {
+    match_breeder <- match_breeder | grepl("ACP", p_upper)
+  }
+  if ("Test Block" %in% filtro_sel) {
+    match_breeder <- match_breeder | grepl("TEST|VIVERO|TB", p_upper)
+  }
+  
+  return(match_exacto | match_breeder)
+}
+
+choices_breeder_ini <- c(
+  "Convencional OZ Blue"   = "Kg Convencional OZ Blue",
+  "Orgánico OZ Blue"       = "Kg Orgánico OZ Blue",
+  "Convencional North Bay" = "Kg Convencional North Bay",
+  "Orgánico North Bay"     = "Kg Orgánico North Bay",
+  "Convencional Hortifrut" = "Kg Convencional Hortifrut",
+  "Orgánico Hortifrut"     = "Kg Orgánico Hortifrut",
+  "Orgánico ACP"           = "Kg Orgánico ACP",
+  "Planasa"                = "Kg Planasa",
+  "Test Block / Vivero"    = "Kg vivero varios (Test Block)"
+)
 
 orden_variedades_resumen <- c(
   "Biloxi O.", "Ventura O.", "Rocio", "Atlas Blue", "Imperial",
@@ -131,6 +182,31 @@ normalizar_sector_acp <- function(sector, modulo) {
   ifelse(mod_chr %in% c("9", "9.1", "9.2", "11", "11.1", "11.2", "12"), "9", sec_chr)
 }
 
+unificar_submodulo_acp <- function(modulo, es_camp_2026 = TRUE) {
+  mod_chr <- trimws(as.character(modulo))
+  es_2026 <- if (is.logical(es_camp_2026)) coalesce(es_camp_2026, TRUE) else grepl("2026|^26", as.character(es_camp_2026))
+  if (isTRUE(es_2026)) {
+    case_when(
+      mod_chr %in% c("13.1", "13.2") ~ "13",
+      mod_chr %in% c("14.1", "14.2") ~ "14",
+      TRUE ~ mod_chr
+    )
+  } else {
+    mod_chr
+  }
+}
+
+expandir_submodulos_acp <- function(modulos_sel) {
+  if (is.null(modulos_sel) || length(modulos_sel) == 0) return(character(0))
+  m_chr <- as.character(modulos_sel)
+  exp <- m_chr
+  if ("11" %in% m_chr) exp <- c(exp, "11.1", "11.2")
+  if ("9" %in% m_chr)  exp <- c(exp, "9.1", "9.2")
+  if ("13" %in% m_chr) exp <- c(exp, "13.1", "13.2")
+  if ("14" %in% m_chr) exp <- c(exp, "14.1", "14.2")
+  unique(exp)
+}
+
 # Función para ordenar semanas cronológicamente en campañas que cruzan de año (ej. S25..S53 -> S1..S19)
 orden_semana_campana <- function(sem) {
   sem_num <- suppressWarnings(as.numeric(sem))
@@ -165,17 +241,46 @@ color_frecuencia <- function(val) {
   list(bg = bg_hex, text = text_col, str = sprintf("%.1f", v_num))
 }
 
-# Definir la ruta raíz de Arándano
-ruta_raiz_arandano <- "G:/Unidades compartidas/Compartido Proyecciones/3.- Arándano"
+# Definir la ruta raíz de Arándano (OneDrive dinámico por usuario)
+resolver_raiz_arandano <- function() {
+  subruta <- file.path("Proyecciones Agrícolas ACP - General", "3.- Arándano")
+  candidatos <- character(0)
+  env_custom <- Sys.getenv("ACP_ARANDANO_ROOT", unset = "")
+  if (nzchar(env_custom)) candidatos <- c(candidatos, env_custom)
+  for (v in c("OneDriveCommercial", "OneDrive")) {
+    od <- Sys.getenv(v, unset = "")
+    if (nzchar(od)) candidatos <- c(candidatos, file.path(od, subruta))
+  }
+  up <- Sys.getenv("USERPROFILE", unset = "")
+  if (nzchar(up)) {
+    candidatos <- c(
+      candidatos,
+      file.path(up, "OneDrive - AGRICOLA CERRO PRIETO S.A", subruta),
+      file.path(up, "AGRICOLA CERRO PRIETO S.A", subruta)
+    )
+    od_dirs <- tryCatch(list.dirs(up, full.names = TRUE, recursive = FALSE), error = function(e) character(0))
+    od_dirs <- od_dirs[grepl("OneDrive", basename(od_dirs), ignore.case = TRUE)]
+    if (length(od_dirs) > 0) candidatos <- c(candidatos, file.path(od_dirs, subruta))
+  }
+  candidatos <- unique(gsub("\\\\", "/", candidatos[nzchar(candidatos)]))
+  for (p in candidatos) {
+    if (dir.exists(p)) return(p)
+  }
+  if (length(candidatos) > 0) candidatos[1] else file.path(path.expand("~"), "OneDrive - AGRICOLA CERRO PRIETO S.A", subruta)
+}
+
+ruta_raiz_arandano <- resolver_raiz_arandano()
+ruta_proyectos_r   <- file.path(ruta_raiz_arandano, "Proyectos R")
+ruta_estado_apps   <- file.path(ruta_proyectos_r, "estado_apps")
 
 # Rutas para persistencia de ediciones manuales (Conexión exclusiva a Google Drive)
-ruta_ediciones_principal <- file.path(ruta_raiz_arandano, "ediciones_manuales_cosecha.rds")
+ruta_ediciones_principal <- file.path(ruta_estado_apps, "AJUSTE_ediciones_manuales.rds")
 ruta_ediciones_nube      <- "ediciones_manuales_cosecha.rds"
 
 # Carga unificada de rutas_cosecha_mapa.rds (compatible con Unidad G:, D: y local)
 cargar_rutas_cosecha <- function() {
   rutas_candidatas <- c(
-    file.path(ruta_raiz_arandano, "rutas_cosecha_mapa.rds"),
+    file.path(ruta_estado_apps, "RUTAS_mapa_cosecha.rds"),
     "D:/ACP/Rutas de Cosecha/rutas_cosecha_mapa.rds",
     "rutas_cosecha_mapa.rds"
   )
@@ -183,6 +288,14 @@ cargar_rutas_cosecha <- function() {
     if (file.exists(r)) {
       df <- tryCatch(readRDS(r), error = function(e) NULL)
       if (!is.null(df) && is.data.frame(df) && nrow(df) > 0) {
+        # Deduplicar versiones múltiples en rutas_cosecha_mapa.rds conservando el registro más reciente por válvula/pasada/tipo
+        cols_clave_rc <- intersect(c("Campaña", "Semana", "Tipo_Registro", "Num_Pasada", "id"), names(df))
+        if (length(cols_clave_rc) >= 4 && "id" %in% cols_clave_rc) {
+          df <- df %>%
+            group_by(across(all_of(cols_clave_rc))) %>%
+            slice_tail(n = 1) %>%
+            ungroup()
+        }
         return(df)
       }
     }
@@ -302,7 +415,7 @@ guardar_ediciones_disco <- function(df_ediciones) {
 }
 
 # Rutas y funciones para persistencia de Válvulas Ajustadas por Semana (para visualización en mapa de ruta)
-ruta_ajuste_valvulas_principal <- file.path(ruta_raiz_arandano, "ajuste_valvulas_semana.rds")
+ruta_ajuste_valvulas_principal <- file.path(ruta_estado_apps, "AJUSTE_valvulas_semana.rds")
 ruta_ajuste_valvulas_nube      <- "ajuste_valvulas_semana.rds"
 
 cargar_ajuste_valvulas_disco <- function() {
@@ -354,9 +467,91 @@ guardar_ajuste_valvulas_disco <- function(df) {
 }
 
 # Rutas y funciones para persistencia de Escenarios Guardados de Ajuste Semanal
-ruta_escenarios_principal <- file.path(ruta_raiz_arandano, "escenarios_ajuste_semanal.rds")
+ruta_escenarios_principal <- file.path(ruta_estado_apps, "AJUSTE_escenarios_semanales.rds")
 ruta_escenarios_local     <- "D:/ACP/Actualizacion Semanal/escenarios_ajuste_semanal.rds"
 ruta_escenarios_nube      <- "escenarios_ajuste_semanal.rds"
+ruta_escenarios_json_g    <- file.path(ruta_estado_apps, "AJUSTE_escenarios_r.json")
+ruta_escenarios_json_loc  <- "D:/ACP/Actualizacion Semanal/escenarios_ajuste_semanal.json"
+
+exportar_escenarios_json_mirror <- function(df_escenarios) {
+  if (is.null(df_escenarios) || !is.data.frame(df_escenarios)) return(invisible(FALSE))
+  if (!requireNamespace("jsonlite", quietly = TRUE)) return(invisible(FALSE))
+
+  limpiar_str <- function(x, def = "") {
+    v <- as.character(x)
+    ifelse(is.na(v), def, v)
+  }
+  limpiar_num <- function(x, def = 0) {
+    v <- suppressWarnings(as.numeric(x))
+    ifelse(is.na(v) | !is.finite(v), def, v)
+  }
+  fmt_ts <- function(x) {
+    if (inherits(x, "POSIXt")) format(x, "%Y-%m-%dT%H:%M:%S")
+    else {
+      s <- limpiar_str(x, "")
+      sub(" ", "T", sub("\\.[0-9]+$", "", s))
+    }
+  }
+
+  esc_list <- lapply(seq_len(nrow(df_escenarios)), function(i) {
+    ed <- if ("Ediciones_Data" %in% names(df_escenarios)) df_escenarios$Ediciones_Data[[i]] else NULL
+    eds_out <- if (is.data.frame(ed) && nrow(ed) > 0) {
+      data.frame(
+        campana   = limpiar_str(if ("Campaña" %in% names(ed)) ed$Campaña else df_escenarios$Campaña[i], "2026"),
+        semana    = as.integer(limpiar_num(if ("Semana" %in% names(ed)) ed$Semana else df_escenarios$Semana[i], 0)),
+        modulo    = limpiar_str(if ("Módulo" %in% names(ed)) ed$Módulo else if ("Modulo" %in% names(ed)) ed$Modulo else "", ""),
+        turno     = limpiar_str(if ("Turno" %in% names(ed)) ed$Turno else "", ""),
+        variedad  = limpiar_str(if ("Variedad" %in% names(ed)) ed$Variedad else "", ""),
+        campo     = limpiar_str(if ("Campo" %in% names(ed)) ed$Campo else "", ""),
+        valor     = limpiar_num(if ("Valor" %in% names(ed)) ed$Valor else 0, 0),
+        stringsAsFactors = FALSE
+      )
+    } else list()
+
+    vd <- if ("Valvulas_Data" %in% names(df_escenarios)) df_escenarios$Valvulas_Data[[i]] else NULL
+    valvs_out <- if (is.data.frame(vd) && nrow(vd) > 0) {
+      data.frame(
+        campana      = limpiar_str(if ("Campaña" %in% names(vd)) vd$Campaña else df_escenarios$Campaña[i], "2026"),
+        semana       = as.integer(limpiar_num(if ("Semana" %in% names(vd)) vd$Semana else df_escenarios$Semana[i], 0)),
+        codigo       = limpiar_str(if ("codigo" %in% names(vd)) vd$codigo else "", ""),
+        modulo       = limpiar_str(if ("Módulo" %in% names(vd)) vd$Módulo else if ("Modulo" %in% names(vd)) vd$Modulo else "", ""),
+        turno        = limpiar_str(if ("Turno" %in% names(vd)) vd$Turno else "", ""),
+        variedad     = limpiar_str(if ("Variedad" %in% names(vd)) vd$Variedad else "", ""),
+        dia_asignado = limpiar_str(if ("Dia_Asignado" %in% names(vd)) vd$Dia_Asignado else "", ""),
+        kg_asignado  = limpiar_num(if ("Kg_Asignado" %in% names(vd)) vd$Kg_Asignado else 0, 0),
+        ha_asignada  = limpiar_num(if ("Ha_Asignada" %in% names(vd)) vd$Ha_Asignada else 0, 0),
+        num_pasada   = as.integer(limpiar_num(if ("Num_Pasada" %in% names(vd)) vd$Num_Pasada else 1, 1)),
+        stringsAsFactors = FALSE
+      )
+    } else list()
+
+    list(
+      id_escenario         = limpiar_str(df_escenarios$Id_Escenario[i], ""),
+      nombre               = limpiar_str(df_escenarios$Nombre[i], ""),
+      campana              = limpiar_str(df_escenarios$Campaña[i], "2026"),
+      semana               = as.integer(limpiar_num(df_escenarios$Semana[i], 0)),
+      dia_desde            = limpiar_str(df_escenarios$Dia_Desde[i], "Martes"),
+      dia_hasta            = limpiar_str(if ("Dia_Hasta" %in% names(df_escenarios)) df_escenarios$Dia_Hasta[i] else "Sábado", "Sábado"),
+      fecha_creacion       = fmt_ts(df_escenarios$Fecha_Creacion[i]),
+      ediciones            = eds_out,
+      valvulas             = valvs_out
+    )
+  })
+
+  payload <- list(escenarios = esc_list)
+  json_txt <- tryCatch(
+    jsonlite::toJSON(payload, auto_unbox = TRUE, dataframe = "rows", na = "null"),
+    error = function(e) NULL
+  )
+  if (is.null(json_txt)) return(invisible(FALSE))
+
+  for (rj in c(ruta_escenarios_json_g, ruta_escenarios_json_loc)) {
+    if (dir.exists(dirname(rj))) {
+      tryCatch(writeLines(json_txt, rj, useBytes = TRUE), error = function(e) NULL)
+    }
+  }
+  invisible(TRUE)
+}
 
 cargar_escenarios_disco <- function() {
   candidatos <- c(ruta_escenarios_principal, ruta_escenarios_local, ruta_escenarios_nube)
@@ -401,11 +596,12 @@ guardar_escenarios_disco <- function(df_escenarios) {
       }, error = function(e) NULL)
     }
   }
+  tryCatch(exportar_escenarios_json_mirror(df_escenarios), error = function(e) NULL)
   return(guardado)
 }
 
 # Rutas y funciones para persistencia de Válvulas Ajustadas por Semana (para visualización en mapa de ruta)
-ruta_ajuste_valvulas_principal <- file.path(ruta_raiz_arandano, "ajuste_valvulas_semana.rds")
+ruta_ajuste_valvulas_principal <- file.path(ruta_estado_apps, "AJUSTE_valvulas_semana.rds")
 ruta_ajuste_valvulas_nube      <- "ajuste_valvulas_semana.rds"
 
 cargar_ajuste_valvulas_disco <- function() {
@@ -457,15 +653,15 @@ guardar_ajuste_valvulas_disco <- function(df) {
 }
 
 # Rutas y funciones para persistencia de Frecuencias de Cosecha por Módulo y Variedad
-ruta_frecuencias_principal        <- file.path(ruta_raiz_arandano, "frecuencias_modulo_variedad_cosecha.rds")
+ruta_frecuencias_principal        <- file.path(ruta_estado_apps, "AJUSTE_frecuencias_modulo_variedad.rds")
 ruta_frecuencias_nube             <- "frecuencias_modulo_variedad_cosecha.rds"
-ruta_frecuencias_legacy_principal <- file.path(ruta_raiz_arandano, "frecuencias_variedad_cosecha.rds")
+ruta_frecuencias_legacy_principal <- file.path(ruta_estado_apps, "AJUSTE_frecuencias_variedad.rds")
 ruta_frecuencias_legacy_nube      <- "frecuencias_variedad_cosecha.rds"
 
-ruta_modo_frec_principal <- file.path(ruta_raiz_arandano, "modo_frecuencia_cosecha.rds")
+ruta_modo_frec_principal <- file.path(ruta_estado_apps, "AJUSTE_modo_frecuencia.rds")
 ruta_modo_frec_nube      <- "modo_frecuencia_cosecha.rds"
 
-ruta_elasticidad_frec_principal <- file.path(ruta_raiz_arandano, "elasticidad_frecuencia_cosecha.rds")
+ruta_elasticidad_frec_principal <- file.path(ruta_estado_apps, "AJUSTE_elasticidad_frecuencia.rds")
 ruta_elasticidad_frec_nube      <- "elasticidad_frecuencia_cosecha.rds"
 
 cargar_elasticidad_frecuencia_disco <- function() {
@@ -688,12 +884,34 @@ calcular_frecuencias_historicas_mv <- function(df_w_data, df_c_data, combos_mv_t
       }
     }
     if (length(events_list) > 0) {
-      all_ev <- bind_rows(events_list) %>% arrange(Codigo_Valv, Dia_Abs)
-      all_ev <- all_ev %>%
-        group_by(Codigo_Valv) %>%
-        mutate(diff_days = Dia_Abs - lag(Dia_Abs)) %>%
+      all_ev <- bind_rows(events_list) %>%
+        mutate(Variedad = limpiar_variedad(Variedad)) %>%
+        group_by(Módulo, Turno, Variedad, Codigo_Valv, Semana, Dia_Num, Dia_Abs) %>%
+        summarise(Kg = sum(Kg, na.rm = TRUE), .groups = "drop") %>%
+        arrange(Codigo_Valv, Dia_Abs) %>%
+        group_by(Codigo_Valv, Variedad) %>%
+        # Colapsar días consecutivos de la misma pasada (ej. Martes+Miércoles) para no generar falsas frecuencias de 1 día
+        mutate(
+          nueva_pasada = is.na(lag(Dia_Abs)) | (Dia_Abs - lag(Dia_Abs)) > 1,
+          pasada_id    = cumsum(nueva_pasada)
+        ) %>%
+        group_by(Módulo, Turno, Variedad, Codigo_Valv, pasada_id) %>%
+        summarise(
+          Semana      = first(Semana),
+          Dia_Ini_Abs = min(Dia_Abs),
+          Dia_Fin_Abs = max(Dia_Abs),
+          Kg          = sum(Kg, na.rm = TRUE),
+          .groups     = "drop"
+        ) %>%
+        arrange(Codigo_Valv, Dia_Ini_Abs) %>%
+        group_by(Codigo_Valv, Variedad) %>%
+        mutate(diff_days = Dia_Ini_Abs - lag(Dia_Fin_Abs)) %>%
+        group_by(Codigo_Valv, Variedad, Semana) %>%
+        mutate(num_pasada_sem = row_number()) %>%
         ungroup() %>%
-        filter(!is.na(diff_days), diff_days >= 1, diff_days <= 35)
+        filter(!is.na(diff_days), diff_days >= 2, diff_days <= 35) %>%
+        # Para ROCIO, mostrar exclusivamente la frecuencia de la 1ª Pasada (la 2ª es derivación de la 1ª)
+        filter(Variedad != "ROCIO" | num_pasada_sem == 1L)
     }
   }
   
@@ -881,8 +1099,8 @@ ruta_maduracion_principal <- file.path(Sys.getenv("USERPROFILE"), "Desktop", "di
 ruta_maduracion_local     <- "dias_maduracion_modulo_variedad.rds"
 ruta_maduracion_turno_principal <- file.path(Sys.getenv("USERPROFILE"), "Desktop", "dias_maduracion_turno.rds")
 ruta_maduracion_turno_local     <- "dias_maduracion_turno.rds"
-ruta_maduracion_turno_nube      <- "G:/Unidades compartidas/Compartido Proyecciones/3.- Arándano/dias_maduracion_turno.rds"
-ruta_maduracion_nube      <- "G:/Unidades compartidas/Compartido Proyecciones/3.- Arándano/dias_maduracion_modulo_variedad.rds"
+ruta_maduracion_turno_nube      <- file.path(ruta_estado_apps, "AJUSTE_dias_maduracion_turno.rds")
+ruta_maduracion_nube      <- file.path(ruta_estado_apps, "AJUSTE_dias_maduracion_modulo_variedad.rds")
 
 id_input_maduracion <- function(modulo, variedad) {
   mod_clean <- gsub("[^A-Za-z0-9]", "_", trimws(as.character(modulo)))
@@ -894,7 +1112,6 @@ id_input_maduracion <- function(modulo, variedad) {
 calcular_dias_maduracion_curvas <- function(campana_target = 2026) {
   rutas <- c(
     file.path(ruta_raiz_arandano, "Data Histórica", "Maduración", "Curvas de Maduracion Campaigns.csv"),
-    "G:/Unidades compartidas/Compartido Proyecciones/3.- Arándano/Data Histórica/Maduración/Curvas de Maduracion Campaigns.csv",
     "D:/ACP/Actualizacion Semanal/Curvas de Maduracion Campaigns.csv",
     "D:/ACP/Actualizacion data maestra/Curvas de Maduracion Campaigns.csv",
     "D:/ACP/Rutas de Cosecha/Curvas de Maduracion Campaigns.csv"
@@ -1091,7 +1308,7 @@ ruta_sensibilidad_floral <- "D:/ACP/Actualizacion Semanal/sensibilidad_maduracio
 cargar_sensibilidad_floral <- function() {
   rutas_candidatas <- c(
     ruta_sensibilidad_floral,
-    file.path(ruta_raiz_arandano, "sensibilidad_maduracion_floral.rds"),
+    file.path(ruta_estado_apps, "AJUSTE_sensibilidad_floral.rds"),
     "sensibilidad_maduracion_floral.rds"
   )
   for (rc in rutas_candidatas) {
@@ -1110,7 +1327,7 @@ guardar_sensibilidad_floral <- function(val) {
   tryCatch(saveRDS(val, ruta_sensibilidad_floral), error = function(e) NULL)
   tryCatch(saveRDS(val, "sensibilidad_maduracion_floral.rds"), error = function(e) NULL)
   if (dir.exists(ruta_raiz_arandano)) {
-    tryCatch(saveRDS(val, file.path(ruta_raiz_arandano, "sensibilidad_maduracion_floral.rds")), error = function(e) NULL)
+    tryCatch(saveRDS(val, file.path(ruta_estado_apps, "AJUSTE_sensibilidad_floral.rds")), error = function(e) NULL)
   }
   return(TRUE)
 }
@@ -1170,6 +1387,14 @@ optimizar_dias_maduracion <- function(df_cosecha, df_conteo, campana = 2026, mod
   mod_chr   <- trimws(as.character(modulo))
   tur_chr   <- trimws(as.character(turno))
   var_clean <- if (!is.null(variedad) && nzchar(variedad)) toupper(trimws(as.character(variedad))) else NULL
+  if (exists("normalizar_modulo_acp", inherits = TRUE)) {
+    if ("Turno" %in% names(df_cosecha) && "Módulo" %in% names(df_cosecha)) {
+      df_cosecha$Módulo <- normalizar_modulo_acp(df_cosecha$Módulo, df_cosecha$Turno, camp_chr)
+    }
+    if ("Turno" %in% names(df_conteo) && "Módulo" %in% names(df_conteo)) {
+      df_conteo$Módulo  <- normalizar_modulo_acp(df_conteo$Módulo, df_conteo$Turno, camp_chr)
+    }
+  }
   
   df_y_sub <- df_cosecha %>%
     filter(
@@ -1263,6 +1488,17 @@ optimizar_dias_maduracion <- function(df_cosecha, df_conteo, campana = 2026, mod
     return(list(opt_dias = 45L, r = NA_real_, sem_shift = 6L, mensaje = "Datos insuficientes"))
   }
   
+  # Normalizar rendimiento usando el área constante del turno para evitar distorsiones si la semana en curso tiene Área = NA
+  area_ref_y <- suppressWarnings(median(df_y$Area[!is.na(df_y$Area) & df_y$Area > 0], na.rm = TRUE))
+  if (is.finite(area_ref_y) && area_ref_y > 0) {
+    df_y <- df_y %>% mutate(Rend = Kg_Total / area_ref_y)
+  } else {
+    df_y <- df_y %>% mutate(Rend = Kg_Total)
+  }
+
+  pico_y <- df_y$Semana_Num[which.max(df_y$Rend)]
+  pico_c <- df_c$Semana_Num[which.max(df_c$Carga)]
+
   sem_shifts <- unique(round(seq(min_dias, max_dias, by = 1) / 7))
   
   evals <- lapply(sem_shifts, function(sw) {
@@ -1271,18 +1507,28 @@ optimizar_dias_maduracion <- function(df_cosecha, df_conteo, campana = 2026, mod
       inner_join(df_c, by = c("Semana_Flor" = "Semana_Num")) %>%
       filter(!is.na(Rend), !is.na(Carga))
     
-    if (nrow(df_join) < 3) return(tibble(sw = sw, r = NA_real_, n = nrow(df_join)))
+    if (nrow(df_join) < 3) return(tibble(sw = sw, r = NA_real_, n = nrow(df_join), dif_picos = NA_real_))
     r_val <- suppressWarnings(cor(df_join$Rend, df_join$Carga))
-    tibble(sw = sw, r = r_val, n = nrow(df_join))
+    dif_p <- if (!is.na(pico_y) && !is.na(pico_c)) abs(pico_y - (pico_c + sw)) else 0
+    tibble(sw = sw, r = r_val, n = nrow(df_join), dif_picos = dif_p)
   }) %>% bind_rows() %>% filter(!is.na(r))
   
   if (nrow(evals) == 0) {
     return(list(opt_dias = 45L, r = NA_real_, sem_shift = 6L, mensaje = "Sin correlacion"))
   }
   
-  best <- evals %>% arrange(desc(r)) %>% slice(1)
-  opt_sem <- best$sw[1]
-  opt_r   <- round(best$r[1], 3)
+  # Evitar falsos óptimos en colas con muy pocas semanas superpuestas (ej. 3 puntos con r = 0.99 y picos desfasados)
+  max_n <- max(evals$n, na.rm = TRUE)
+  min_n_req <- if (max_n >= 6) max(5L, as.integer(ceiling(max_n * 0.5))) else max(3L, as.integer(ceiling(max_n * 0.6)))
+  evals_valid <- evals %>% filter(n >= min_n_req)
+  if (nrow(evals_valid) == 0) evals_valid <- evals
+  
+  best <- evals_valid %>%
+    mutate(score = r * sqrt(n / pmax(1, max_n)) - 0.04 * pmin(coalesce(dif_picos, 0), 6)) %>%
+    arrange(desc(score), desc(r)) %>%
+    slice(1)
+  opt_sem  <- best$sw[1]
+  opt_r    <- round(best$r[1], 3)
   opt_dias <- as.integer(opt_sem * 7)
   
   return(list(opt_dias = opt_dias, r = opt_r, sem_shift = opt_sem, mensaje = "OK"))
@@ -1371,10 +1617,13 @@ calcular_frecuencias_valvula_2semanas <- function(df_cosecha, campana_sel, sem_a
             mutate(
               int_p1             = ifelse(!is.na(Dia_Max_S2), (7 - Dia_Max_S2) + Dia_Min_S1, NA_real_),
               int_p2             = ifelse((Dia_Max_S1 - Dia_Min_S1) >= 3L, as.numeric(Dia_Max_S1 - Dia_Min_S1), NA_real_),
+              # Para ROCIO, la frecuencia base de S-1 corresponde exclusivamente a la 1ª Pasada (descanso desde cierre S-2 hasta inicio 1ª Pasada S-1)
               Intervalo_Real     = case_when(
-                !is.na(int_p2) & !is.na(int_p1) ~ round((int_p1 + int_p2) / 2, 1),
-                !is.na(int_p2)                  ~ int_p2,
-                TRUE                            ~ int_p1
+                Variedad_c == "ROCIO" & !is.na(int_p1) ~ int_p1,
+                Variedad_c == "ROCIO"                  ~ int_p2,
+                !is.na(int_p2) & !is.na(int_p1)        ~ round((int_p1 + int_p2) / 2, 1),
+                !is.na(int_p2)                         ~ int_p2,
+                TRUE                                   ~ int_p1
               ),
               Tiene_Intervalo_2S = !is.na(Intervalo_Real) & Intervalo_Real >= 2 & Intervalo_Real <= 18
             )
@@ -1623,7 +1872,7 @@ calcular_factor_tendencia_floral <- function(df_conteo, campana_sel, sem_cosecha
         (!is.na(camp_num) & Campaña == camp_num)
     ) %>%
     mutate(
-      Modulo_chr = trimws(as.character(Módulo)),
+      Modulo_chr = if (exists("normalizar_modulo_acp", inherits = TRUE)) normalizar_modulo_acp(Módulo, Turno, camp_chr) else trimws(as.character(Módulo)),
       Turno_chr  = trimws(as.character(Turno)),
       Var_clean  = toupper(trimws(as.character(Variedad))),
       Sem_num    = suppressWarnings(as.numeric(Semana))
@@ -1800,7 +2049,7 @@ descargar_data_maestra_drive <- function(id_archivo, destino = "datos_maestros_c
 # CONEXIÓN EXCLUSIVA A GOOGLE DRIVE:
 # 1. En local con Google Drive para escritorio: Lee directo de Unidad G:
 # 2. En la nube (shinyapps.io) o máquinas sin G:: Descarga directamente de Google Drive
-ruta_rdata_drive_g <- file.path(ruta_raiz_arandano, "datos_maestros_cosecha_2026.RData")
+ruta_rdata_drive_g <- file.path(ruta_proyectos_r, "MASTER_datos_arandano_2026.RData")
 origen_rdata_actual <- "DESCONOCIDO"
 ruta_rdata_cargada <- ""
 ultima_descarga_nube_ts <- as.POSIXct(NA)
@@ -1828,7 +2077,7 @@ if (nzchar(ruta_rdata_cargada) && file.exists(ruta_rdata_cargada)) {
   # Carga segura de base histórica de conteo floral si no vino en el RData
   if (!exists("df_conteo_historico") || !is.data.frame(df_conteo_historico) || nrow(df_conteo_historico) == 0) {
     rutas_candidatas_conteo <- c(
-      file.path(ruta_raiz_arandano, "historico_conteo.rds"),
+      file.path(ruta_proyectos_r, "MASTER_historico_conteo.rds"),
       "D:/ACP/Actualizacion Semanal/historico_conteo.rds",
       "historico_conteo.rds"
     )
@@ -1844,6 +2093,15 @@ if (nzchar(ruta_rdata_cargada) && file.exists(ruta_rdata_cargada)) {
   }
   if (!exists("df_conteo_historico") || !is.data.frame(df_conteo_historico)) {
     df_conteo_historico <- tibble()
+  }
+  if (!exists("df_conteo_fruta_semanal") || !is.data.frame(df_conteo_fruta_semanal)) {
+    df_conteo_fruta_semanal <- tibble()
+  }
+  if (!exists("df_curvas_maduracion") || !is.data.frame(df_curvas_maduracion)) {
+    df_curvas_maduracion <- tibble()
+  }
+  if (!exists("df_clima_semanal") || !is.data.frame(df_clima_semanal)) {
+    df_clima_semanal <- tibble()
   }
   
   # ==============================================================================
@@ -1944,6 +2202,8 @@ if (nzchar(ruta_rdata_cargada) && file.exists(ruta_rdata_cargada)) {
         Semana         = get_num("^semana$", NA_real_),
         Modo_Raw       = get_chr("^modo$", "Proyeccion"),
         Num_Pasada     = get_num("^pasada$", 1),
+        Version_Raw    = get_chr("^version$", ""),
+        Fecha_Hora_Raw = get_chr("^fecha.*hora$", ""),
         Codigo_Valvula = get_chr("^codigo.*valvula$|^codigo$", ""),
         Variedad_Sheet = get_chr("^variedad$", ""),
         Area_Sheet     = round(get_num("^area.*fisica|^area", 0), 2),
@@ -1970,8 +2230,17 @@ if (nzchar(ruta_rdata_cargada) && file.exists(ruta_rdata_cargada)) {
             TRUE ~ "Proyeccion"
           ),
           codigo_norm   = norm_codigo_valvula(Codigo_Valvula),
-          variedad_norm = limpiar_variedad(Variedad_Sheet)
-        )
+          variedad_norm = limpiar_variedad(Variedad_Sheet),
+          Version_Num   = coalesce(suppressWarnings(as.numeric(gsub("[^0-9]", "", Version_Raw))), 0),
+          Row_Ord       = row_number()
+        ) %>%
+        # Si Rutas_Vigentes acumuló múltiples versiones (ej. v14, v29, v63) para la misma válvula/pasada/tipo,
+        # conservar únicamente la versión más reciente para no duplicar hectáreas
+        arrange(Version_Num, Fecha_Hora_Raw, Row_Ord) %>%
+        group_by(Campaña, Semana, Tipo_Registro, Num_Pasada, codigo_norm, variedad_norm, Area_Sheet) %>%
+        slice_tail(n = 1) %>%
+        ungroup() %>%
+        select(-Version_Raw, -Fecha_Hora_Raw, -Version_Num, -Row_Ord)
       
       if (nrow(df_clean) == 0 || !exists("df_valvulas") || !is.data.frame(df_valvulas)) return(NULL)
       
@@ -2035,7 +2304,7 @@ if (nzchar(ruta_rdata_cargada) && file.exists(ruta_rdata_cargada)) {
       # Actualizar respaldos en disco de rutas_cosecha_mapa.rds si existen
       tryCatch({
         rutas_loc <- c(
-          file.path(ruta_raiz_arandano, "rutas_cosecha_mapa.rds"),
+          file.path(ruta_estado_apps, "RUTAS_mapa_cosecha.rds"),
           "D:/ACP/Rutas de Cosecha/rutas_cosecha_mapa.rds"
         )
         for (r_guardar in rutas_loc) {
@@ -2152,8 +2421,19 @@ if (nzchar(ruta_rdata_cargada) && file.exists(ruta_rdata_cargada)) {
     
     df_campo <- if (!is.null(rc_raw) && is.data.frame(rc_raw) && nrow(rc_raw) > 0) {
       rc_sub <- rc_raw
+      if ("Tipo_Registro" %in% names(rc_sub)) {
+        rc_sub <- rc_sub %>% filter(coalesce(Tipo_Registro, "") != "Rectificacion")
+      }
       if (pasada_str %in% c("1", "2")) {
         rc_sub <- rc_sub %>% filter(coalesce(as.character(Num_Pasada), "1") == pasada_str)
+      }
+      # Resguardo anti-duplicados: conservar solo la fila más reciente por válvula/pasada/tipo
+      cols_dedup_rc <- intersect(c("id", "Tipo_Registro", "Num_Pasada"), names(rc_sub))
+      if (nrow(rc_sub) > 0 && "id" %in% cols_dedup_rc) {
+        rc_sub <- rc_sub %>%
+          group_by(across(all_of(cols_dedup_rc))) %>%
+          slice_tail(n = 1) %>%
+          ungroup()
       }
       col_cod <- intersect(c("Codigo_Valvula", "codigo", "Codigo_Valv"), names(rc_sub))[1]
       
@@ -3584,7 +3864,7 @@ grupos_modulos <- list(
 ui <- fluidPage(
   tags$head(
     tags$script(src = "html2canvas.min.js"),
-    tags$script(src = "exportar_resumenes.js?v=6"),
+    tags$script(src = "exportar_resumenes.js?v=15"),
     tags$script(HTML("
       if (typeof html2canvas === 'undefined') {
         var s = document.createElement('script');
@@ -3885,6 +4165,56 @@ ui <- fluidPage(
       .ek-modal-switch-btn.switch-on .ek-modal-switch-knob {
         transform: translateX(18px);
       }
+      
+      /* Emil Kowalski Multi-Scenario Controls & Tactile Chips */
+      .ek-pill-chip {
+        display: inline-flex !important;
+        align-items: center !important;
+        border-radius: 9999px !important;
+        font-size: 11px !important;
+        padding: 3px 9px !important;
+        cursor: pointer !important;
+        transition: all 0.15s cubic-bezier(0.16, 1, 0.3, 1) !important;
+        user-select: none !important;
+        box-shadow: 0 1px 2px rgba(0, 0, 0, 0.03) !important;
+        outline: none !important;
+        line-height: 1.2 !important;
+        border: 1px solid rgba(0, 0, 0, 0.08) !important;
+      }
+      .ek-pill-chip:hover {
+        transform: translateY(-1px) !important;
+        box-shadow: 0 2px 5px rgba(0, 0, 0, 0.07) !important;
+      }
+      .ek-pill-chip:active {
+        transform: translateY(0) !important;
+      }
+      .ek-btn-micro {
+        display: inline-flex !important;
+        align-items: center !important;
+        justify-content: center !important;
+        font-size: 10.5px !important;
+        font-weight: 600 !important;
+        border-radius: 6px !important;
+        padding: 1px 8px !important;
+        height: 22px !important;
+        cursor: pointer !important;
+        transition: all 0.15s ease !important;
+        user-select: none !important;
+        outline: none !important;
+      }
+      .ek-btn-micro:hover {
+        opacity: 0.85 !important;
+        transform: translateY(-0.5px) !important;
+      }
+      .ek-btn-micro:active {
+        transform: translateY(0) !important;
+      }
+      .ek-badge-counter {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        font-variant-numeric: tabular-nums;
+      }
       /* Barra superior derecha a la altura de los selectores de pestañas */
       .tabs-top-right-bar {
         position: absolute;
@@ -4062,6 +4392,61 @@ ui <- fluidPage(
       .btn-agrupar-por.active-grouping .badge-agrupar-dims {
         background: #007AFF;
         color: #FFFFFF;
+      }
+
+      /* Badges e indicadores para modo comparativo y cabeceras de días en Resumen */
+      .badge-ajuste-pill {
+        background: rgba(0, 122, 255, 0.10);
+        color: #007AFF;
+        border: 1px solid rgba(0, 122, 255, 0.25);
+        padding: 2px 7px;
+        border-radius: 6px;
+        font-weight: 700;
+        font-size: 11px;
+        display: inline-block;
+        white-space: nowrap;
+      }
+      .badge-real-pill {
+        background: rgba(52, 199, 89, 0.12);
+        color: #16A34A;
+        border: 1px solid rgba(52, 199, 89, 0.28);
+        padding: 2px 7px;
+        border-radius: 6px;
+        font-weight: 700;
+        font-size: 11px;
+        display: inline-block;
+        white-space: nowrap;
+      }
+      .badge-delta-pill {
+        background: rgba(142, 142, 147, 0.12);
+        color: #48484A;
+        border: 1px solid rgba(142, 142, 147, 0.25);
+        padding: 2px 7px;
+        border-radius: 6px;
+        font-weight: 700;
+        font-size: 11px;
+        display: inline-block;
+        white-space: nowrap;
+      }
+      .tag-col-real {
+        background: rgba(0, 122, 255, 0.12);
+        color: #007AFF;
+        padding: 1px 5px;
+        border-radius: 4px;
+        font-size: 9.5px;
+        font-weight: 700;
+        margin-left: 3px;
+        vertical-align: middle;
+      }
+      .tag-col-ajuste {
+        background: rgba(245, 158, 11, 0.15);
+        color: #D97706;
+        padding: 1px 5px;
+        border-radius: 4px;
+        font-size: 9.5px;
+        font-weight: 700;
+        margin-left: 3px;
+        vertical-align: middle;
       }
 
       .agrupar-dropdown-menu {
@@ -4464,6 +4849,26 @@ ui <- fluidPage(
       table.dataTable tbody tr:hover {
         background-color: rgba(0, 122, 255, 0.03) !important;
       }
+
+      /* ==================================================================== */
+      /* DESACTIVAR SELECCIÓN FIJA/AZUL RESIDUAL Y HOVER SUTIL AL PASAR MOUSE */
+      /* ==================================================================== */
+      table.dataTable tbody tr.selected,
+      table.dataTable tbody tr.selected > td,
+      table.dataTable tbody tr.selected > th,
+      table.dataTable tbody > tr.selected > *,
+      table.dataTable.display tbody > tr.selected > *,
+      table.dataTable.stripe tbody > tr.selected > * {
+        background-color: transparent !important;
+        box-shadow: none !important;
+        color: inherit !important;
+      }
+      
+      table.dataTable tbody tr:hover,
+      table.dataTable tbody tr:hover > td,
+      table.dataTable tbody tr:hover > * {
+        background-color: rgba(0, 122, 255, 0.04) !important;
+      }
       
       table.dataTable tfoot th {
         background-color: #F2F2F7 !important;
@@ -4519,11 +4924,11 @@ ui <- fluidPage(
       /* Filas de datos: 15px nítidos, texto oscuro y padding uniforme */
       .resumen-card-exportable table.dataTable tbody td {
         font-size: 15px !important;
-        font-weight: 500 !important;
+        font-weight: 500;
         padding: 9px 10px !important;
         border-bottom: 1px solid #E2E8F0 !important;
         border-right: 1px solid #F1F5F9 !important;
-        color: #0F172A !important;
+        color: #0F172A;
         line-height: 1.35 !important;
         vertical-align: middle !important;
       }
@@ -4544,13 +4949,28 @@ ui <- fluidPage(
       .resumen-card-exportable table.dataTable tfoot th {
         font-size: 15.5px !important;
         font-weight: 800 !important;
-        color: #0F172A !important;
+        color: #0F172A;
         background-color: #F8FAFC !important;
         border-top: 2px solid #4674B9 !important;
         border-bottom: 3px double #4674B9 !important;
         border-right: 1px solid #E2E8F0 !important;
         padding: 11px 10px !important;
         vertical-align: middle !important;
+      }
+
+      .resumen-card-exportable .dif-neg {
+        color: #DC2626 !important;
+        font-weight: 700 !important;
+      }
+
+      .resumen-card-exportable .dif-pos {
+        color: #16A34A !important;
+        font-weight: 700 !important;
+      }
+
+      .resumen-card-exportable tfoot .dif-neg,
+      .resumen-card-exportable tfoot .dif-pos {
+        font-weight: 800 !important;
       }
 
       .resumen-card-exportable table.dataTable tfoot th:first-child {
@@ -4560,6 +4980,114 @@ ui <- fluidPage(
       .resumen-card-exportable table.dataTable tfoot th:last-child {
         border-bottom-right-radius: 6px !important;
         border-right: none !important;
+      }
+
+      /* ==================================================================== */
+      /* TABLA DETALLE / AUDITORÍA COMPARATIVO (Legibilidad Óptima en Celular) */
+      /* ==================================================================== */
+      #card_comparativo_tabla table.dataTable,
+      #tabla_comparativo_detalle table.dataTable {
+        font-size: 15px !important;
+        font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif !important;
+        width: 100% !important;
+        border-collapse: separate !important;
+        border-spacing: 0 !important;
+      }
+      #card_comparativo_tabla table.dataTable thead th,
+      #tabla_comparativo_detalle table.dataTable thead th {
+        font-size: 13px !important;
+        font-weight: 800 !important;
+        color: #334155 !important;
+        background-color: #F8FAFC !important;
+        border-bottom: 2px solid #CBD5E1 !important;
+        padding: 12px 14px !important;
+        letter-spacing: 0.3px !important;
+        white-space: normal !important;
+        line-height: 1.25 !important;
+      }
+      #card_comparativo_tabla table.dataTable tbody td,
+      #tabla_comparativo_detalle table.dataTable tbody td {
+        font-size: 15px !important;
+        font-weight: 600 !important;
+        color: #0F172A !important;
+        padding: 11px 14px !important;
+        border-bottom: 1px solid #E2E8F0 !important;
+        vertical-align: middle !important;
+        line-height: 1.4 !important;
+      }
+      #card_comparativo_tabla table.dataTable tbody td.dt-right,
+      #tabla_comparativo_detalle table.dataTable tbody td.dt-right {
+        font-weight: 500 !important;
+        font-size: 14.5px !important;
+        color: #334155 !important;
+        background-color: transparent !important;
+        font-variant-numeric: tabular-nums !important;
+      }
+      #card_comparativo_tabla table.dataTable tbody td.col-real-sap-highlight,
+      #tabla_comparativo_detalle table.dataTable tbody td.col-real-sap-highlight {
+        background-color: #F0FDF4 !important;
+        color: #15803D !important;
+        font-weight: 800 !important;
+      }
+      #card_comparativo_tabla table.dataTable thead th.col-real-sap-highlight,
+      #tabla_comparativo_detalle table.dataTable thead th.col-real-sap-highlight {
+        background-color: #DCFCE7 !important;
+        color: #166534 !important;
+        font-weight: 800 !important;
+      }
+      #card_comparativo_tabla table.dataTable tfoot th,
+      #card_comparativo_tabla table.dataTable tfoot td,
+      #tabla_comparativo_detalle table.dataTable tfoot th,
+      #tabla_comparativo_detalle table.dataTable tfoot td {
+        font-size: 15px !important;
+        font-weight: 800 !important;
+        color: #0F172A !important;
+        padding: 12px 14px !important;
+        border-top: 2.5px solid #CBD5E1 !important;
+        border-bottom: 2px solid #CBD5E1 !important;
+        background-color: #F8FAFC !important;
+        vertical-align: middle !important;
+        line-height: 1.4 !important;
+      }
+      #card_comparativo_tabla table.dataTable tfoot th.dt-right,
+      #card_comparativo_tabla table.dataTable tfoot td.dt-right,
+      #tabla_comparativo_detalle table.dataTable tfoot th.dt-right,
+      #tabla_comparativo_detalle table.dataTable tfoot td.dt-right {
+        font-weight: 600 !important;
+        font-size: 14.5px !important;
+        color: #1E293B !important;
+        background-color: #F8FAFC !important;
+        font-variant-numeric: tabular-nums !important;
+        text-align: right !important;
+      }
+      #card_comparativo_tabla table.dataTable tfoot th.col-real-sap-highlight,
+      #card_comparativo_tabla table.dataTable tfoot td.col-real-sap-highlight,
+      #tabla_comparativo_detalle table.dataTable tfoot th.col-real-sap-highlight,
+      #tabla_comparativo_detalle table.dataTable tfoot td.col-real-sap-highlight {
+        background-color: #F0FDF4 !important;
+        color: #15803D !important;
+        font-weight: 800 !important;
+        text-align: right !important;
+      }
+      #card_comparativo_tabla table.dataTable tfoot th.dt-center,
+      #card_comparativo_tabla table.dataTable tfoot td.dt-center,
+      #tabla_comparativo_detalle table.dataTable tfoot th.dt-center,
+      #tabla_comparativo_detalle table.dataTable tfoot td.dt-center {
+        text-align: center !important;
+      }
+      #card_comparativo_tabla .dataTables_info,
+      #card_comparativo_tabla .dataTables_paginate,
+      #card_comparativo_tabla .dataTables_filter {
+        font-size: 13.5px !important;
+        font-weight: 600 !important;
+        color: #475569 !important;
+        margin-top: 10px !important;
+      }
+      #card_comparativo_tabla .dataTables_filter input {
+        font-size: 13px !important;
+        padding: 4px 10px !important;
+        border-radius: 8px !important;
+        border: 1px solid #CBD5E1 !important;
       }
 
       /* Botones de Acción y Controles estilo Emil Kowalski */
@@ -4710,6 +5238,33 @@ ui <- fluidPage(
         color: #FFFFFF !important;
       }
       .btn-ajustar-semana:active {
+        transform: translateY(0) scale(0.98);
+      }
+
+      .btn-reajustar-semana {
+        height: 34px !important;
+        padding: 0 14px !important;
+        box-sizing: border-box !important;
+        border-radius: 10px !important;
+        background: linear-gradient(135deg, #007AFF 0%, #5856D6 100%) !important;
+        color: #FFFFFF !important;
+        font-weight: 600 !important;
+        font-size: 12px !important;
+        border: none !important;
+        display: inline-flex !important;
+        align-items: center !important;
+        gap: 6px !important;
+        box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08), 0 3px 10px rgba(0, 122, 255, 0.28) !important;
+        transition: all 0.18s cubic-bezier(0.16, 1, 0.3, 1) !important;
+        cursor: pointer;
+        white-space: nowrap !important;
+      }
+      .btn-reajustar-semana:hover, .btn-reajustar-semana:focus {
+        transform: translateY(-1px);
+        box-shadow: 0 4px 14px rgba(0, 122, 255, 0.40) !important;
+        color: #FFFFFF !important;
+      }
+      .btn-reajustar-semana:active {
         transform: translateY(0) scale(0.98);
       }
       
@@ -4901,6 +5456,11 @@ ui <- fluidPage(
         border-color: rgba(142, 142, 147, 0.22);
       }
       .card-concil-proceso .concil-card-val { color: #6B7280; }
+      .card-concil-homologado {
+        background: rgba(245, 158, 11, 0.09);
+        border-color: rgba(245, 158, 11, 0.28);
+      }
+      .card-concil-homologado .concil-card-val { color: #D97706; }
       .concil-card-label {
         font-size: 11px;
         font-weight: 700;
@@ -4929,10 +5489,11 @@ ui <- fluidPage(
       .pill-sin-ruta { background: rgba(0, 122, 255, 0.14); color: #0062CC; border: 1px solid rgba(0, 122, 255, 0.3); }
       .pill-desfase { background: rgba(175, 82, 222, 0.14); color: #7928CA; border: 1px solid rgba(175, 82, 222, 0.3); }
       .pill-proceso { background: rgba(142, 142, 147, 0.14); color: #4B5563; border: 1px solid rgba(142, 142, 147, 0.3); }
+      .pill-homologado { background: rgba(245, 158, 11, 0.14); color: #B45309; border: 1px solid rgba(245, 158, 11, 0.35); }
       .filtros-grid-container {
         display: grid;
-        grid-template-columns: 105px 105px 1.3fr 1fr 1fr 1.2fr 90px;
-        gap: 12px;
+        grid-template-columns: 95px 95px 1.25fr 1.15fr 1fr 1fr 1.15fr 85px;
+        gap: 10px;
         align-items: flex-end;
       }
       .filtros-grid-container .form-group {
@@ -4945,7 +5506,7 @@ ui <- fluidPage(
         display: flex;
         align-items: flex-end;
       }
-      @media (max-width: 1200px) {
+      @media (max-width: 1300px) {
         .filtros-grid-container {
           grid-template-columns: repeat(4, 1fr);
         }
@@ -5539,11 +6100,20 @@ ui <- fluidPage(
           }
         });
 
+        $(document).on('change', '#switch_omitir_techo_destrabe', function(e) {
+          var val = $(this).is(':checked');
+          if (window.Shiny && Shiny.setInputValue) {
+            Shiny.setInputValue('switch_omitir_techo_destrabe', val);
+          }
+        });
+
         $(document).on('shiny:connected', function() {
           syncAgruparDims();
           if (window.Shiny && Shiny.setInputValue) {
             var val = $('#switch_ajuste_cualquier_semana').length ? $('#switch_ajuste_cualquier_semana').is(':checked') : true;
             Shiny.setInputValue('switch_ajuste_cualquier_semana', val);
+            var valDest = $('#switch_omitir_techo_destrabe').length ? $('#switch_omitir_techo_destrabe').is(':checked') : true;
+            Shiny.setInputValue('switch_omitir_techo_destrabe', valDest);
             var valUmbral = parseFloat($('#input_umbral_avance_s1').val());
             if (!isNaN(valUmbral) && window.Shiny && Shiny.setInputValue) {
               Shiny.setInputValue('input_umbral_avance_s1', valUmbral);
@@ -5588,6 +6158,17 @@ ui <- fluidPage(
                     sem_def_ini <- if (length(sem_hoy_ini) > 0 && sem_hoy_ini %in% sems_disp_ini) sem_hoy_ini else tail(sems_disp_ini, 1)
                     selectInput("filtro_semana", "Semana", choices = sems_disp_ini, selected = sem_def_ini, width = "100%")
                   }
+              ),
+              div(class = "filtro-item",
+                  selectizeInput("filtro_breeder", "Breeder", 
+                                 choices = choices_breeder_ini, 
+                                 selected = NULL,
+                                 multiple = TRUE,
+                                 width = "100%",
+                                 options = list(
+                                   placeholder = "Todos",
+                                   plugins = list("remove_button")
+                                 ))
               ),
               div(class = "filtro-item",
                   selectizeInput("filtro_grupo", "Grupo", 
@@ -5798,6 +6379,23 @@ ui <- fluidPage(
                                 tags$input(type = "checkbox", id = "switch_ajuste_cualquier_semana", checked = "checked"),
                                 tags$span(class = "ios-switch-toggle")
                             )
+                          ),
+                          div(class = "more-options-divider"),
+                          # 6. Switch para omitir techo +25% cuando hay Alerta de Destrabe
+                          tags$label(
+                            class = "opt-switch-row",
+                            title = "Cuando un turno está en Alerta de Destrabe (Roja: Score >= 55 -> techo +60%; Ámbar: Score 30-54 -> techo +40%), evita recortar el rendimiento S-1 hacia la proyección oficial congelada",
+                            div(style = "display: flex; align-items: center; gap: 12px; min-width: 0; flex: 1 1 auto;",
+                                div(class = "menu-item-icon", style = "background: rgba(220, 38, 38, 0.12); color: #DC2626;", icon("bolt")),
+                                div(class = "menu-item-content",
+                                    tags$span(class = "menu-item-title", "Protección Destrabe (Techo +25%)"),
+                                    tags$span(class = "menu-item-desc", "Omitir recorte a proy. en Alerta Roja/Ámbar")
+                                )
+                            ),
+                            div(class = "opt-switch-control",
+                                tags$input(type = "checkbox", id = "switch_omitir_techo_destrabe", checked = "checked"),
+                                tags$span(class = "ios-switch-toggle")
+                            )
                           )
                       )
                   )
@@ -5854,8 +6452,12 @@ ui <- fluidPage(
                                      )
                                  ),
                                  actionButton("btn_ajustar_semana", "Ajustar Semana", class = "btn-ajustar-semana", icon = icon("calculator")),
+                                 actionButton("btn_reajustar_semana", "Reajuste", class = "btn-reajustar-semana", icon = icon("arrows-rotate"),
+                                              title = "Re-ejecuta el ajuste automático manteniendo los días con ajuste (automático o manual) dentro del rango"),
                                  actionButton("btn_deshacer_ajuste", "Deshacer", class = "btn-deshacer-ajuste", icon = icon("rotate-left")),
-                                 actionButton("btn_borrar_manuales", "Borrar Manual", class = "btn-deshacer-ajuste btn-borrar-manuales", icon = icon("trash-can"))
+                                 actionButton("btn_borrar_manuales", "Borrar Manual", class = "btn-deshacer-ajuste btn-borrar-manuales", icon = icon("trash-can")),
+                                 actionButton("btn_eliminar_dia", "Eliminar Día", class = "btn-deshacer-ajuste btn-borrar-manuales", icon = icon("calendar-xmark"),
+                                              title = "Elimina todos los ajustes (automáticos y manuales) de un día específico según los filtros aplicados")
                              ),
                              # Separador sutil
                              div(class = "controls-separator"),
@@ -5867,6 +6469,7 @@ ui <- fluidPage(
                                                  choices = c("Ajuste en Curso" = "__actual__"),
                                                  selected = "__actual__", selectize = FALSE, width = "100%")
                                  ),
+                                  uiOutput("ui_badge_escenario_estado", inline = TRUE),
                                  actionButton("btn_abrir_modal_guardar_escenario", "Guardar",
                                               icon = icon("floppy-disk"), class = "btn-escenario-save",
                                               title = "Guardar este rango y proyección como un escenario"),
@@ -5906,7 +6509,16 @@ ui <- fluidPage(
                                span(style = "font-size: 11.5px; color: #8E8E93;", "Comparativo de kilos proyectados, reales y ajustados por día y acumulado • Cifras en Kilogramos")
                              ),
                              div(style = "display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-left: auto;",
-                                 # Selector de Alcance (Toda la semana vs Filtros activos)
+                                  # Selector de Escenario en Resumen
+                                  div(class = "escenario-control-group",
+                                      div(class = "escenario-prefix", icon("bookmark"), "Escenario:"),
+                                      div(class = "escenario-select-wrap", style = "width: 195px;",
+                                          selectInput("selector_escenario_resumen", label = NULL,
+                                                      choices = c("Ajuste en Curso" = "__actual__"),
+                                                      selected = "__actual__", selectize = FALSE, width = "100%")
+                                      )
+                                  ),
+                                  # Selector de Alcance (Toda la semana vs Filtros activos)
                                  div(style = "display: flex; align-items: center; gap: 6px;",
                                      span(style = "font-size: 11px; font-weight: 700; color: #8E8E93; text-transform: uppercase;", "Alcance:"),
                                      div(class = "ios-segmented-switch",
@@ -5934,6 +6546,20 @@ ui <- fluidPage(
                                          )
                                      )
                                  ),
+                                  # Switch de Vista / Modo Comparativo (Solo Ajustado vs Comparar con Real)
+                                  div(style = "display: flex; align-items: center; gap: 6px;",
+                                      span(style = "font-size: 11px; font-weight: 700; color: #8E8E93; text-transform: uppercase;", "Vista:"),
+                                      div(class = "ios-segmented-switch",
+                                          radioButtons(
+                                              inputId  = "switch_modo_resumen",
+                                              label    = NULL,
+                                              choices  = c("Solo Ajustado" = "ajustado", 
+                                                           "Comparar con Real" = "comparativo"),
+                                              selected = "ajustado",
+                                              inline   = TRUE
+                                          )
+                                      )
+                                  ),
                                  downloadButton("btn_descarga_resumen_excel", "Descargar Excel", class = "btn-descargar-excel"),
                                  actionButton("btn_exportar_imagen_actual", "Exportar Imagen", icon = icon("camera"), class = "btn-exportar-img-actual", style = "background: #007AFF; color: #FFFFFF; font-weight: 600; border-radius: 8px; border: none; padding: 7px 14px; font-size: 12px; display: inline-flex; align-items: center; gap: 6px; cursor: pointer; transition: all 0.2s; box-shadow: 0 1px 2px rgba(0,122,255,0.2);"),
                                  actionButton("btn_exportar_todos_resumenes", "Exportar Todos (PNG)", icon = icon("images"), class = "btn-exportar-img-todos", style = "background: #34C759; color: #FFFFFF; font-weight: 600; border-radius: 8px; border: none; padding: 7px 14px; font-size: 12px; display: inline-flex; align-items: center; gap: 6px; cursor: pointer; transition: all 0.2s; box-shadow: 0 1px 2px rgba(52,199,89,0.2);")
@@ -6040,46 +6666,55 @@ ui <- fluidPage(
                                      span(style = "font-size: 11.5px; color: #8E8E93;", "Evalúa el desvío de tus escenarios ajustados frente a la cosecha real y la proyección presupuestada")
                                  ),
                                  # Segmented Control de Enfoque
-                                 div(class = "ios-segmented-switch",
-                                     radioButtons(
-                                        inputId  = "filtro_enfoque_comp",
-                                        label    = NULL,
-                                        choices  = c("Auditoría Escenario vs Real" = "escenario_vs_real",
-                                                     "Proy. Oficial vs Escenario vs Real" = "semana_completa",
-                                                     "Comparar 2 Escenarios vs Real" = "vs_escenarios"),
-                                        selected = "escenario_vs_real",
-                                        inline   = TRUE
+                                  div(class = "ios-segmented-switch",
+                                      radioButtons(
+                                         inputId  = "filtro_enfoque_comp",
+                                         label    = NULL,
+                                         choices  = c("Auditoría Escenario vs Real" = "escenario_vs_real",
+                                                      "Proy. Oficial vs Escenario vs Real" = "semana_completa",
+                                                      "Comparar Escenarios" = "vs_escenarios"),
+                                         selected = "escenario_vs_real",
+                                         inline   = TRUE
+                                      )
+                                  )
+                              ),
+                              
+                               # Fila 2: Barra de Filtros Contextuales (Emil Kowalski Micro-Typography & Fluid Flex)
+                               div(style = "display: flex; align-items: flex-end; gap: 12px; flex-wrap: wrap; padding-top: 12px; border-top: 1px solid rgba(0,0,0,0.05);",
+                                   # Selector de Escenario (Modos individuales: Auditoría o Semana Completa)
+                                   conditionalPanel(
+                                     condition = "input.filtro_enfoque_comp != 'vs_escenarios'",
+                                     div(style = "display: flex; flex-direction: column; gap: 4px; flex: 1 1 240px; min-width: 210px; max-width: 380px;",
+                                         span(style = "font-size: 11px; font-weight: 600; color: #71717A; text-transform: uppercase; letter-spacing: 0.05em; display: flex; align-items: center; gap: 5px;",
+                                              icon("bookmark", style = "font-size: 10px; color: #4F46E5;"), "Escenario"),
+                                         selectInput("filtro_escenario_comp_a", label = NULL,
+                                                     choices = c("Ajuste en Curso" = "__actual__"),
+                                                     selected = "__actual__", width = "100%")
                                      )
-                                 )
-                             ),
-                             
-                              # Fila 2: Barra de Filtros Contextuales (Emil Kowalski Micro-Typography & Fluid Flex)
-                              div(style = "display: flex; align-items: flex-end; gap: 12px; flex-wrap: wrap; padding-top: 12px; border-top: 1px solid rgba(0,0,0,0.05);",
-                                  # Selector de Escenario A (Base o Activo)
-                                  div(style = "display: flex; flex-direction: column; gap: 4px; flex: 1 1 240px; min-width: 210px; max-width: 380px;",
-                                      conditionalPanel(
-                                        condition = "input.filtro_enfoque_comp != 'vs_escenarios'",
-                                        span(style = "font-size: 11px; font-weight: 600; color: #71717A; text-transform: uppercase; letter-spacing: 0.05em; display: flex; align-items: center; gap: 5px;",
-                                             icon("bookmark", style = "font-size: 10px; color: #4F46E5;"), "Escenario")
-                                      ),
-                                      conditionalPanel(
-                                        condition = "input.filtro_enfoque_comp == 'vs_escenarios'",
-                                        span(style = "font-size: 11px; font-weight: 600; color: #4F46E5; text-transform: uppercase; letter-spacing: 0.05em; display: flex; align-items: center; gap: 5px;",
-                                             span(style = "display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: #4F46E5;"), "Escenario A (Base)")
-                                      ),
-                                      selectInput("filtro_escenario_comp_a", label = NULL,
-                                                  choices = c("Ajuste en Curso" = "__actual__"),
-                                                  selected = "__actual__", width = "100%")
-                                  ),
-                                  # Selector de Escenario B (Visible solo en vs_escenarios)
-                                  conditionalPanel(
-                                    condition = "input.filtro_enfoque_comp == 'vs_escenarios'",
-                                    div(style = "display: flex; flex-direction: column; gap: 4px; flex: 1 1 240px; min-width: 210px; max-width: 380px;",
-                                        span(style = "font-size: 11px; font-weight: 600; color: #D97706; text-transform: uppercase; letter-spacing: 0.05em; display: flex; align-items: center; gap: 5px;",
-                                             span(style = "display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: #D97706;"), "Escenario B (Comparar)"),
-                                        selectInput("filtro_escenario_comp_b", label = NULL, choices = c("Seleccionar..." = ""), width = "100%")
-                                    )
-                                  ),
+                                   ),
+                                   # Selector Multi-Escenarios (Modo 'vs_escenarios': Emil Kowalski Fluid Multi-Select & Micro-Pills)
+                                   conditionalPanel(
+                                     condition = "input.filtro_enfoque_comp == 'vs_escenarios'",
+                                     div(style = "display: flex; flex-direction: column; gap: 5px; flex: 2 1 420px; min-width: 310px; max-width: 680px;",
+                                         div(style = "display: flex; align-items: center; justify-content: space-between;",
+                                             span(style = "font-size: 11px; font-weight: 600; color: #4F46E5; text-transform: uppercase; letter-spacing: 0.05em; display: flex; align-items: center; gap: 6px;",
+                                                  icon("layer-group", style = "font-size: 11px; color: #4F46E5;"), "Escenarios a Comparar",
+                                                  uiOutput("ui_badge_conteo_escenarios", inline = TRUE)
+                                             ),
+                                             div(style = "display: inline-flex; align-items: center; gap: 6px;",
+                                                 actionButton("btn_sel_todos_esc", "Todos", class = "ek-btn-micro",
+                                                              style = "background: rgba(79, 70, 229, 0.08); color: #4F46E5; border: 1px solid rgba(79, 70, 229, 0.22);"),
+                                                 actionButton("btn_limpiar_esc", "Limpiar", class = "ek-btn-micro",
+                                                              style = "background: rgba(142, 142, 147, 0.08); color: #71717A; border: 1px solid rgba(142, 142, 147, 0.22);")
+                                             )
+                                         ),
+                                         selectizeInput("filtro_escenarios_multi", label = NULL, choices = NULL, multiple = TRUE, width = "100%",
+                                                        options = list(plugins = list('remove_button'),
+                                                                       placeholder = "Selecciona o busca escenarios para contrastar...",
+                                                                       closeAfterSelect = FALSE)),
+                                         uiOutput("ui_pills_escenarios_rapidos")
+                                     )
+                                   ),
                                   # Selector de Filtro por % Término / Avance
                                   div(style = "display: flex; flex-direction: column; gap: 4px; flex: 1 1 190px; min-width: 175px; max-width: 260px;",
                                       span(style = "font-size: 11px; font-weight: 600; color: #71717A; text-transform: uppercase; letter-spacing: 0.05em; display: flex; align-items: center; gap: 5px;",
@@ -6125,36 +6760,58 @@ ui <- fluidPage(
                                                   selected = "kilos", width = "100%")
                                   ),
                                   # Botón Exportar Auditoría
-                                  div(style = "margin-left: auto; align-self: flex-end; padding-bottom: 2px;",
-                                      downloadButton("btn_descarga_comparativo", "Exportar Auditoría", class = "ek-btn-action",
-                                                     style = "background: #F4F4F5; color: #18181B; border: 1px solid rgba(0,0,0,0.08); font-weight: 600; font-size: 12px; border-radius: 9px; padding: 7px 15px; height: 35px; display: inline-flex; align-items: center; gap: 6px; box-shadow: 0 1px 2px rgba(0,0,0,0.03);")
-                                  )
+                                   # Botones Agrupar y Exportar Auditoría
+                                    div(style = "margin-left: auto; align-self: flex-end; padding-bottom: 2px; display: flex; align-items: center; gap: 8px;",
+                                        actionButton("btn_abrir_modal_agrupar_comp",
+                                                     label = tagList(
+                                                       icon("layer-group", style = "font-size: 11px; color: #4F46E5;"),
+                                                       uiOutput("ui_texto_btn_agrupar_comp", inline = TRUE)
+                                                     ),
+                                                     class = "ek-btn-action",
+                                                     style = "background: #F4F4F5; color: #18181B; border: 1px solid rgba(0,0,0,0.08); font-weight: 600; font-size: 12px; border-radius: 9px; padding: 7px 13px; height: 35px; display: inline-flex; align-items: center; gap: 6px; box-shadow: 0 1px 2px rgba(0,0,0,0.03);"),
+                                        actionButton("btn_exportar_imagen_comparativo", "Exportar Imagen", icon = icon("camera"),
+                                                     class = "ek-btn-action",
+                                                     style = "background: #007AFF; color: #FFFFFF; font-weight: 600; font-size: 12px; border-radius: 9px; padding: 7px 14px; height: 35px; border: none; display: inline-flex; align-items: center; gap: 6px; box-shadow: 0 1px 2px rgba(0,122,255,0.25); cursor: pointer; transition: all 0.2s;"),
+                                        downloadButton("btn_descarga_comparativo", "Exportar Auditoría", class = "ek-btn-action",
+                                                       style = "background: #F4F4F5; color: #18181B; border: 1px solid rgba(0,0,0,0.08); font-weight: 600; font-size: 12px; border-radius: 9px; padding: 7px 15px; height: 35px; display: inline-flex; align-items: center; gap: 6px; box-shadow: 0 1px 2px rgba(0,0,0,0.03);")
+                                    )
                               )
                          ),
                          
                          # KPI Cards Strip (Emil Kowalski micro-typography)
                          uiOutput("ui_comparativo_kpis"),
                          
-                         # Interactive Plotly Chart
-                         div(style = "background: #FFFFFF; border-radius: 14px; padding: 18px 20px; border: 1px solid rgba(0, 0, 0, 0.05); box-shadow: 0 1px 3px rgba(0,0,0,0.02);",
-                             div(style = "display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; flex-wrap: wrap; gap: 8px;",
-                                 div(style = "display: flex; align-items: center; gap: 8px;",
-                                     h4(style = "font-size: 13.5px; font-weight: 700; color: #1C1C1E; text-transform: uppercase; margin: 0; letter-spacing: 0.03em;", "GRÁFICO COMPARATIVO POR TURNO"),
-                                     uiOutput("ui_comparativo_chart_badge", inline = TRUE)
-                                 ),
-                                 span(style = "font-size: 11.5px; color: #8E8E93;", "Haz clic o pasa el cursor sobre cada barra para auditar el turno")
-                             ),
-                             plotlyOutput("grafico_comparativo", height = "390px")
-                         ),
-                         
-                         # Audit Datatable
-                         div(style = "background: #FFFFFF; border-radius: 14px; padding: 18px 20px; border: 1px solid rgba(0, 0, 0, 0.05); box-shadow: 0 1px 3px rgba(0,0,0,0.02);",
-                             div(style = "display: flex; justify-content: space-between; align-items: center; margin-bottom: 14px; flex-wrap: wrap; gap: 8px;",
-                                 h4(style = "font-size: 13.5px; font-weight: 700; color: #1C1C1E; text-transform: uppercase; margin: 0; letter-spacing: 0.03em;", "TABLA DETALLADA DE AUDITORÍA"),
-                                 uiOutput("ui_comparativo_tabla_subtitulo", inline = TRUE)
-                             ),
-                             DTOutput("tabla_comparativo_detalle")
-                         )
+                          # Interactive Plotly Chart Card
+                          div(id = "card_comparativo_grafico", style = "background: #FFFFFF; border-radius: 14px; padding: 18px 20px; border: 1px solid rgba(0, 0, 0, 0.05); box-shadow: 0 1px 3px rgba(0,0,0,0.02);",
+                              div(style = "display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; flex-wrap: wrap; gap: 8px;",
+                                  div(style = "display: flex; align-items: center; gap: 8px;",
+                                       h4(style = "font-size: 13.5px; font-weight: 700; color: #1C1C1E; text-transform: uppercase; margin: 0; letter-spacing: 0.03em;", textOutput("titulo_grafico_comparativo", inline = TRUE)),
+                                      uiOutput("ui_comparativo_chart_badge", inline = TRUE)
+                                  ),
+                                   uiOutput("ui_comparativo_chart_hint", inline = TRUE)
+                              ),
+                              plotlyOutput("grafico_comparativo", height = "390px")
+                          ),
+                          
+                          # Audit Datatable Card
+                          div(id = "card_comparativo_tabla", style = "max-width: 100%; overflow-x: hidden; background: #FFFFFF; border-radius: 14px; padding: 18px 20px; border: 1px solid rgba(0, 0, 0, 0.05); box-shadow: 0 1px 3px rgba(0,0,0,0.02);",
+                              div(style = "display: flex; justify-content: space-between; align-items: center; margin-bottom: 14px; flex-wrap: wrap; gap: 8px;",
+                                   h4(style = "font-size: 15.5px; font-weight: 800; color: #0F172A; text-transform: uppercase; margin: 0; letter-spacing: 0.04em;", textOutput("titulo_tabla_comparativo", inline = TRUE)),
+                                  uiOutput("ui_comparativo_tabla_subtitulo", inline = TRUE)
+                              ),
+                              div(style = "width: 100%; overflow-x: auto;", DTOutput("tabla_comparativo_detalle")),
+                              div(style = "margin-top: 14px; padding-top: 12px; border-top: 1px solid #F1F5F9; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; font-size: 12px; color: #64748B;",
+                                  div(style = "display: flex; align-items: center; gap: 18px; font-weight: 700;",
+                                      span(style = "color: #15803D; display: inline-flex; align-items: center; gap: 5px;",
+                                           span(style = "display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: #16A34A;"),
+                                           "+ Subestimación"),
+                                      span(style = "color: #DC2626; display: inline-flex; align-items: center; gap: 5px;",
+                                           span(style = "display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: #DC2626;"),
+                                           "– Sobreestimación")
+                                  ),
+                                  span(style = "color: #94A3B8;", "El signo expresa dirección; no indica cumplimiento de una meta.")
+                              )
+                          )
                      )
             ),
             tabPanel("Rendimiento y Fenología",
@@ -6373,6 +7030,11 @@ ui <- fluidPage(
                                      div(class = "concil-card-label", "Cosecha Hoy (D+1)"),
                                      div(class = "concil-card-val", textOutput("kpi_concil_proceso")),
                                      div(class = "concil-card-sub", textOutput("kpi_concil_proceso_sub"))
+                                 ),
+                                 div(class = "kpi-concil-card card-concil-homologado",
+                                     div(class = "concil-card-label", "Homologados SAP → Mapa"),
+                                     div(class = "concil-card-val", textOutput("kpi_concil_homologados")),
+                                     div(class = "concil-card-sub", textOutput("kpi_concil_homologados_sub"))
                                  )
                              )
                          ),
@@ -6402,6 +7064,133 @@ ui <- fluidPage(
                                  )
                              ),
                              DTOutput("tabla_conciliacion_campo_sap")
+                         ),
+                         # Apartado: Válvulas Homologadas (SAP -> Mapa)
+                         div(style = "background: #FFFFFF; border-radius: 14px; padding: 18px 20px; border: 1px solid rgba(245, 158, 11, 0.25); box-shadow: 0 2px 8px rgba(0,0,0,0.02);",
+                             div(style = "display: flex; justify-content: space-between; align-items: flex-start; flex-wrap: wrap; gap: 12px; margin-bottom: 12px;",
+                                 div(
+                                   h4(style = "font-size: 14.5px; font-weight: 700; margin: 0 0 4px 0; color: #1C1C1E; display: flex; align-items: center; gap: 8px;",
+                                      icon("arrows-rotate", style = "color: #D97706;"),
+                                      "Válvulas Homologadas (SAP → Mapa)"),
+                                   p(style = "font-size: 12px; color: #6E6E73; margin: 0;",
+                                     "Registros de SAP cuyo turno original no existía en el mapa y fueron reasignados al código oficial del mapa por Módulo + Válvula (conservando el código SAP original). Estos kilos pasan por la misma conciliación Campo vs SAP que el resto de válvulas y no entran automáticamente al cálculo.")
+                                 ),
+                                 uiOutput("ui_badge_homologados")
+                             ),
+                             DTOutput("tabla_sap_homologados")
+                         )
+                     )
+            ),
+            # Pestaña Alertas de Destrabe y Sesgo de Proyección
+            tabPanel("Alertas de Destrabe",
+                     div(style = "margin-top: 14px; display: flex; flex-direction: column; gap: 14px;",
+                         # Cabecera, filtros y KPIs
+                         div(style = "background: #FFFFFF; border-radius: 14px; padding: 16px 20px; border: 1px solid rgba(0, 0, 0, 0.05); box-shadow: 0 2px 8px rgba(0,0,0,0.02);",
+                             div(style = "display: flex; justify-content: space-between; align-items: flex-start; flex-wrap: wrap; gap: 12px; margin-bottom: 12px;",
+                                 div(
+                                   h3(style = "font-size: 16px; font-weight: 700; margin: 0 0 4px 0; color: #1C1C1E;", "Alertas de Destrabe y Sesgo de Proyección"),
+                                   p(style = "font-size: 12px; color: #8E8E93; margin: 0;", "Detección temprana de aceleración de maduración (stock verde), sesgo de turnos hermanos, inercia real y re-forecast de corto plazo (Conteo S-1)")
+                                 ),
+                                 downloadButton("btn_descarga_destrabe_excel", "Descargar Alertas (Excel)", class = "btn-descarga-conciliacion")
+                             ),
+                             # Alerta dinámica de vigencia de fuentes (Clima, Curvas de Maduración, Conteo S-1)
+                             uiOutput("ui_alerta_vigencia_destrabe"),
+                             # Barra de controles específicos (sincronizado con filtros globales de Semana, Breeder, Grupo, Módulo, Turno y Variedad)
+                             div(style = "display: flex; align-items: flex-end; gap: 14px; flex-wrap: wrap; padding-bottom: 12px; border-bottom: 1px solid rgba(0,0,0,0.06);",
+                                 div(style = "min-width: 155px;",
+                                     tags$label(style = "font-size: 11px; font-weight: 700; color: #8E8E93; text-transform: uppercase; display: block; margin-bottom: 3px;", "Nivel de Alerta"),
+                                     selectInput("filtro_nivel_destrabe", label = NULL,
+                                                 choices = c("Todas" = "todas",
+                                                             "Roja — Destrabe Nuevo" = "ROJA_NUEVO",
+                                                             "Roja — Cola (ya cosechado)" = "ROJA_COLA",
+                                                             "Azul — Sobreproyección (Freno)" = "AZUL_SOBREPROY",
+                                                             "Alerta Ámbar" = "AMBAR",
+                                                             "Normal" = "NORMAL"),
+                                                 selected = "todas", width = "230px")
+                                 ),
+                                 div(style = "min-width: 240px;",
+                                     tags$label(style = "font-size: 11px; font-weight: 700; color: #8E8E93; text-transform: uppercase; display: block; margin-bottom: 3px;", "Turno para Diagnóstico Profundo (Gráficos 3 y 4)"),
+                                     uiOutput("ui_filtro_turno_destrabe")
+                                 )
+                             ),
+                             # KPIs de Resumen
+                             uiOutput("ui_kpis_destrabe")
+                         ),
+                         # Fila 1 de gráficos: Matriz Presión Stock vs Caída Proyectada + Semáforo Turnos Hermanos
+                         div(style = "display: grid; grid-template-columns: repeat(auto-fit, minmax(460px, 1fr)); gap: 14px;",
+                             div(style = "background: #FFFFFF; border-radius: 14px; padding: 16px 18px; border: 1px solid rgba(0, 0, 0, 0.05); box-shadow: 0 2px 8px rgba(0,0,0,0.02);",
+                                 div(style = "margin-bottom: 8px;",
+                                     tags$strong(style = "font-size: 14px; color: #1C1C1E;", "1. Matriz de Presión de Stock Verde vs Caída Proyectada"),
+                                     div(style = "font-size: 11.5px; color: #8E8E93;", "Zona roja (abajo-derecha): alto stock Verde sin ponderar en Sem 2 + caída proyectada fuerte respecto a S-1.")
+                                 ),
+                                 plotlyOutput("plot_destrabe_matriz", height = "370px")
+                             ),
+                             div(style = "background: #FFFFFF; border-radius: 14px; padding: 16px 18px; border: 1px solid rgba(0, 0, 0, 0.05); box-shadow: 0 2px 8px rgba(0,0,0,0.02);",
+                                 div(style = "margin-bottom: 8px;",
+                                     tags$strong(style = "font-size: 14px; color: #1C1C1E;", "2. Semáforo de Sesgo en Turnos Hermanos (Error % S-1)"),
+                                     div(style = "font-size: 11.5px; color: #8E8E93;", "Error % (Real vs Proy) en la semana previa. Módulos sobre +20% anticipan subestimación en turnos rezagados.")
+                                 ),
+                                 plotlyOutput("plot_destrabe_hermanos", height = "370px")
+                             )
+                         ),
+                         # Fila 2 de gráficos: Evolución Fenológica del Turno + Velocidad de Maduración / Re-Forecast
+                         div(style = "display: grid; grid-template-columns: repeat(auto-fit, minmax(460px, 1fr)); gap: 14px;",
+                             div(style = "background: #FFFFFF; border-radius: 14px; padding: 16px 18px; border: 1px solid rgba(0, 0, 0, 0.05); box-shadow: 0 2px 8px rgba(0,0,0,0.02);",
+                                 div(style = "margin-bottom: 8px;",
+                                     tags$strong(style = "font-size: 14px; color: #1C1C1E;", "3. Evolución de Conteo de Fruta vs Cosecha (Turno Seleccionado)"),
+                                     div(style = "font-size: 11.5px; color: #8E8E93;", "Detecta destrabes súbitos (salto de F1+F2+Crema+Madura alimentado por caída de Verdes) y su impacto en kg.")
+                                 ),
+                                 plotlyOutput("plot_destrabe_turno_evol", height = "370px")
+                             ),
+                             div(style = "background: #FFFFFF; border-radius: 14px; padding: 16px 18px; border: 1px solid rgba(0, 0, 0, 0.05); box-shadow: 0 2px 8px rgba(0,0,0,0.02);",
+                                 div(style = "display: flex; justify-content: space-between; align-items: flex-start; flex-wrap: wrap; gap: 8px; margin-bottom: 8px;",
+                                     div(
+                                         tags$strong(style = "font-size: 14px; color: #1C1C1E;", "4. Aceleración de Maduración (Días) y Comparativo Re-Forecast"),
+                                         div(style = "font-size: 11.5px; color: #8E8E93;", "Duración en días de Verde / Fase 1 en el módulo vs proyección oficial y señal de Conteo S-1.")
+                                     ),
+                                     div(class = "ios-segmented-switch",
+                                         radioButtons(
+                                           inputId  = "filtro_fase_maduracion_destrabe",
+                                           label    = NULL,
+                                           choices  = c("Verde" = "VERDE", "Fase 1" = "FASE1", "Verde + F1" = "VERDE_F1", "Las 3" = "TODAS"),
+                                           selected = "VERDE_F1",
+                                           inline   = TRUE
+                                         )
+                                     )
+                                 ),
+                                 plotlyOutput("plot_destrabe_maduracion", height = "220px"),
+                                 plotlyOutput("plot_destrabe_reforecast", height = "160px")
+                             )
+                         ),
+                         # Tabla detallada de alertas por turno
+                         div(style = "background: #FFFFFF; border-radius: 14px; padding: 16px 20px; border: 1px solid rgba(0, 0, 0, 0.05); box-shadow: 0 2px 8px rgba(0,0,0,0.02);",
+                             div(style = "display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; flex-wrap: wrap; gap: 8px;",
+                                 tags$strong(style = "font-size: 14px; color: #1C1C1E;", "Matriz de Diagnóstico y Score de Riesgo por Turno"),
+                                 span(style = "font-size: 11.5px; color: #8E8E93;", "Ordenado por Score de Riesgo de Destrabe (0–100)")
+                             ),
+                             DTOutput("tabla_alertas_destrabe")
+                         ),
+                         # Guía de interpretación operativa
+                         div(style = "background: #F8FAFC; border-radius: 14px; padding: 16px 20px; border: 1px solid #E2E8F0;",
+                             tags$strong(style = "font-size: 13.5px; color: #0F172A; display: block; margin-bottom: 8px;", "Guía de Interpretación de Indicadores"),
+                             div(style = "display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 12px; font-size: 12px; color: #334155;",
+                                 div(
+                                   tags$b(style = "color: #DC2626;", "1. Ratio Verdes / (F1 + F2) ≥ 4.0x (+30 pts)"),
+                                   tags$p(style = "margin: 4px 0 0 0;", "Mide cuánta fruta verde está represada detrás de Fase 1 y 2. Como Kg Sem 2 asigna 0% a Verdes, ratios ≥ 4x con Verdes ≥ 150/planta indican alto riesgo de destrabe no capturado.")
+                                 ),
+                                 div(
+                                   tags$b(style = "color: #EA580C;", "2. Caída Proy vs Real S-1 ≤ -15% (+25 pts)"),
+                                   tags$p(style = "margin: 4px 0 0 0;", "Bandera roja de inercia: si la cosecha real en S-1 no cayó fuerte (≥ -15%), pero el modelo proyecta un desplome en S, suele reflejar un hueco temporal de conteo y no caída real.")
+                                 ),
+                                 div(
+                                   tags$b(style = "color: #D97706;", "3. Sesgo Turnos Hermanos S-1 ≥ +20% (+25 pts)"),
+                                   tags$p(style = "margin: 4px 0 0 0;", "Promedio del error % (Real vs Proy) de los otros turnos del mismo Módulo y Variedad en S-1. Cuando supera +20%, el modelo está subestimando por velocidad de maduración.")
+                                 ),
+                                 div(
+                                   tags$b(style = "color: #2563EB;", "4. Salto Conteo F1+F2+Cr+Ma ≥ +35% (+20 pts)"),
+                                   tags$p(style = "margin: 4px 0 0 0;", "Compara el conteo más reciente (S-1) contra el conteo congelado (S-2). Un salto ≥ +35% confirma que el destrabe ya ocurrió en campo antes de iniciar la cosecha.")
+                                 )
+                             )
                          )
                      )
             )
@@ -6421,6 +7210,21 @@ server <- function(input, output, session) {
   rv_cosecha           <- reactiveVal(df_cosecha_inicial)
   rv_cosecha_testblock <- reactiveVal(df_cosecha_testblock_ini)
   ediciones_manuales   <- reactiveVal(cargar_ediciones_disco())
+
+  # Pila de historial para deshacer cambios granulares (Emil Kowalski Stack)
+  rv_historial_ediciones <- reactiveVal(list())
+  
+  registrar_historial_edicion <- function(descripcion = "Modificación de datos") {
+    actual <- isolate(ediciones_manuales())
+    hist   <- isolate(rv_historial_ediciones())
+    item   <- list(
+      tiempo = Sys.time(),
+      desc   = descripcion,
+      datos  = actual
+    )
+    nuevo_hist <- c(list(item), head(hist, 14))
+    rv_historial_ediciones(nuevo_hist)
+  }
   rv_ajuste_valvulas   <- reactiveVal(cargar_ajuste_valvulas_disco())
   trigger_refresh      <- reactiveVal(0)
   
@@ -6533,8 +7337,8 @@ server <- function(input, output, session) {
   
   # Botón para recargar SAP y proyecciones en vivo sin reiniciar R (Exclusivo Google Drive)
   observeEvent(input$btn_refresh_sap, {
-    if (file.exists(file.path(ruta_raiz_arandano, "datos_maestros_cosecha_2026.RData"))) {
-      load(file.path(ruta_raiz_arandano, "datos_maestros_cosecha_2026.RData"), envir = .GlobalEnv)
+    if (file.exists(file.path(ruta_proyectos_r, "MASTER_datos_arandano_2026.RData"))) {
+      load(file.path(ruta_proyectos_r, "MASTER_datos_arandano_2026.RData"), envir = .GlobalEnv)
       origen_rdata_actual <<- "DRIVE_LOCAL_G"
       df_cosecha_base <<- df_cosecha %>% mutate(Variedad = limpiar_variedad(Variedad))
     } else if (nzchar(id_drive_data_maestra)) {
@@ -6594,6 +7398,7 @@ server <- function(input, output, session) {
   
   # Restablecer filtros
   observeEvent(input$btn_reset, {
+    updateSelectizeInput(session, "filtro_breeder", selected = character(0))
     updateSelectizeInput(session, "filtro_grupo", selected = character(0))
     updateSelectizeInput(session, "filtro_modulo", selected = character(0))
     updateSelectizeInput(session, "filtro_turno", selected = character(0))
@@ -6612,15 +7417,38 @@ server <- function(input, output, session) {
     req(input$filtro_campana)
     es_campana_2026 <- grepl("2026|^26", as.character(input$filtro_campana))
     
-    areas_base %>%
+    base_cat <- areas_base %>%
       filter(as.character(Campaña) == as.character(input$filtro_campana)) %>%
       mutate(
         Turno_num = suppressWarnings(as.numeric(Turno)),
         Módulo = normalizar_modulo_acp(Módulo, Turno_num, es_campana_2026),
+        Turno = trimws(as.character(Turno)),
         Var_join = limpiar_variedad(Variedad)
       ) %>%
       group_by(Módulo, Turno, Var_join) %>%
       summarise(Área_Cat = sum(Área, na.rm = TRUE), .groups = "drop")
+    
+    # Para la campaña 2026, el catálogo oficial de áreas proviene de las válvulas de los mapas (df_valvulas)
+    if (es_campana_2026 && exists("df_valvulas") && is.data.frame(df_valvulas) && nrow(df_valvulas) > 0) {
+      valv_cat <- df_valvulas %>%
+        mutate(
+          Turno_num = suppressWarnings(as.numeric(Turno)),
+          Módulo = normalizar_modulo_acp(Módulo, Turno_num, TRUE),
+          Turno = trimws(as.character(Turno)),
+          Var_join = limpiar_variedad(Variedad),
+          Área_v = suppressWarnings(as.numeric(Área))
+        ) %>%
+        filter(!is.na(Área_v), Área_v > 0) %>%
+        group_by(Módulo, Turno, Var_join) %>%
+        summarise(Área_Valv = round(sum(Área_v, na.rm = TRUE), 2), .groups = "drop")
+      
+      base_cat <- base_cat %>%
+        full_join(valv_cat, by = c("Módulo", "Turno", "Var_join")) %>%
+        mutate(Área_Cat = coalesce(Área_Valv, Área_Cat)) %>%
+        select(Módulo, Turno, Var_join, Área_Cat)
+    }
+    
+    base_cat
   })
   
   # Reactive 2A: Universo Base sin ediciones manuales (100% Comercial; Testblock está separado desde origen)
@@ -6767,7 +7595,7 @@ server <- function(input, output, session) {
       left_join(areas_cat_mtv, by = c("Módulo_join" = "Módulo", "Turno_join" = "Turno", "Variedad_join" = "Var_join")) %>%
       left_join(tratt_cat %>% select(Módulo_unif, Tipo_cat = Tipo), by = c("Módulo_join" = "Módulo_unif")) %>%
       mutate(
-        Área = coalesce(Área_cat, Área_Cat, 0),
+        Área = coalesce(Área_Cat, Área_cat, 0),
         Tipo = coalesce(Tipo_cat, "-")
       ) %>%
       select(-any_of(c("Área_cat", "Área_Cat", "Tipo_cat")))
@@ -7000,6 +7828,10 @@ server <- function(input, output, session) {
     universo <- universo_base()
     if (is.null(universo) || nrow(universo) == 0) return(tibble())
     modo_detalle <- if (!is.null(input$filtro_modo_detalle)) as.character(input$filtro_modo_detalle) else "real"
+    esc_activo_chk <- tryCatch(rv_escenario_activo_id(), error = function(e) "__actual__")
+    if (!is.null(esc_activo_chk) && esc_activo_chk != "__actual__") {
+      modo_detalle <- "ajustado"
+    }
     
     ed_todas <- ediciones_manuales()
     ha_ajustadas_ed <- tibble(
@@ -7017,22 +7849,12 @@ server <- function(input, output, session) {
       
       if (nrow(ed_filtradas) > 0) {
         dias_validos <- c("Lunes", "Martes", "Miércoles", "Jueves", "Viernes", "Sábado")
-        d_desde_sel  <- if (!is.null(input$ajustar_desde_dia)) as.character(input$ajustar_desde_dia) else "Lunes"
-        d_hasta_sel  <- if (!is.null(input$ajustar_hasta_dia)) as.character(input$ajustar_hasta_dia) else "Sábado"
-        
-        esc_activo_id <- tryCatch(rv_escenario_activo_id(), error = function(e) "__actual__")
-        df_esc_reg    <- tryCatch(rv_escenarios(), error = function(e) tibble())
-        if (!is.null(esc_activo_id) && esc_activo_id != "__actual__" && nrow(df_esc_reg) > 0) {
-          f_esc <- df_esc_reg %>% filter(Id_Escenario == esc_activo_id)
-          if (nrow(f_esc) > 0) {
-            if (!is.na(f_esc$Dia_Desde[1]) && nzchar(as.character(f_esc$Dia_Desde[1]))) {
-              d_desde_sel <- as.character(f_esc$Dia_Desde[1])
-            }
-            if ("Dia_Hasta" %in% names(f_esc) && !is.na(f_esc$Dia_Hasta[1]) && nzchar(as.character(f_esc$Dia_Hasta[1]))) {
-              d_hasta_sel <- as.character(f_esc$Dia_Hasta[1])
-            }
-          }
-        }
+        # Respetar siempre los selectores activos DESDE / HASTA de la interfaz:
+        # al cargar un escenario ya se actualizan automáticamente (updateSelectInput),
+        # y si el usuario luego amplía o modifica el rango (ej. Miércoles -> Viernes) y presiona "Ajustar Semana",
+        # no debe quedar bloqueado por el Dia_Hasta antiguo del escenario cargado.
+        d_desde_sel  <- if (!is.null(input$ajustar_desde_dia) && nzchar(as.character(input$ajustar_desde_dia))) as.character(input$ajustar_desde_dia) else "Lunes"
+        d_hasta_sel  <- if (!is.null(input$ajustar_hasta_dia) && nzchar(as.character(input$ajustar_hasta_dia))) as.character(input$ajustar_hasta_dia) else "Sábado"
         
         idx_ini <- match(d_desde_sel, dias_validos)
         idx_fin <- match(d_hasta_sel, dias_validos)
@@ -7193,6 +8015,7 @@ server <- function(input, output, session) {
     
     universo <- universo %>%
       mutate(
+        Breeder          = mapply(clasificar_programa_comercial, Variedad, Tipo, Módulo, USE.NAMES = FALSE),
         across(c(Lunes, Martes, Miércoles, Jueves, Viernes, Sábado, Domingo), ~ coalesce(.x, 0)),
         Ajuste           = round(Lunes + Martes + Miércoles + Jueves + Viernes + Sábado + Domingo, 2),
         Proyección       = round(Proyección, 2),
@@ -7270,8 +8093,8 @@ server <- function(input, output, session) {
           coalesce(Tiene_Detalle_Pas, FALSE) & coalesce(Ha_Aj_2da_Ed, 0) > 0 ~ 0,
           coalesce(Tiene_Ha_Asig, FALSE) & coalesce(Ha_Ajustada_Total, 0) > 0 & limpiar_variedad(Variedad) != "ROCIO" ~ round(pmin(Área, Ha_Ajustada_Total), 2),
           coalesce(Tiene_Ha_Asig, FALSE) & coalesce(Ha_Ajustada_Total, 0) > 0 & limpiar_variedad(Variedad) == "ROCIO" ~ 
-            round(pmin(Área, pmax(0, Área - coalesce(`Ha Recorrida`, 0))), 2),
-          coalesce(`Ha Recorrida`, 0) > 0 ~ round(pmin(Área, pmax(0, Área - `Ha Recorrida`)), 2),
+            round(pmin(Área, pmax(0, Área - coalesce(`Ha Real 1ª Pas`, 0))), 2),
+          coalesce(`Ha Real 1ª Pas`, 0) > 0 ~ round(pmin(Área, pmax(0, Área - `Ha Real 1ª Pas`)), 2),
           Ajuste > 0 ~ round(Área, 2),
           TRUE ~ 0
         ),
@@ -7315,8 +8138,10 @@ server <- function(input, output, session) {
         `Kg/Ha Aj. 2ª Pas` = ifelse(limpiar_variedad(Variedad) == "ROCIO" & coalesce(`Ha Aj. 2ª Pas`, 0) > 0 & coalesce(Kg_Aj_2da, 0) > 0, 
                                     round(Kg_Aj_2da / `Ha Aj. 2ª Pas`, 2), NA_real_),
         
-        `Ha Ajustada`    = round(`Ha Aj. 1ª Pas` + `Ha Aj. 2ª Pas`, 2),
-        `Kg/Ha Ajustado` = ifelse(Área > 0, round(Ajuste / Área, 2), 0),
+        `Ha Ajustada`       = round(`Ha Aj. 1ª Pas` + `Ha Aj. 2ª Pas`, 2),
+        `Total Rec. 1ª Pas` = round(coalesce(`Ha Real 1ª Pas`, 0) + coalesce(`Ha Aj. 1ª Pas`, 0), 2),
+        `Dif. Ha`           = round(coalesce(Área, 0) - `Total Rec. 1ª Pas`, 2),
+        `Kg/Ha Ajustado`    = ifelse(Área > 0, round(Ajuste / Área, 2), 0),
         
         # Motivo del Ajuste para el turno
         `Motivo del Ajuste` = case_when(
@@ -7344,11 +8169,16 @@ server <- function(input, output, session) {
   })
   
   # Observador 1: Módulos (Escucha a universo_base para no re-ejecutarse al editar celdas)
-  observeEvent(list(universo_base(), input$filtro_grupo), {
+  observeEvent(list(universo_base(), input$filtro_breeder, input$filtro_grupo), {
     df_u <- universo_base()
     if (is.null(df_u) || nrow(df_u) == 0) {
       updateSelectizeInput(session, "filtro_modulo", choices = character(0), selected = character(0))
       return()
+    }
+    
+    if (!is.null(input$filtro_breeder) && length(input$filtro_breeder) > 0) {
+      progs_u <- mapply(clasificar_programa_comercial, df_u$Variedad, df_u$Tipo, df_u$Módulo)
+      df_u <- df_u[cumple_filtro_breeder(progs_u, input$filtro_breeder), , drop = FALSE]
     }
     
     if (!is.null(input$filtro_grupo) && length(input$filtro_grupo) > 0) {
@@ -7373,11 +8203,16 @@ server <- function(input, output, session) {
   }, ignoreInit = FALSE)
   
   # Observador 2: Turnos (Escucha a universo_base para no re-ejecutarse al editar celdas)
-  observeEvent(list(universo_base(), input$filtro_grupo, input$filtro_modulo), {
+  observeEvent(list(universo_base(), input$filtro_breeder, input$filtro_grupo, input$filtro_modulo), {
     df_u <- universo_base()
     if (is.null(df_u) || nrow(df_u) == 0) {
       updateSelectizeInput(session, "filtro_turno", choices = character(0), selected = character(0))
       return()
+    }
+    
+    if (!is.null(input$filtro_breeder) && length(input$filtro_breeder) > 0) {
+      progs_u <- mapply(clasificar_programa_comercial, df_u$Variedad, df_u$Tipo, df_u$Módulo)
+      df_u <- df_u[cumple_filtro_breeder(progs_u, input$filtro_breeder), , drop = FALSE]
     }
     
     if (!is.null(input$filtro_grupo) && length(input$filtro_grupo) > 0) {
@@ -7407,11 +8242,16 @@ server <- function(input, output, session) {
   }, ignoreInit = FALSE)
   
   # Observador 3: Variedad (Escucha a universo_base para no re-ejecutarse al editar celdas)
-  observeEvent(list(universo_base(), input$filtro_grupo, input$filtro_modulo, input$filtro_turno), {
+  observeEvent(list(universo_base(), input$filtro_breeder, input$filtro_grupo, input$filtro_modulo, input$filtro_turno), {
     df_u <- universo_base()
     if (is.null(df_u) || nrow(df_u) == 0) {
       updateSelectizeInput(session, "filtro_variedad", choices = character(0), selected = character(0))
       return()
+    }
+    
+    if (!is.null(input$filtro_breeder) && length(input$filtro_breeder) > 0) {
+      progs_u <- mapply(clasificar_programa_comercial, df_u$Variedad, df_u$Tipo, df_u$Módulo)
+      df_u <- df_u[cumple_filtro_breeder(progs_u, input$filtro_breeder), , drop = FALSE]
     }
     
     if (!is.null(input$filtro_grupo) && length(input$filtro_grupo) > 0) {
@@ -7446,25 +8286,29 @@ server <- function(input, output, session) {
   }, ignoreInit = FALSE)
   
   # Dimensiones activas en 'Agrupar por' (Orden canónico)
-  # Dimensiones activas en "Agrupar por" (Orden canónico)
-  dims_todas_agrupar  <- c("Sector", "Módulo", "Turno", "Válvula", "Variedad", "Tipo")
-  dims_tabla_agrupar  <- c("Sector", "Módulo", "Turno", "Variedad", "Tipo")
+  dims_todas_agrupar  <- c("Sector", "Módulo", "Turno", "Válvula", "Variedad", "Tipo", "Breeder")
+  dims_tabla_agrupar  <- c("Sector", "Módulo", "Turno", "Variedad", "Tipo", "Breeder")
   dims_conteo_agrupar <- c("Sector", "Módulo", "Turno", "Válvula", "Variedad")
   
-  rv_dims_agrupar <- reactiveVal(dims_tabla_agrupar)
+  rv_dims_agrupar       <- reactiveVal(c("Sector", "Módulo", "Turno", "Variedad", "Tipo"))
+  rv_dims_agrupar_draft <- reactiveVal(c("Sector", "Módulo", "Turno", "Variedad", "Tipo"))
   
   cols_agrupar <- reactive({
     sel <- rv_dims_agrupar()
-    if (is.null(sel) || length(sel) == 0) dims_tabla_agrupar else sel
+    if (is.null(sel) || length(sel) == 0) c("Sector", "Módulo", "Turno", "Variedad", "Tipo") else sel
   })
   
   output$ui_badge_agrupar_menu <- renderUI({
     n_act <- length(intersect(dims_todas_agrupar, cols_agrupar()))
-    span(class = "badge-agrupar-dims", sprintf("%d/6", n_act))
+    span(class = "badge-agrupar-dims", sprintf("%d/7", n_act))
   })
   
   # Modal 'Agrupar por Dimensiones' Emil Kowalski
-  observeEvent(input$btn_abrir_modal_agrupar, {
+  # Función para abrir Modal 'Agrupar por Dimensiones' Emil Kowalski
+  abrir_modal_agrupar_dimensiones <- function() {
+    # Sincronizar borrador temporal con la configuración actualmente activa
+    rv_dims_agrupar_draft(rv_dims_agrupar())
+    
     showModal(modalDialog(
       title = tagList(
         div(
@@ -7480,7 +8324,10 @@ server <- function(input, output, session) {
       size = "m",
       easyClose = TRUE,
       footer = tagList(
-        modalButton("Listo")
+        modalButton("Cancelar"),
+        actionButton("btn_confirmar_agrupar", "Listo",
+                     class = "ek-btn-primary",
+                     style = "background: #007AFF; color: #FFFFFF; font-weight: 600; border-radius: 8px; border: none; padding: 7px 22px; font-size: 13px; box-shadow: 0 1px 2px rgba(0,122,255,0.25); cursor: pointer;")
       ),
       div(
         style = "padding: 4px 0;",
@@ -7500,17 +8347,38 @@ server <- function(input, output, session) {
         uiOutput("ui_modal_agrupar_lista")
       )
     ))
+  }
+  
+  observeEvent(input$btn_abrir_modal_agrupar, {
+    abrir_modal_agrupar_dimensiones()
   })
   
+  observeEvent(input$btn_abrir_modal_agrupar_comp, {
+    abrir_modal_agrupar_dimensiones()
+  })
+  
+  output$ui_texto_btn_agrupar_comp <- renderUI({
+    dims <- intersect(c("Sector", "Módulo", "Turno", "Variedad", "Tipo", "Breeder"), cols_agrupar())
+    n_act <- length(dims)
+    esta_agrup <- !all(c("Sector", "Módulo", "Turno", "Variedad", "Tipo") %in% dims)
+    if (esta_agrup) {
+      tags$span(style = "color: #4F46E5; font-weight: 700;", sprintf("Agrupado (%d/6)", n_act))
+    } else {
+      tags$span("Agrupar")
+    }
+  })
+  
+  # La lista del modal consume rv_dims_agrupar_draft() para un toggle instantáneo sin recálculo de fondo
   output$ui_modal_agrupar_lista <- renderUI({
-    cur <- cols_agrupar()
+    cur <- rv_dims_agrupar_draft()
     dims_info <- list(
       list(id = "Sector",   label = "Sector",   icon = "compass",     desc = "Sector agronómico del campo"),
       list(id = "Módulo",   label = "Módulo",   icon = "cubes",       desc = "Módulo de producción y riego"),
       list(id = "Turno",    label = "Turno",    icon = "clock",       desc = "Turno de riego específico"),
       list(id = "Válvula",  label = "Válvula",  icon = "faucet-drip", desc = "Válvula individual (conteo y frecuencias)", pill = "Conteo / Frecuencia"),
       list(id = "Variedad", label = "Variedad", icon = "seedling",    desc = "Variedad comercial"),
-      list(id = "Tipo",     label = "Tipo",     icon = "leaf",        desc = "Convencional, Orgánico o Testblock")
+      list(id = "Tipo",     label = "Tipo",     icon = "leaf",        desc = "Convencional, Orgánico o Testblock"),
+      list(id = "Breeder",  label = "Breeder",  icon = "award",       desc = "Programa comercial (North Bay, Hortifrut, OZ Blue, Planasa, ACP)", pill = "Programas Comerciales")
     )
     
     div(
@@ -7546,10 +8414,11 @@ server <- function(input, output, session) {
     )
   })
   
-  lapply(1:6, function(i) {
+  # Toggles modifican únicamente el borrador temporal (rv_dims_agrupar_draft)
+  lapply(1:7, function(i) {
     observeEvent(input[[sprintf("btn_toggle_dim_%d", i)]], {
       dim_name <- dims_todas_agrupar[i]
-      cur <- rv_dims_agrupar()
+      cur <- rv_dims_agrupar_draft()
       if (dim_name %in% cur) {
         if (length(cur) <= 1) {
           showNotification("Debe mantener al menos 1 dimensión activa en 'Agrupar por'.", type = "warning", duration = 3)
@@ -7560,16 +8429,26 @@ server <- function(input, output, session) {
         nuevo <- union(cur, dim_name)
       }
       nuevo <- intersect(dims_todas_agrupar, nuevo)
-      rv_dims_agrupar(nuevo)
+      rv_dims_agrupar_draft(nuevo)
     }, ignoreInit = TRUE)
   })
   
   observeEvent(input$btn_agrupar_marcar_todas, {
-    rv_dims_agrupar(dims_todas_agrupar)
+    rv_dims_agrupar_draft(dims_todas_agrupar)
   })
   
   observeEvent(input$btn_agrupar_restablecer_default, {
-    rv_dims_agrupar(dims_tabla_agrupar)
+    rv_dims_agrupar_draft(c("Sector", "Módulo", "Turno", "Variedad", "Tipo"))
+  })
+  
+  # Aplicar y recalcular todo SOLO al presionar 'Listo'
+  observeEvent(input$btn_confirmar_agrupar, {
+    draft <- rv_dims_agrupar_draft()
+    if (is.null(draft) || length(draft) == 0) {
+      draft <- c("Sector", "Módulo", "Turno", "Variedad", "Tipo")
+    }
+    rv_dims_agrupar(draft)
+    removeModal()
   })
   
   observeEvent(input$alerta_minimo_agrupar, {
@@ -7580,8 +8459,9 @@ server <- function(input, output, session) {
     )
   })
   
-  # Identifica si hay algún filtro específico de grupo, módulo, turno o variedad activo
+  # Identifica si hay algún filtro específico de breeder, grupo, módulo, turno o variedad activo
   hay_filtro_tabla_activo <- reactive({
+    (!is.null(input$filtro_breeder) && length(input$filtro_breeder) > 0) ||
     (!is.null(input$filtro_grupo) && length(input$filtro_grupo) > 0) ||
     (!is.null(input$filtro_modulo) && length(input$filtro_modulo) > 0) ||
     (!is.null(input$filtro_turno) && length(input$filtro_turno) > 0) ||
@@ -7592,6 +8472,11 @@ server <- function(input, output, session) {
   turnos_activos_filtrados <- reactive({
     u <- universo_completo()
     if (is.null(u) || nrow(u) == 0) return(tibble())
+    
+    if (!is.null(input$filtro_breeder) && length(input$filtro_breeder) > 0) {
+      progs_u <- mapply(clasificar_programa_comercial, u$Variedad, u$Tipo, u$Módulo)
+      u <- u[cumple_filtro_breeder(progs_u, input$filtro_breeder), , drop = FALSE]
+    }
     
     if (!is.null(input$filtro_grupo) && length(input$filtro_grupo) > 0) {
       mods_permitidos <- unlist(grupos_modulos[input$filtro_grupo], use.names = FALSE)
@@ -7622,7 +8507,18 @@ server <- function(input, output, session) {
     universo <- universo_completo()
     if (is.null(universo) || nrow(universo) == 0) return(tibble())
     
+    modo_detalle <- if (!is.null(input$filtro_modo_detalle)) as.character(input$filtro_modo_detalle) else "real"
+    esc_activo_chk <- tryCatch(rv_escenario_activo_id(), error = function(e) "__actual__")
+    if (!is.null(esc_activo_chk) && esc_activo_chk != "__actual__") {
+      modo_detalle <- "ajustado"
+    }
+    
     # 1. Aplicar primero los filtros globales
+    if (!is.null(input$filtro_breeder) && length(input$filtro_breeder) > 0) {
+      progs_u <- mapply(clasificar_programa_comercial, universo$Variedad, universo$Tipo, universo$Módulo)
+      universo <- universo[cumple_filtro_breeder(progs_u, input$filtro_breeder), , drop = FALSE]
+    }
+    
     if (!is.null(input$filtro_grupo) && length(input$filtro_grupo) > 0) {
       mods_permitidos <- unlist(grupos_modulos[input$filtro_grupo], use.names = FALSE)
       universo <- universo %>%
@@ -7660,11 +8556,16 @@ server <- function(input, output, session) {
         )
       )
     
+    if (!"Breeder" %in% names(universo)) {
+      universo$Breeder <- mapply(clasificar_programa_comercial, universo$Variedad, universo$Tipo, universo$Módulo, USE.NAMES = FALSE)
+    }
+    
     # 2. Agrupar según los checks activos en 'Agrupar por'
     dims_activas <- intersect(dims_tabla_agrupar, cols_agrupar())
-    if (length(dims_activas) == 0) dims_activas <- dims_tabla_agrupar
+    if (length(dims_activas) == 0) dims_activas <- c("Sector", "Módulo", "Turno", "Variedad", "Tipo")
+    esta_agrupado <- !all(c("Sector", "Módulo", "Turno", "Variedad", "Tipo") %in% dims_activas)
     
-    if (length(dims_activas) < 5) {
+    if (esta_agrupado) {
       tipo_dia_agrupado <- function(vals_kg, vals_tipo) {
         kg_pos <- coalesce(vals_kg, 0) > 0
         if (!any(kg_pos)) return("none")
@@ -7727,6 +8628,8 @@ server <- function(input, output, session) {
           .groups             = "drop"
         ) %>%
         mutate(
+          `Total Rec. 1ª Pas` = round(coalesce(`Ha Real 1ª Pas`, 0) + coalesce(`Ha Aj. 1ª Pas`, 0), 2),
+          `Dif. Ha`           = round(coalesce(Área, 0) - `Total Rec. 1ª Pas`, 2),
           `Kg/Ha Proy`       = ifelse(Área > 0 & Proyección > 0, round(Proyección / Área, 2), NA_real_),
           `Kg/Ha Real`       = case_when(
             `Ha Recorrida` > 0 & Kg_SAP_Real > 0 ~ round(Kg_SAP_Real / `Ha Recorrida`, 2),
@@ -7763,8 +8666,9 @@ server <- function(input, output, session) {
         across(c(Lunes, Martes, Miércoles, Jueves, Viernes, Sábado), ~ ifelse(.x == 0, NA_real_, round(.x, 2)))
       ) %>%
       select(
-        Sector, Módulo, Turno, Variedad, Tipo,
+        Sector, Módulo, Turno, Variedad, Tipo, Breeder,
         Proyección, Área, `Ha Real 1ª Pas`, `Ha Real 2ª Pas`, `Ha Aj. 1ª Pas`, `Ha Aj. 2ª Pas`,
+        `Total Rec. 1ª Pas`, `Dif. Ha`,
         `Kg/Ha Proy`, `Kg/Ha Real 1ª Pas`, `Kg/Ha Real 2ª Pas`, `Kg/Ha Aj. 1ª Pas`, `Kg/Ha Aj. 2ª Pas`,
         Lunes, Martes, Miércoles, Jueves, Viernes, Sábado,
         Ajuste, Diferencia, `Motivo del Ajuste`,
@@ -7778,7 +8682,7 @@ server <- function(input, output, session) {
         suppressWarnings(as.numeric(Sector)), Sector,
         suppressWarnings(as.numeric(Módulo)), Módulo,
         suppressWarnings(as.numeric(Turno)), Turno,
-        Variedad, Tipo
+        Variedad, Tipo, Breeder
       )
     
     return(resultado)
@@ -8123,11 +9027,11 @@ server <- function(input, output, session) {
         style = "background: rgba(142, 142, 147, 0.08); color: #3A3A3C; border: 1px solid rgba(142, 142, 147, 0.20); font-size: 10.5px; padding: 2px 7px; border-radius: 5px; width: fit-content;",
         title = sprintf("Meta Proyectada: %s kg", format(round(tot_proy, 0), big.mark = ",")),
         if (kg_aj_tot > 0) {
-          sprintf("Δ Real: %+s kg | Δ Ajus: %+s kg",
-                  format(dif_real_kg, big.mark = ","),
-                  format(dif_sem_kg, big.mark = ","))
+          sprintf("Δ Real: %s%s kg | Δ Ajus: %s%s kg",
+                  ifelse(dif_real_kg > 0, "+", ""), format(dif_real_kg, big.mark = ","),
+                  ifelse(dif_sem_kg > 0, "+", ""), format(dif_sem_kg, big.mark = ","))
         } else {
-          sprintf("Δ Real vs Proy: %+s kg", format(dif_real_kg, big.mark = ","))
+          sprintf("Δ Real vs Proy: %s%s kg", ifelse(dif_real_kg > 0, "+", ""), format(dif_real_kg, big.mark = ","))
         }
       )
     )
@@ -8164,10 +9068,15 @@ server <- function(input, output, session) {
     df <- datos_reactivos()
     req(nrow(df) > 0)
     
-    dims_activas <- cols_agrupar()
-    esta_agrupado <- (length(dims_activas) < 5)
-    idx_dims_ocultas <- which(!dims_tabla_agrupar %in% dims_activas) - 1L
-    targets_ocultos <- c(idx_dims_ocultas, 25:(ncol(df)-1))
+    cols_df <- names(df)
+    gidx <- function(nm) which(cols_df == nm) - 1L
+    
+    dims_activas <- intersect(dims_tabla_agrupar, cols_agrupar())
+    if (length(dims_activas) == 0) dims_activas <- c("Sector", "Módulo", "Turno", "Variedad", "Tipo")
+    esta_agrupado <- !all(c("Sector", "Módulo", "Turno", "Variedad", "Tipo") %in% dims_activas)
+    idx_dims_ocultas <- which(cols_df %in% setdiff(dims_tabla_agrupar, dims_activas)) - 1L
+    idx_motivo <- gidx("Motivo del Ajuste")
+    targets_ocultos <- unique(c(idx_dims_ocultas, seq(idx_motivo + 1L, length(cols_df) - 1L)))
     
     es_campana_act <- grepl("2026|^26", as.character(input$filtro_campana))
     sem_actual_num <- lubridate::isoweek(Sys.Date())
@@ -8194,11 +9103,13 @@ server <- function(input, output, session) {
       df,
       container = sketch_tabla,
       rownames = FALSE,
+      selection = "none",
       editable = config_editable,
       options = list(
         pageLength = 25,
         scrollX = TRUE,
-        stateSave = FALSE,
+        stateSave = TRUE,
+        stateDuration = -1,
         dom = 't<"bottom"ip>',
         language = list(
           search = "Buscar:",
@@ -8209,9 +9120,9 @@ server <- function(input, output, session) {
         columnDefs = list(
           list(visible = FALSE, targets = targets_ocultos),
           list(defaultContent = "-", targets = "_all"),
-          list(className = 'dt-center', targets = 0:3),
+          list(className = 'dt-center', targets = which(cols_df %in% c("Sector", "Módulo", "Turno", "Variedad", "Tipo", "Breeder")) - 1L),
           list(
-            targets = 4,
+            targets = gidx("Tipo"),
             className = 'dt-center',
             render = JS("
               function(data, type, row) {
@@ -8226,9 +9137,19 @@ server <- function(input, output, session) {
               }
             ")
           ),
-          list(className = 'dt-right', targets = 5:23),
           list(
-            targets = 24,
+            targets = gidx("Breeder"),
+            className = 'dt-center',
+            render = JS("
+              function(data, type, row) {
+                if (!data || data === '-' || data === 'Todos') return '<span style=\"color:#8E8E93; font-size:11.5px;\">' + (data || '-') + '</span>';
+                return '<span style=\"display: inline-block; padding: 2px 8px; border-radius: 6px; font-weight: 600; font-size: 11px; background: rgba(79, 70, 229, 0.08); color: #4F46E5; border: 1px solid rgba(79, 70, 229, 0.20); white-space: nowrap;\">' + data + '</span>';
+              }
+            ")
+          ),
+          list(className = 'dt-right', targets = which(cols_df %in% c("Proyección", "Área", "Ha Real 1ª Pas", "Ha Real 2ª Pas", "Ha Aj. 1ª Pas", "Ha Aj. 2ª Pas", "Total Rec. 1ª Pas", "Dif. Ha", "Kg/Ha Proy", "Kg/Ha Real 1ª Pas", "Kg/Ha Real 2ª Pas", "Kg/Ha Aj. 1ª Pas", "Kg/Ha Aj. 2ª Pas", "Lunes", "Martes", "Miércoles", "Jueves", "Viernes", "Sábado", "Ajuste", "Diferencia")) - 1L),
+          list(
+            targets = idx_motivo,
             className = 'dt-center',
             render = JS("
               function(data, type, row) {
@@ -8330,8 +9251,9 @@ server <- function(input, output, session) {
               return n.toLocaleString('en-US', { minimumFractionDigits: 1, maximumFractionDigits: 1 });
             };
             
+            var maxDim = 5; // hasta columna Breeder
             var firstVis = -1;
-            for (var c = 0; c <= 4; c++) {
+            for (var c = 0; c <= maxDim; c++) {
               if (api.column(c).visible()) {
                 if (firstVis === -1) {
                   firstVis = c;
@@ -8342,7 +9264,7 @@ server <- function(input, output, session) {
               }
             }
             
-            var sumCols = [5, 6, 7, 8, 9, 10, 16, 17, 18, 19, 20, 21, 22, 23];
+            var sumCols = [6, 7, 8, 9, 10, 11, 12, 13, 19, 20, 21, 22, 23, 24, 25, 26];
             var sums = {};
             sumCols.forEach(function(colIdx) {
               var total = api.column(colIdx, { search: 'applied' }).data().reduce(function(a, b) {
@@ -8352,8 +9274,8 @@ server <- function(input, output, session) {
               $(api.column(colIdx).footer()).html(fmt(total));
             });
             
-            var areaTot = sums[6] || 0;
-            var kghaProy = areaTot > 0 ? (sums[5] / areaTot) : 0;
+            var areaTot = sums[7] || 0;
+            var kghaProy = areaTot > 0 ? (sums[6] / areaTot) : 0;
             
             // Promedio ponderado kg/ha: pares [colHa, colKgHa, colDestino]
             var wavg = function(colHa, colKgHa) {
@@ -8366,29 +9288,45 @@ server <- function(input, output, session) {
               });
               return ha > 0 ? (kg / ha) : 0;
             };
-            var kghaR1 = wavg(7, 12);  // Ha Real 1ª / Kg/Ha Real 1ª
-            var kghaR2 = wavg(8, 13);  // Ha Real 2ª / Kg/Ha Real 2ª
-            var kgha1ra = wavg(9, 14); // Ha Aj. 1ª / Kg/Ha Aj. 1ª
-            var kgha2da = wavg(10, 15); // Ha Aj. 2ª / Kg/Ha Aj. 2ª
+            var kghaR1 = wavg(8, 15);  // Ha Real 1ª / Kg/Ha Real 1ª
+            var kghaR2 = wavg(9, 16);  // Ha Real 2ª / Kg/Ha Real 2ª
+            var kgha1ra = wavg(10, 17); // Ha Aj. 1ª / Kg/Ha Aj. 1ª
+            var kgha2da = wavg(11, 18); // Ha Aj. 2ª / Kg/Ha Aj. 2ª
             
-            $(api.column(11).footer()).html(fmt(kghaProy));
-            $(api.column(12).footer()).html(kghaR1 > 0 ? fmt(kghaR1) : '-');
-            $(api.column(13).footer()).html(kghaR2 > 0 ? fmt(kghaR2) : '-');
-            $(api.column(14).footer()).html(kgha1ra > 0 ? fmt(kgha1ra) : '-');
-            $(api.column(15).footer()).html(kgha2da > 0 ? fmt(kgha2da) : '-');
-            $(api.column(24).footer()).html('');
+            $(api.column(14).footer()).html(fmt(kghaProy));
+            $(api.column(15).footer()).html(kghaR1 > 0 ? fmt(kghaR1) : '-');
+            $(api.column(16).footer()).html(kghaR2 > 0 ? fmt(kghaR2) : '-');
+            $(api.column(17).footer()).html(kgha1ra > 0 ? fmt(kgha1ra) : '-');
+            $(api.column(18).footer()).html(kgha2da > 0 ? fmt(kgha2da) : '-');
+            $(api.column(27).footer()).html('');
           }
         ")
       ),
       callback = JS("
-        // 1. Mostrar cursor pointer sobre celdas interactivas de días, rendimiento ajustado y proyección
+        // 1. Mostrar cursor pointer sobre celdas interactivas y not-allowed sobre celdas cerradas de SAP
         table.on('mouseenter', 'tbody td', function() {
           var cell = table.cell(this);
           if (!cell.index()) return;
           var colIdx = cell.index().column;
-          var colDias = [5, 14, 15, 16, 17, 18, 19, 20, 21, 24];
+          var rowIdx = cell.index().row;
+          var rowData = table.row(rowIdx).data();
+          var colDias = [6, 17, 18, 19, 20, 21, 22, 23, 24, 27];
           if (colDias.indexOf(colIdx) !== -1) {
+            var lockMap = { 6: 35, 19: 36, 20: 37, 21: 38, 22: 39, 23: 40, 24: 41 };
+            if (rowData && lockMap.hasOwnProperty(colIdx)) {
+              var isLocked = rowData[lockMap[colIdx]];
+              if (isLocked === true || isLocked === 1 || isLocked === 'TRUE') {
+                $(this).css('cursor', 'not-allowed');
+                $(this).attr('title', 'Día cerrado en SAP (Lectura oficial no editable)');
+                return;
+              }
+            }
             $(this).css('cursor', 'pointer');
+            if (colIdx === 27) {
+              $(this).attr('title', 'Clic para ver razonamiento y desglose del turno');
+            } else {
+              $(this).attr('title', 'Clic para ingresar kilos o calcular por kg/ha y ha');
+            }
           }
         });
 
@@ -8401,9 +9339,9 @@ server <- function(input, output, session) {
           var rowData = table.row(rowIdx).data();
           if (!rowData) return;
           
-          // Clic en la columna 24 (Motivo del Ajuste) -> Abre modal de razonamiento completo
-          if (colIdx === 24) {
-            var motivoVal = rowData[24];
+          // Clic en la columna 27 (Motivo del Ajuste) -> Abre modal de razonamiento completo
+          if (colIdx === 27) {
+            var motivoVal = rowData[27];
             if (motivoVal && motivoVal !== '-' && motivoVal !== '') {
               Shiny.setInputValue('abrir_modal_motivo_turno', {
                 row: rowIdx + 1,
@@ -8419,9 +9357,9 @@ server <- function(input, output, session) {
             return;
           }
           
-          var colDiasMap = { 5: 'Proyección', 14: 'Kg/Ha Aj. 1ª Pas', 15: 'Kg/Ha Aj. 2ª Pas', 16: 'Lunes', 17: 'Martes', 18: 'Miércoles', 19: 'Jueves', 20: 'Viernes', 21: 'Sábado' };
+          var colDiasMap = { 6: 'Proyección', 17: 'Kg/Ha Aj. 1ª Pas', 18: 'Kg/Ha Aj. 2ª Pas', 19: 'Lunes', 20: 'Martes', 21: 'Miércoles', 22: 'Jueves', 23: 'Viernes', 24: 'Sábado' };
           if (colDiasMap.hasOwnProperty(colIdx)) {
-            var lockMap = { 5: 32, 16: 33, 17: 34, 18: 35, 19: 36, 20: 37, 21: 38 };
+            var lockMap = { 6: 35, 19: 36, 20: 37, 21: 38, 22: 39, 23: 40, 24: 41 };
             if (lockMap.hasOwnProperty(colIdx)) {
               var isLocked = rowData[lockMap[colIdx]];
               if (isLocked === true || isLocked === 1 || isLocked === 'TRUE') {
@@ -8444,11 +9382,17 @@ server <- function(input, output, session) {
         });
       "),
     ) %>%
-      formatRound(columns = c("Proyección", "Área", "Ha Real 1ª Pas", "Ha Real 2ª Pas", "Ha Aj. 1ª Pas", "Ha Aj. 2ª Pas", "Kg/Ha Proy", "Kg/Ha Real 1ª Pas", "Kg/Ha Real 2ª Pas", "Kg/Ha Aj. 1ª Pas", "Kg/Ha Aj. 2ª Pas", "Lunes", "Martes", "Miércoles", "Jueves", "Viernes", "Sábado", "Ajuste", "Diferencia"), digits = 2) %>%
+      formatRound(columns = c("Proyección", "Área", "Ha Real 1ª Pas", "Ha Real 2ª Pas", "Ha Aj. 1ª Pas", "Ha Aj. 2ª Pas", "Total Rec. 1ª Pas", "Dif. Ha", "Kg/Ha Proy", "Kg/Ha Real 1ª Pas", "Kg/Ha Real 2ª Pas", "Kg/Ha Aj. 1ª Pas", "Kg/Ha Aj. 2ª Pas", "Lunes", "Martes", "Miércoles", "Jueves", "Viernes", "Sábado", "Ajuste", "Diferencia"), digits = 2) %>%
       formatStyle('Ha Real 1ª Pas', color = '#007AFF', fontWeight = '600') %>%
       formatStyle('Ha Real 2ª Pas', color = '#007AFF', fontWeight = '600') %>%
       formatStyle('Ha Aj. 1ª Pas', color = '#34C759', fontWeight = '600') %>%
       formatStyle('Ha Aj. 2ª Pas', color = '#34C759', fontWeight = '600') %>%
+      formatStyle('Total Rec. 1ª Pas', color = '#1C1C1E', fontWeight = '700') %>%
+      formatStyle(
+        'Dif. Ha',
+        color = styleInterval(c(-0.01, 0.05), c('#FF9500', '#34C759', '#FF3B30')),
+        fontWeight = '700'
+      ) %>%
       formatStyle('Kg/Ha Real 1ª Pas', 'Kg_Ha_Real_1ra_tipo', color = styleEqual(c('ruta_sin_kg', 'sap', 'none'), c('#E11D48', '#007AFF', '#007AFF'), default = '#007AFF'), fontWeight = styleEqual(c('ruta_sin_kg', 'sap', 'none'), c('bold', '600', '600'), default = '600')) %>%
       formatStyle('Kg/Ha Real 2ª Pas', color = '#007AFF', fontWeight = '600') %>%
       formatStyle('Kg/Ha Aj. 1ª Pas', fontWeight = 'bold', color = '#34C759') %>%
@@ -8512,7 +9456,7 @@ server <- function(input, output, session) {
   
   # Observador: Alerta celda bloqueada
   observeEvent(input$alerta_celda_bloqueada, {
-    if (length(cols_agrupar()) < 5) {
+    if (!all(c("Sector", "Módulo", "Turno", "Variedad", "Tipo") %in% cols_agrupar())) {
       showNotification(
         "La tabla está agrupada. Para editar celdas manualmente, activa las 5 dimensiones en 'Agrupar por' (vista detallada por Turno).",
         type = "message",
@@ -8537,7 +9481,7 @@ server <- function(input, output, session) {
     info <- input$abrir_modal_editar_celda
     req(info)
     
-    if (length(cols_agrupar()) < 5) {
+    if (!all(c("Sector", "Módulo", "Turno", "Variedad", "Tipo") %in% cols_agrupar())) {
       showNotification(
         "La tabla está agrupada. Para editar celdas, desglosa la tabla activando las 5 dimensiones en 'Agrupar por' (vista por Turno).",
         type = "message",
@@ -8649,44 +9593,43 @@ server <- function(input, output, session) {
     }
     
     # Ha real ejecutada estrictamente en días previos consolidados para este turno
+    # REGLA OPERATIVA ACP (AJUSTE): Solo se descuenta ha real cuando existen AMBOS:
+    # ha en Ruta de Campo (rutas_semana_reactivo) Y kilos en SAP (df_hist_oficial_wide) para la válvula.
     ha_real_prev_1ra <- 0
     ha_real_prev_2da <- 0
     if (length(dias_reales_previos) > 0) {
-      if (exists("df_hist_oficial_wide") && !is.null(df_hist_oficial_wide) && nrow(df_hist_oficial_wide) > 0) {
-        sub_sap_prev <- df_hist_oficial_wide %>%
+      rc_disco_prev <- rutas_semana_reactivo()
+      if (!is.null(rc_disco_prev) && nrow(rc_disco_prev) > 0 && "Semana" %in% names(rc_disco_prev)) {
+        rc_sub_prev <- rc_disco_prev %>%
           filter(
             as.numeric(Semana) == as.numeric(input$filtro_semana),
-            as.character(Módulo_Norm) == as.character(fila$Módulo),
-            as.character(Turno_Norm)  == as.character(fila$Turno),
+            as.character(Módulo) == as.character(fila$Módulo),
+            as.character(Turno)  == as.character(fila$Turno),
             limpiar_variedad(Variedad) == limpiar_variedad(fila$Variedad)
           )
-        if (nrow(sub_sap_prev) > 0) {
-          cols_ha_prev <- intersect(paste0("Ha_", dias_reales_previos), names(sub_sap_prev))
-          if (length(cols_ha_prev) > 0) {
-            ha_tot_prev <- sum(rowSums(sub_sap_prev %>% select(all_of(cols_ha_prev)), na.rm = TRUE), na.rm = TRUE)
-            if (limpiar_variedad(fila$Variedad) == "ROCIO") {
-              ha_p2_prev <- sum(rowSums(sub_sap_prev %>% filter(coalesce(as.character(Pasada), "1") == "2") %>% select(all_of(cols_ha_prev)), na.rm = TRUE), na.rm = TRUE)
-              ha_real_prev_2da <- round(min(area_turno, ha_p2_prev), 2)
-              ha_real_prev_1ra <- round(min(area_turno, ha_tot_prev - ha_p2_prev), 2)
-            } else {
-              ha_real_prev_1ra <- round(min(area_turno, ha_tot_prev), 2)
+        if (nrow(rc_sub_prev) > 0) {
+          cols_rc_prev <- intersect(paste0("Ha_", dias_reales_previos), names(rc_sub_prev))
+          if (length(cols_rc_prev) > 0) {
+            # Verificar qué válvulas también tienen kilos reales en SAP en días previos
+            valvs_con_sap <- character(0)
+            if (exists("df_hist_oficial_wide") && !is.null(df_hist_oficial_wide) && nrow(df_hist_oficial_wide) > 0) {
+              sub_sap_prev <- df_hist_oficial_wide %>%
+                filter(
+                  as.numeric(Semana) == as.numeric(input$filtro_semana),
+                  as.character(Módulo_Norm) == as.character(fila$Módulo),
+                  as.character(Turno_Norm)  == as.character(fila$Turno),
+                  limpiar_variedad(Variedad) == limpiar_variedad(fila$Variedad)
+                )
+              cols_kg_prev <- intersect(paste0("Kg_", dias_reales_previos), names(sub_sap_prev))
+              if (nrow(sub_sap_prev) > 0 && length(cols_kg_prev) > 0) {
+                kg_prev_v <- rowSums(sub_sap_prev %>% select(all_of(cols_kg_prev)), na.rm = TRUE)
+                valvs_con_sap <- unique(norm_codigo_valvula(sub_sap_prev$Codigo_Valv[kg_prev_v > 0]))
+              }
             }
-          }
-        }
-      }
-      if (ha_real_prev_1ra <= 0 && ha_real_prev_2da <= 0) {
-        rc_disco_prev <- rutas_semana_reactivo()
-        if (!is.null(rc_disco_prev) && nrow(rc_disco_prev) > 0 && "Semana" %in% names(rc_disco_prev)) {
-          rc_sub_prev <- rc_disco_prev %>%
-            filter(
-              as.numeric(Semana) == as.numeric(input$filtro_semana),
-              as.character(Módulo) == as.character(fila$Módulo),
-              as.character(Turno)  == as.character(fila$Turno),
-              limpiar_variedad(Variedad) == limpiar_variedad(fila$Variedad)
-            )
-          if (nrow(rc_sub_prev) > 0) {
-            cols_rc_prev <- intersect(paste0("Ha_", dias_reales_previos), names(rc_sub_prev))
-            if (length(cols_rc_prev) > 0) {
+            if (length(valvs_con_sap) > 0) {
+              rc_sub_prev <- rc_sub_prev %>%
+                mutate(cod_norm_tmp = norm_codigo_valvula(coalesce(codigo_norm, codigo))) %>%
+                filter(cod_norm_tmp %in% valvs_con_sap)
               p1_rc <- rc_sub_prev %>% filter(coalesce(as.integer(Num_Pasada), 1L) == 1L)
               p2_rc <- rc_sub_prev %>% filter(coalesce(as.integer(Num_Pasada), 1L) == 2L)
               if (nrow(p1_rc) > 0) ha_real_prev_1ra <- round(min(area_turno, sum(rowSums(p1_rc %>% select(all_of(cols_rc_prev)), na.rm = TRUE), na.rm = TRUE)), 2)
@@ -8823,18 +9766,60 @@ server <- function(input, output, session) {
     
     ha_disponible_sug <- if (pasada_sugerida == 2L) ha_disponible_2da else ha_disponible_1ra
     
-    # Hectáreas y rendimiento sugeridos para precargar
-    ha_preset <- if (nrow(ed_celda) > 0 && !is.na(ed_celda$Ha_Asignada[1]) && ed_celda$Ha_Asignada[1] > 0) {
-      round(pmin(area_turno, ed_celda$Ha_Asignada[1]), 2)
-    } else if (nrow(valvs_celda) > 0 && sum(valvs_celda$Ha_Asignada, na.rm = TRUE) > 0) {
-      round(pmin(area_turno, sum(valvs_celda$Ha_Asignada, na.rm = TRUE)), 2)
+    # Extraer valores separados de 1ª y 2ª Pasada presentes en esta celda (para poder editar/mover por separado)
+    valvs_1ra_c <- if (nrow(valvs_celda) > 0) valvs_celda %>% filter(coalesce(as.integer(Num_Pasada), 1L) == 1L) else tibble()
+    valvs_2da_c <- if (nrow(valvs_celda) > 0) valvs_celda %>% filter(coalesce(as.integer(Num_Pasada), 1L) == 2L) else tibble()
+    
+    ha_1ra_celda <- if (nrow(ed_celda) > 0 && "Ha_Asignada_1ra" %in% names(ed_celda) && any(!is.na(ed_celda$Ha_Asignada_1ra))) {
+      round(sum(coalesce(as.numeric(ed_celda$Ha_Asignada_1ra), 0), na.rm = TRUE), 2)
+    } else if (nrow(valvs_1ra_c) > 0) {
+      round(sum(coalesce(as.numeric(valvs_1ra_c$Ha_Asignada), 0), na.rm = TRUE), 2)
+    } else if (pasada_sugerida == 1L && nrow(ed_celda) > 0) {
+      round(sum(coalesce(as.numeric(ed_celda$Ha_Asignada), 0), na.rm = TRUE), 2)
     } else {
-      ha_disponible_sug
+      0
+    }
+    kg_1ra_celda <- if (nrow(ed_celda) > 0 && "Kg_Asignado_1ra" %in% names(ed_celda) && any(!is.na(ed_celda$Kg_Asignado_1ra))) {
+      round(sum(coalesce(as.numeric(ed_celda$Kg_Asignado_1ra), 0), na.rm = TRUE), 2)
+    } else if (nrow(valvs_1ra_c) > 0) {
+      round(sum(coalesce(as.numeric(valvs_1ra_c$Kg_Asignado), 0), na.rm = TRUE), 2)
+    } else if (pasada_sugerida == 1L) {
+      round(valor_actual, 2)
+    } else {
+      0
+    }
+    ha_2da_celda <- if (nrow(ed_celda) > 0 && "Ha_Asignada_2da" %in% names(ed_celda) && any(!is.na(ed_celda$Ha_Asignada_2da))) {
+      round(sum(coalesce(as.numeric(ed_celda$Ha_Asignada_2da), 0), na.rm = TRUE), 2)
+    } else if (nrow(valvs_2da_c) > 0) {
+      round(sum(coalesce(as.numeric(valvs_2da_c$Ha_Asignada), 0), na.rm = TRUE), 2)
+    } else if (pasada_sugerida == 2L && nrow(ed_celda) > 0) {
+      round(sum(coalesce(as.numeric(ed_celda$Ha_Asignada), 0), na.rm = TRUE), 2)
+    } else {
+      0
+    }
+    kg_2da_celda <- if (nrow(ed_celda) > 0 && "Kg_Asignado_2da" %in% names(ed_celda) && any(!is.na(ed_celda$Kg_Asignado_2da))) {
+      round(sum(coalesce(as.numeric(ed_celda$Kg_Asignado_2da), 0), na.rm = TRUE), 2)
+    } else if (nrow(valvs_2da_c) > 0) {
+      round(sum(coalesce(as.numeric(valvs_2da_c$Kg_Asignado), 0), na.rm = TRUE), 2)
+    } else if (pasada_sugerida == 2L) {
+      round(valor_actual, 2)
+    } else {
+      0
     }
     
-    kg_preset <- round(valor_actual, 2)
-    kgha_preset <- if (ha_preset > 0 && kg_preset > 0) {
-      round(kg_preset / ha_preset, 2)
+    # Si había valor total en celda pero ambos desgloses salieron 0 (edición legada), asignar a pasada_sugerida
+    if (valor_actual > 0 && kg_1ra_celda == 0 && kg_2da_celda == 0) {
+      if (pasada_sugerida == 2L) {
+        kg_2da_celda <- round(valor_actual, 2)
+        if (ha_2da_celda == 0) ha_2da_celda <- ha_disponible_2da
+      } else {
+        kg_1ra_celda <- round(valor_actual, 2)
+        if (ha_1ra_celda == 0) ha_1ra_celda <- ha_disponible_1ra
+      }
+    }
+    
+    kgha_1ra_celda <- if (ha_1ra_celda > 0 && kg_1ra_celda > 0) {
+      round(kg_1ra_celda / ha_1ra_celda, 2)
     } else if (!is.na(fila$`Kg/Ha Aj. 1ª Pas`) && as.numeric(fila$`Kg/Ha Aj. 1ª Pas`) > 0) {
       round(as.numeric(fila$`Kg/Ha Aj. 1ª Pas`), 2)
     } else if (!is.na(fila$`Kg/Ha Proy`) && as.numeric(fila$`Kg/Ha Proy`) > 0) {
@@ -8842,6 +9827,30 @@ server <- function(input, output, session) {
     } else {
       100.0
     }
+    kgha_2da_celda <- if (ha_2da_celda > 0 && kg_2da_celda > 0) {
+      round(kg_2da_celda / ha_2da_celda, 2)
+    } else if (!is.na(fila$`Kg/Ha Aj. 2ª Pas`) && as.numeric(fila$`Kg/Ha Aj. 2ª Pas`) > 0) {
+      round(as.numeric(fila$`Kg/Ha Aj. 2ª Pas`), 2)
+    } else {
+      round(kgha_1ra_celda * 0.6, 2)
+    }
+    
+    tiene_ambas_pasadas <- (kg_1ra_celda > 0 || ha_1ra_celda > 0) && (kg_2da_celda > 0 || ha_2da_celda > 0)
+    # Si coinciden ambas pasadas en el mismo día, sugerir 1ª Pasada por defecto (ambas son seleccionables arriba)
+    if (tiene_ambas_pasadas) {
+      pasada_sugerida <- 1L
+      ha_disponible_sug <- ha_disponible_1ra
+    }
+    
+    # Hectáreas, kilos y rendimiento precargados para la pasada sugerida
+    ha_preset <- if (pasada_sugerida == 2L) {
+      if (ha_2da_celda > 0) round(pmin(area_turno, ha_2da_celda), 2) else ha_disponible_2da
+    } else {
+      if (ha_1ra_celda > 0) round(pmin(area_turno, ha_1ra_celda), 2) else ha_disponible_1ra
+    }
+    kg_preset   <- if (pasada_sugerida == 2L) kg_2da_celda else kg_1ra_celda
+    kgha_preset <- if (pasada_sugerida == 2L) kgha_2da_celda else kgha_1ra_celda
+    
     ctx <- list(
       fila               = fila,
       campo              = col_name,
@@ -8853,6 +9862,13 @@ server <- function(input, output, session) {
       ha_preset          = ha_preset,
       kg_preset          = kg_preset,
       kgha_preset        = kgha_preset,
+      kg_1ra_celda       = kg_1ra_celda,
+      ha_1ra_celda       = ha_1ra_celda,
+      kgha_1ra_celda     = kgha_1ra_celda,
+      kg_2da_celda       = kg_2da_celda,
+      ha_2da_celda       = ha_2da_celda,
+      kgha_2da_celda     = kgha_2da_celda,
+      tiene_ambas_pasadas = tiene_ambas_pasadas,
       pasada_sug         = pasada_sugerida,
       ha_disponible_1ra  = ha_disponible_1ra,
       ha_disponible_2da  = ha_disponible_2da,
@@ -9061,6 +10077,7 @@ server <- function(input, output, session) {
       title = modal_header,
       size = "m",
       easyClose = TRUE,
+      tags$script(HTML("setTimeout(function() { var inp = $('#shiny-modal input[type=number]:visible, #shiny-modal input[type=text]:visible').first(); if (inp.length) { inp.focus().select(); } }, 150);")),
       uiOutput("ui_modal_celda_cuerpo"),
       footer = tagList(
         if (tipo_celda == "manual") {
@@ -9088,8 +10105,41 @@ server <- function(input, output, session) {
     ha_disponible_sug <- ctx$ha_disponible_sug
     
     tagList(
-      # Tarjeta con el detalle si fue ajustado automáticamente
-      if (tipo_celda %in% c("auto", "ruta_sin_kg") || nrow(valvs_celda) > 0) {
+      # Tarjeta de desglose cuando 1ª y 2ª Pasada coinciden en el mismo día
+      if (isTRUE(ctx$tiene_ambas_pasadas)) {
+        div(
+          style = "background: #F8FAFC; border: 1.5px solid #CBD5E1; border-radius: 9px; padding: 11px 14px; margin-bottom: 14px;",
+          div(
+            style = "display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px;",
+            tags$span(style = "font-size: 12px; font-weight: 700; color: #0F172A;", sprintf("1ª y 2ª Pasada juntas en %s", col_name)),
+            tags$span(style = "font-size: 11px; font-weight: 600; color: #0369A1; background: #E0F2FE; border: 1px solid #BAE6FD; padding: 1px 8px; border-radius: 6px; font-variant-numeric: tabular-nums;",
+                      sprintf("Total tabla: %s kg", format(round(valor_actual, 1), big.mark = ",")))
+          ),
+          div(
+            style = "display: grid; grid-template-columns: 1fr 1fr; gap: 8px;",
+            div(
+              style = "background: #FFFFFF; border: 1px solid #DBEAFE; border-left: 3px solid #2563EB; border-radius: 6px; padding: 7px 10px;",
+              tags$div(style = "font-size: 10.5px; font-weight: 700; color: #1D4ED8;", "1ª Pasada"),
+              tags$div(style = "font-size: 13px; font-weight: 700; color: #0F172A; font-variant-numeric: tabular-nums;",
+                       sprintf("%s kg", format(round(ctx$kg_1ra_celda, 1), big.mark = ","))),
+              tags$div(style = "font-size: 11px; color: #64748B; font-variant-numeric: tabular-nums;",
+                       sprintf("%.2f ha • %.1f kg/ha", ctx$ha_1ra_celda, ctx$kgha_1ra_celda))
+            ),
+            div(
+              style = "background: #FFFFFF; border: 1px solid #DCFCE7; border-left: 3px solid #16A34A; border-radius: 6px; padding: 7px 10px;",
+              tags$div(style = "font-size: 10.5px; font-weight: 700; color: #15803D;", "2ª Pasada"),
+              tags$div(style = "font-size: 13px; font-weight: 700; color: #0F172A; font-variant-numeric: tabular-nums;",
+                       sprintf("%s kg", format(round(ctx$kg_2da_celda, 1), big.mark = ","))),
+              tags$div(style = "font-size: 11px; color: #64748B; font-variant-numeric: tabular-nums;",
+                       sprintf("%.2f ha • %.1f kg/ha", ctx$ha_2da_celda, ctx$kgha_2da_celda))
+            )
+          ),
+          div(
+            style = "font-size: 11px; color: #475569; margin-top: 7px;",
+            "Selecciona abajo qué pasada deseas editar o mover de día; la otra pasada se conservará intacta."
+          )
+        )
+      } else if (tipo_celda %in% c("auto", "ruta_sin_kg") || nrow(valvs_celda) > 0) {
         criterio_txt <- if (nrow(valvs_celda) > 0) {
           first(na.omit(valvs_celda$Motivo_Ajuste))
         } else if (nrow(ed_celda) > 0) {
@@ -9132,6 +10182,31 @@ server <- function(input, output, session) {
           if (nrow(ed_celda) > 0 && nzchar(coalesce(ed_celda$Motivo_Ajuste[1], ""))) {
             tags$span(style = "font-size: 11.5px; color: #71717a;", sprintf("%s", ed_celda$Motivo_Ajuste[1]))
           }
+        )
+      },
+      
+      # Selector de pasada arriba (visible para Rocío o cuando hay 2ª pasada en la celda)
+      if (limpiar_variedad(fila$Variedad) == "ROCIO" || isTRUE(ctx$tiene_ambas_pasadas) || coalesce(ctx$kg_2da_celda, 0) > 0) {
+        lbl_1ra <- if (coalesce(ctx$kg_1ra_celda, 0) > 0) sprintf("1ª Pasada (%s kg)", format(round(ctx$kg_1ra_celda, 0), big.mark = ",")) else "1ª Pasada"
+        lbl_2da <- if (coalesce(ctx$kg_2da_celda, 0) > 0) sprintf("2ª Pasada (%s kg)", format(round(ctx$kg_2da_celda, 0), big.mark = ",")) else "2ª Pasada"
+        ch_pas  <- stats::setNames(c(1, 2), c(lbl_1ra, lbl_2da))
+        div(
+          style = "margin-bottom: 14px;",
+          tags$label(
+            style = "display: flex; align-items: baseline; justify-content: space-between; font-size: 12px; font-weight: 600; color: #18181b; margin-bottom: 6px;",
+            tags$span("Pasada a editar / mover"),
+            tags$span(style = "font-size: 11px; font-weight: 400; color: #71717a;", "Edita día, rendimiento y ha por separado")
+          ),
+          div(
+            class = "ek-segmented",
+            radioButtons(
+              "modal_input_pasada",
+              label = NULL,
+              choices = ch_pas,
+              selected = ctx$pasada_sug,
+              inline = TRUE
+            )
+          )
         )
       },
       
@@ -9185,7 +10260,7 @@ server <- function(input, output, session) {
           numericInput(
             "modal_input_kilos",
             label = NULL,
-            value = round(valor_actual, 2),
+            value = round(ctx$kg_preset, 2),
             min = 0,
             step = 10,
             width = "100%"
@@ -9231,24 +10306,6 @@ server <- function(input, output, session) {
       
       # Cálculo en vivo / Rendimiento resultante
       uiOutput("ui_modal_calculo_vivo"),
-      
-      # Selector de pasada si la variedad es Rocío
-      if (limpiar_variedad(fila$Variedad) == "ROCIO") {
-        div(
-          style = "margin-top: 14px; padding-top: 12px; border-top: 1px solid #f4f4f5; margin-bottom: 14px;",
-          tags$label(style = "display: block; font-size: 12px; font-weight: 500; color: #3f3f46; margin-bottom: 6px;", "Pasada a registrar"),
-          div(
-            class = "ek-segmented",
-            radioButtons(
-              "modal_input_pasada",
-              label = NULL,
-              choices = c("1ª Pasada" = 1, "2ª Pasada" = 2),
-              selected = ctx$pasada_sug,
-              inline = TRUE
-            )
-          )
-        )
-      },
       
       # Nota o motivo de edición
       div(
@@ -9351,12 +10408,21 @@ server <- function(input, output, session) {
       } else tibble()
       
       if (nrow(ed_dest) > 0) {
-        kg_dest_prev <- sum(coalesce(as.numeric(ed_dest$Valor), 0), na.rm = TRUE)
-        ha_dest_prev <- sum(coalesce(as.numeric(ed_dest$Ha_Asignada), 0), na.rm = TRUE)
+        if (pasada_activa == 2L && "Kg_Asignado_2da" %in% names(ed_dest)) {
+          kg_dest_prev <- sum(coalesce(as.numeric(ed_dest$Kg_Asignado_2da), 0), na.rm = TRUE)
+          ha_dest_prev <- sum(coalesce(as.numeric(ed_dest$Ha_Asignada_2da), 0), na.rm = TRUE)
+        } else if (pasada_activa == 1L && "Kg_Asignado_1ra" %in% names(ed_dest)) {
+          kg_dest_prev <- sum(coalesce(as.numeric(ed_dest$Kg_Asignado_1ra), 0), na.rm = TRUE)
+          ha_dest_prev <- sum(coalesce(as.numeric(ed_dest$Ha_Asignada_1ra), 0), na.rm = TRUE)
+        } else {
+          kg_dest_prev <- sum(coalesce(as.numeric(ed_dest$Valor), 0), na.rm = TRUE)
+          ha_dest_prev <- sum(coalesce(as.numeric(ed_dest$Ha_Asignada), 0), na.rm = TRUE)
+        }
       } else if (nrow(valvs_dest) > 0) {
-        kg_dest_prev <- sum(coalesce(as.numeric(valvs_dest$Kg_Asignado), 0), na.rm = TRUE)
-        ha_dest_prev <- sum(coalesce(as.numeric(valvs_dest$Area), as.numeric(valvs_dest$Ha_Asignada), 0), na.rm = TRUE)
-      } else if (!is.null(ctx$fila[[dia_destino]]) && coalesce(as.numeric(ctx$fila[[dia_destino]]), 0) > 0) {
+        valvs_dest_p <- valvs_dest %>% filter(coalesce(as.integer(Num_Pasada), 1L) == pasada_activa)
+        kg_dest_prev <- sum(coalesce(as.numeric(valvs_dest_p$Kg_Asignado), 0), na.rm = TRUE)
+        ha_dest_prev <- sum(coalesce(as.numeric(valvs_dest_p$Area), as.numeric(valvs_dest_p$Ha_Asignada), 0), na.rm = TRUE)
+      } else if (!is.null(ctx$fila[[dia_destino]]) && coalesce(as.numeric(ctx$fila[[dia_destino]]), 0) > 0 && pasada_activa == 1L) {
         kg_dest_prev <- coalesce(as.numeric(ctx$fila[[dia_destino]]), 0)
         rend_ref <- if (!is.na(ctx$fila$`Kg/Ha Aj. 1ª Pas`) && as.numeric(ctx$fila$`Kg/Ha Aj. 1ª Pas`) > 0) as.numeric(ctx$fila$`Kg/Ha Aj. 1ª Pas`) else 200
         ha_dest_prev <- round(kg_dest_prev / rend_ref, 2)
@@ -9395,12 +10461,12 @@ server <- function(input, output, session) {
         
         es_kgha_modo <- (!is.null(modo) && modo == "kgha")
         if (es_kgha_modo) {
-          val_orig <- coalesce(as.numeric(ctx$kgha_preset), 0)
+          val_orig <- coalesce(as.numeric(if (pasada_activa == 2L) ctx$kgha_2da_celda else ctx$kgha_1ra_celda), as.numeric(ctx$kgha_preset), 0)
           val_sug  <- round(val_orig * factor_mov, 1)
           delta_val <- round(val_sug - val_orig, 1)
           unidad_str <- "kg/ha"
         } else {
-          val_orig <- coalesce(as.numeric(ctx$valor_actual), 0)
+          val_orig <- coalesce(as.numeric(if (pasada_activa == 2L) ctx$kg_2da_celda else ctx$kg_1ra_celda), as.numeric(ctx$valor_actual), 0)
           val_sug  <- round(val_orig * factor_mov, 0)
           delta_val <- round(val_sug - val_orig, 0)
           unidad_str <- "kg"
@@ -9662,6 +10728,7 @@ server <- function(input, output, session) {
   })
 
   observeEvent(input$modal_btn_guardar, {
+    registrar_historial_edicion("Edición manual de celda")
     ctx <- modal_celda_activa()
     req(ctx)
     
@@ -9741,7 +10808,37 @@ server <- function(input, output, session) {
     ha_fijas <- if (nrow(ed_fijas) > 0) sum(if (pasada_activa == 2L) coalesce(ed_fijas$Ha_Asignada_2da, 0) else coalesce(ed_fijas$Ha_Asignada_1ra, 0), na.rm = TRUE) else 0
     ha_pool_prorr <- max(0, round(ha_pool_pasada - ha_fijas, 2))
     
-    # Si el valor ingresado es 0, restablecer celdas involucradas y recalcular días prorrateables restantes
+    # Helper para extraer kilos/ha de una pasada específica en una fila de ediciones_manuales
+    extraer_pasada_ed <- function(df_sub, p_num) {
+      if (is.null(df_sub) || nrow(df_sub) == 0) return(list(kg = 0, ha = 0))
+      if (p_num == 2L) {
+        kg_v <- if ("Kg_Asignado_2da" %in% names(df_sub)) sum(coalesce(as.numeric(df_sub$Kg_Asignado_2da), 0), na.rm = TRUE) else 0
+        ha_v <- if ("Ha_Asignada_2da" %in% names(df_sub)) sum(coalesce(as.numeric(df_sub$Ha_Asignada_2da), 0), na.rm = TRUE) else 0
+      } else {
+        kg_v <- if ("Kg_Asignado_1ra" %in% names(df_sub)) sum(coalesce(as.numeric(df_sub$Kg_Asignado_1ra), 0), na.rm = TRUE) else sum(coalesce(as.numeric(df_sub$Valor), 0), na.rm = TRUE)
+        ha_v <- if ("Ha_Asignada_1ra" %in% names(df_sub)) sum(coalesce(as.numeric(df_sub$Ha_Asignada_1ra), 0), na.rm = TRUE) else sum(coalesce(as.numeric(df_sub$Ha_Asignada), 0), na.rm = TRUE)
+      }
+      list(kg = round(kg_v, 2), ha = round(ha_v, 2))
+    }
+    
+    num_pasada_sel  <- if (limpiar_variedad(ctx$fila$Variedad) == "ROCIO" || isTRUE(ctx$tiene_ambas_pasadas)) pasada_activa else 1L
+    num_pasada_otra <- if (num_pasada_sel == 1L) 2L else 1L
+    
+    ed_orig_exist <- if (!is.null(ed_actuales) && nrow(ed_actuales) > 0) {
+      ed_actuales %>%
+        filter(
+          as.character(Campaña) == as.character(input$filtro_campana),
+          as.numeric(Semana)    == as.numeric(input$filtro_semana),
+          as.character(Sector)   == as.character(ctx$fila$Sector),
+          as.character(Módulo)   == as.character(ctx$fila$Módulo),
+          as.character(Turno)    == as.character(ctx$fila$Turno),
+          limpiar_variedad(Variedad) == limpiar_variedad(ctx$fila$Variedad),
+          as.character(Campo)    == as.character(dia_origen)
+        )
+    } else tibble()
+    otra_en_orig <- extraer_pasada_ed(ed_orig_exist, num_pasada_otra)
+    
+    # Si el valor ingresado es 0, limpiar SOLO la pasada seleccionada (conservando la otra pasada si existe en el mismo día)
     if (val_final == 0) {
       ed_filtradas <- ed_actuales %>%
         filter(!(
@@ -9751,8 +10848,32 @@ server <- function(input, output, session) {
             as.character(Módulo)   == as.character(ctx$fila$Módulo) &
             as.character(Turno)    == as.character(ctx$fila$Turno) &
             limpiar_variedad(Variedad) == limpiar_variedad(ctx$fila$Variedad) &
-            as.character(Campo)    %in% c(dia_origen, dia_destino)
+            as.character(Campo)    == as.character(dia_origen)
         ))
+      
+      # Conservar la otra pasada en dia_origen si tenía kilos/ha
+      if (otra_en_orig$kg > 0 || otra_en_orig$ha > 0) {
+        fila_otra_orig <- tibble(
+          Campaña         = as.character(input$filtro_campana),
+          Semana          = as.numeric(input$filtro_semana),
+          Sector          = as.character(ctx$fila$Sector),
+          Módulo          = as.character(ctx$fila$Módulo),
+          Turno           = as.character(ctx$fila$Turno),
+          Variedad        = limpiar_variedad(ctx$fila$Variedad),
+          Campo           = as.character(dia_origen),
+          Valor           = otra_en_orig$kg,
+          Ha_Asignada     = otra_en_orig$ha,
+          Ha_Asignada_1ra = ifelse(num_pasada_otra == 1L, otra_en_orig$ha, 0),
+          Kg_Asignado_1ra = ifelse(num_pasada_otra == 1L, otra_en_orig$kg, 0),
+          Ha_Asignada_2da = ifelse(num_pasada_otra == 2L, otra_en_orig$ha, 0),
+          Kg_Asignado_2da = ifelse(num_pasada_otra == 2L, otra_en_orig$kg, 0),
+          Tipo_Edicion    = if (nrow(ed_orig_exist) > 0 && !is.na(ed_orig_exist$Tipo_Edicion[1])) as.character(ed_orig_exist$Tipo_Edicion[1]) else "manual",
+          Modo_Ingreso    = if (nrow(ed_orig_exist) > 0 && "Modo_Ingreso" %in% names(ed_orig_exist) && !is.na(ed_orig_exist$Modo_Ingreso[1])) as.character(ed_orig_exist$Modo_Ingreso[1]) else "kilos",
+          Motivo_Ajuste   = sprintf("%sª Pasada conservada (%s kg en %.2f ha)", num_pasada_otra, format(round(otra_en_orig$kg, 1), big.mark = ","), otra_en_orig$ha),
+          Fecha_Edicion   = Sys.time()
+        )
+        ed_filtradas <- bind_rows(ed_filtradas, fila_otra_orig)
+      }
       
       if (nrow(ed_prorr) > 0) {
         kg_tot_rest <- sum(coalesce(as.numeric(ed_prorr$Valor), 0), na.rm = TRUE)
@@ -9775,12 +10896,12 @@ server <- function(input, output, session) {
             as.character(ed_filtradas$Campo)    == as.character(d_campo)
           )
           if (length(idx) > 0) {
-            ed_filtradas$Ha_Asignada[idx] <- ha_nueva_i
             if (pasada_activa == 2L) {
               ed_filtradas$Ha_Asignada_2da[idx] <- ha_nueva_i
             } else {
               ed_filtradas$Ha_Asignada_1ra[idx] <- ha_nueva_i
             }
+            ed_filtradas$Ha_Asignada[idx] <- round(coalesce(ed_filtradas$Ha_Asignada_1ra[idx], 0) + coalesce(ed_filtradas$Ha_Asignada_2da[idx], 0), 2)
             ed_filtradas$Motivo_Ajuste[idx] <- if (nrow(ed_prorr) > 1) {
               sprintf("Manual prorrateado (%s kg en %.2f ha)", format(round(as.numeric(ed_prorr$Valor[i]), 1)), ha_nueva_i)
             } else {
@@ -9790,30 +10911,29 @@ server <- function(input, output, session) {
         }
       }
       
-      # Si se movía de día y había válvulas automáticas asociadas, actualizarlas
-      if (dia_destino != dia_origen) {
-        valvs_act <- rv_ajuste_valvulas()
-        if (!is.null(valvs_act) && nrow(valvs_act) > 0) {
-          idx_v <- which(
-            as.character(valvs_act$Campaña) == as.character(input$filtro_campana) &
-            as.numeric(valvs_act$Semana)    == as.numeric(input$filtro_semana) &
-            as.character(valvs_act$Módulo)   == as.character(ctx$fila$Módulo) &
-            as.character(valvs_act$Turno)    == as.character(ctx$fila$Turno) &
-            limpiar_variedad(valvs_act$Variedad) == limpiar_variedad(ctx$fila$Variedad) &
-            as.character(valvs_act$Dia_Asignado) == as.character(dia_origen)
-          )
-          if (length(idx_v) > 0) {
-            valvs_act <- valvs_act[-idx_v, ]
-            rv_ajuste_valvulas(valvs_act)
-            guardar_ajuste_valvulas_disco(valvs_act)
-          }
+      # Limpiar solo las válvulas de la pasada seleccionada en dia_origen
+      valvs_act <- rv_ajuste_valvulas()
+      if (!is.null(valvs_act) && nrow(valvs_act) > 0) {
+        idx_v <- which(
+          as.character(valvs_act$Campaña) == as.character(input$filtro_campana) &
+          as.numeric(valvs_act$Semana)    == as.numeric(input$filtro_semana) &
+          as.character(valvs_act$Módulo)   == as.character(ctx$fila$Módulo) &
+          as.character(valvs_act$Turno)    == as.character(ctx$fila$Turno) &
+          limpiar_variedad(valvs_act$Variedad) == limpiar_variedad(ctx$fila$Variedad) &
+          as.character(valvs_act$Dia_Asignado) == as.character(dia_origen) &
+          coalesce(as.integer(valvs_act$Num_Pasada), 1L) == num_pasada_sel
+        )
+        if (length(idx_v) > 0) {
+          valvs_act <- valvs_act[-idx_v, ]
+          rv_ajuste_valvulas(valvs_act)
+          guardar_ajuste_valvulas_disco(valvs_act)
         }
       }
       
       ediciones_manuales(ed_filtradas)
       guardar_ediciones_disco(ed_filtradas)
       removeModal()
-      showNotification(sprintf("Se restableció la celda [%s] del Turno %s.", ctx$campo, ctx$fila$Turno), type = "message", duration = 3)
+      showNotification(sprintf("Se restableció la %dª Pasada en [%s] del Turno %s.", num_pasada_sel, ctx$campo, ctx$fila$Turno), type = "message", duration = 3)
       return()
     }
     
@@ -9889,26 +11009,31 @@ server <- function(input, output, session) {
       }
     }
     
-    num_pasada_sel <- if (limpiar_variedad(ctx$fila$Variedad) == "ROCIO") pasada_activa else 1L
     motivo_txt <- if (!is.null(input$modal_input_motivo)) trimws(as.character(input$modal_input_motivo)) else ""
     
-    # Si se mueve de día (dia_destino != dia_origen), recuperar la cosecha previa en dia_destino para consolidar y no sobreescribir
+    # Recuperar registro previo en dia_destino para conservar la OTRA pasada (y consolidar la MISMA pasada si se mueve de día)
+    ed_dest <- ed_actuales %>%
+      filter(
+        as.character(Campaña) == as.character(input$filtro_campana),
+        as.numeric(Semana)    == as.numeric(input$filtro_semana),
+        as.character(Sector)   == as.character(ctx$fila$Sector),
+        as.character(Módulo)   == as.character(ctx$fila$Módulo),
+        as.character(Turno)    == as.character(ctx$fila$Turno),
+        limpiar_variedad(Variedad) == limpiar_variedad(ctx$fila$Variedad),
+        as.character(Campo)    == as.character(dia_destino)
+      )
+    otra_en_dest <- extraer_pasada_ed(ed_dest, num_pasada_otra)
+    
     kg_dest_prev <- 0
     ha_dest_prev <- 0
     if (dia_destino != dia_origen) {
-      ed_dest <- ed_actuales %>%
-        filter(
-          as.character(Campaña) == as.character(input$filtro_campana),
-          as.numeric(Semana)    == as.numeric(input$filtro_semana),
-          as.character(Sector)   == as.character(ctx$fila$Sector),
-          as.character(Módulo)   == as.character(ctx$fila$Módulo),
-          as.character(Turno)    == as.character(ctx$fila$Turno),
-          limpiar_variedad(Variedad) == limpiar_variedad(ctx$fila$Variedad),
-          as.character(Campo)    == as.character(dia_destino)
-        )
-      valvs_dest <- if (nrow(ed_dest) == 0) {
+      if (nrow(ed_dest) > 0) {
+        misma_dest   <- extraer_pasada_ed(ed_dest, num_pasada_sel)
+        kg_dest_prev <- misma_dest$kg
+        ha_dest_prev <- misma_dest$ha
+      } else {
         valvs_t <- rv_ajuste_valvulas()
-        if (!is.null(valvs_t) && nrow(valvs_t) > 0) {
+        valvs_dest <- if (!is.null(valvs_t) && nrow(valvs_t) > 0) {
           valvs_t %>%
             filter(
               as.character(Campaña) == as.character(input$filtro_campana),
@@ -9916,49 +11041,56 @@ server <- function(input, output, session) {
               as.character(Módulo)   == as.character(ctx$fila$Módulo),
               as.character(Turno)    == as.character(ctx$fila$Turno),
               limpiar_variedad(Variedad) == limpiar_variedad(ctx$fila$Variedad),
-              as.character(Dia_Asignado) == as.character(dia_destino)
+              as.character(Dia_Asignado) == as.character(dia_destino),
+              coalesce(as.integer(Num_Pasada), 1L) == num_pasada_sel
             )
         } else tibble()
-      } else tibble()
-      
-      if (nrow(ed_dest) > 0) {
-        kg_dest_prev <- sum(coalesce(as.numeric(ed_dest$Valor), 0), na.rm = TRUE)
-        ha_dest_prev <- sum(coalesce(as.numeric(ed_dest$Ha_Asignada), 0), na.rm = TRUE)
-      } else if (nrow(valvs_dest) > 0) {
-        kg_dest_prev <- sum(coalesce(as.numeric(valvs_dest$Kg_Asignado), 0), na.rm = TRUE)
-        ha_dest_prev <- sum(coalesce(as.numeric(valvs_dest$Area), as.numeric(valvs_dest$Ha_Asignada), 0), na.rm = TRUE)
-      } else if (!is.null(ctx$fila[[dia_destino]]) && coalesce(as.numeric(ctx$fila[[dia_destino]]), 0) > 0) {
-        kg_dest_prev <- coalesce(as.numeric(ctx$fila[[dia_destino]]), 0)
-        rend_ref <- if (!is.na(ctx$fila$`Kg/Ha Aj. 1ª Pas`) && as.numeric(ctx$fila$`Kg/Ha Aj. 1ª Pas`) > 0) as.numeric(ctx$fila$`Kg/Ha Aj. 1ª Pas`) else 200
-        ha_dest_prev <- round(kg_dest_prev / rend_ref, 2)
+        if (nrow(valvs_dest) > 0) {
+          kg_dest_prev <- sum(coalesce(as.numeric(valvs_dest$Kg_Asignado), 0), na.rm = TRUE)
+          ha_dest_prev <- sum(coalesce(as.numeric(valvs_dest$Area), as.numeric(valvs_dest$Ha_Asignada), 0), na.rm = TRUE)
+        } else if (!is.null(ctx$fila[[dia_destino]]) && coalesce(as.numeric(ctx$fila[[dia_destino]]), 0) > 0 && num_pasada_sel == 1L) {
+          kg_dest_prev <- coalesce(as.numeric(ctx$fila[[dia_destino]]), 0)
+          rend_ref <- if (!is.na(ctx$fila$`Kg/Ha Aj. 1ª Pas`) && as.numeric(ctx$fila$`Kg/Ha Aj. 1ª Pas`) > 0) as.numeric(ctx$fila$`Kg/Ha Aj. 1ª Pas`) else 200
+          ha_dest_prev <- round(kg_dest_prev / rend_ref, 2)
+        }
       }
     }
     
+    # Valores finales SOLO de la pasada seleccionada en dia_destino
     val_guardar_dest  <- if (dia_destino != dia_origen) round(val_final + kg_dest_prev, 2) else round(val_final, 2)
     ha_guardar_dest   <- if (dia_destino != dia_origen) round(pmin(ctx$area_turno, ha_final + ha_dest_prev), 2) else round(ha_final, 2)
     rend_guardar_dest <- if (ha_guardar_dest > 0) round(val_guardar_dest / ha_guardar_dest, 1) else 0
+    
+    # Combinar con la OTRA pasada en dia_destino (sin borrarla)
+    kg_1ra_dest <- if (num_pasada_sel == 1L) val_guardar_dest else otra_en_dest$kg
+    ha_1ra_dest <- if (num_pasada_sel == 1L) ha_guardar_dest  else otra_en_dest$ha
+    kg_2da_dest <- if (num_pasada_sel == 2L) val_guardar_dest else otra_en_dest$kg
+    ha_2da_dest <- if (num_pasada_sel == 2L) ha_guardar_dest  else otra_en_dest$ha
+    tot_kg_dest <- round(kg_1ra_dest + kg_2da_dest, 2)
+    tot_ha_dest <- round(ha_1ra_dest + ha_2da_dest, 2)
     
     motivo_guardar <- if (length(motivo_txt) > 0 && nzchar(motivo_txt[1])) {
       motivo_txt[1]
     } else if (dia_destino != dia_origen) {
       if (kg_dest_prev > 0) {
-        sprintf("Consolidado: %s kg de %s + %s kg previos de %s (Rend: %.1f kg/ha en %.2f ha)",
+        sprintf("Consolidado %dª Pas: %s kg de %s + %s kg previos de %s (Rend: %.1f kg/ha en %.2f ha)",
+                num_pasada_sel,
                 format(round(val_final, 1), big.mark = ","), dia_origen,
                 format(round(kg_dest_prev, 1), big.mark = ","), dia_destino,
                 rend_guardar_dest, ha_guardar_dest)
       } else if (!is.null(modo) && modo == "kgha") {
-        sprintf("Movido desde %s (%s kg/ha en %.2f ha)", dia_origen, format(round(coalesce(as.numeric(input$modal_input_kgha), 0), 1)), ha_final)
+        sprintf("%dª Pas movida desde %s (%s kg/ha en %.2f ha)", num_pasada_sel, dia_origen, format(round(coalesce(as.numeric(input$modal_input_kgha), 0), 1)), ha_final)
       } else if (nrow(ed_prorr) > 0) {
-        sprintf("Movido desde %s prorrateado (%s kg en %.2f ha)", dia_origen, format(round(val_final, 1)), ha_final)
+        sprintf("%dª Pas movida desde %s prorrateada (%s kg en %.2f ha)", num_pasada_sel, dia_origen, format(round(val_final, 1)), ha_final)
       } else {
-        sprintf("Movido desde %s (%s kg en %.2f ha)", dia_origen, format(round(val_final, 1), big.mark = ","), ha_final)
+        sprintf("%dª Pas movida desde %s (%s kg en %.2f ha)", num_pasada_sel, dia_origen, format(round(val_final, 1), big.mark = ","), ha_final)
       }
     } else if (!is.null(modo) && modo == "kgha") {
-      sprintf("Manual (%s kg/ha en %.2f ha)", format(round(coalesce(as.numeric(input$modal_input_kgha), 0), 1)), ha_final)
+      sprintf("Manual %dª Pas (%s kg/ha en %.2f ha)", num_pasada_sel, format(round(coalesce(as.numeric(input$modal_input_kgha), 0), 1)), ha_final)
     } else if (nrow(ed_prorr) > 0) {
-      sprintf("Manual prorrateado (%s kg en %.2f ha)", format(round(val_final, 1)), ha_final)
+      sprintf("Manual prorrateado %dª Pas (%s kg en %.2f ha)", num_pasada_sel, format(round(val_final, 1)), ha_final)
     } else {
-      sprintf("Manual (%s kg en %.2f ha faltantes)", format(round(val_final, 1), big.mark = ","), ha_final)
+      sprintf("Manual %dª Pas (%s kg en %.2f ha)", num_pasada_sel, format(round(val_final, 1), big.mark = ","), ha_final)
     }
     
     nueva_edicion <- tibble(
@@ -9969,17 +11101,42 @@ server <- function(input, output, session) {
       Turno           = as.character(ctx$fila$Turno),
       Variedad        = limpiar_variedad(ctx$fila$Variedad),
       Campo           = as.character(dia_destino),
-      Valor           = val_guardar_dest,
-      Ha_Asignada     = ha_guardar_dest,
-      Ha_Asignada_1ra = ifelse(num_pasada_sel == 1L, ha_guardar_dest, 0),
-      Kg_Asignado_1ra = ifelse(num_pasada_sel == 1L, val_guardar_dest, 0),
-      Ha_Asignada_2da = ifelse(num_pasada_sel == 2L, ha_guardar_dest, 0),
-      Kg_Asignado_2da = ifelse(num_pasada_sel == 2L, val_guardar_dest, 0),
+      Valor           = tot_kg_dest,
+      Ha_Asignada     = tot_ha_dest,
+      Ha_Asignada_1ra = ha_1ra_dest,
+      Kg_Asignado_1ra = kg_1ra_dest,
+      Ha_Asignada_2da = ha_2da_dest,
+      Kg_Asignado_2da = kg_2da_dest,
       Tipo_Edicion    = "manual",
       Modo_Ingreso    = if (!is.null(modo)) modo else "kilos",
       Motivo_Ajuste   = motivo_guardar,
       Fecha_Edicion   = Sys.time()
     )
+    
+    # Si se movió de día y en dia_origen existía la OTRA pasada, conservarla intacta en dia_origen
+    filas_nuevas <- nueva_edicion
+    if (dia_destino != dia_origen && (otra_en_orig$kg > 0 || otra_en_orig$ha > 0)) {
+      fila_otra_orig <- tibble(
+        Campaña         = as.character(input$filtro_campana),
+        Semana          = as.numeric(input$filtro_semana),
+        Sector          = as.character(ctx$fila$Sector),
+        Módulo          = as.character(ctx$fila$Módulo),
+        Turno           = as.character(ctx$fila$Turno),
+        Variedad        = limpiar_variedad(ctx$fila$Variedad),
+        Campo           = as.character(dia_origen),
+        Valor           = otra_en_orig$kg,
+        Ha_Asignada     = otra_en_orig$ha,
+        Ha_Asignada_1ra = ifelse(num_pasada_otra == 1L, otra_en_orig$ha, 0),
+        Kg_Asignado_1ra = ifelse(num_pasada_otra == 1L, otra_en_orig$kg, 0),
+        Ha_Asignada_2da = ifelse(num_pasada_otra == 2L, otra_en_orig$ha, 0),
+        Kg_Asignado_2da = ifelse(num_pasada_otra == 2L, otra_en_orig$kg, 0),
+        Tipo_Edicion    = if (nrow(ed_orig_exist) > 0 && !is.na(ed_orig_exist$Tipo_Edicion[1])) as.character(ed_orig_exist$Tipo_Edicion[1]) else "manual",
+        Modo_Ingreso    = if (nrow(ed_orig_exist) > 0 && "Modo_Ingreso" %in% names(ed_orig_exist) && !is.na(ed_orig_exist$Modo_Ingreso[1])) as.character(ed_orig_exist$Modo_Ingreso[1]) else "kilos",
+        Motivo_Ajuste   = sprintf("%dª Pasada conservada (%s kg en %.2f ha)", num_pasada_otra, format(round(otra_en_orig$kg, 1), big.mark = ","), otra_en_orig$ha),
+        Fecha_Edicion   = Sys.time()
+      )
+      filas_nuevas <- bind_rows(fila_otra_orig, nueva_edicion)
+    }
     
     ed_actuales <- ed_actuales %>%
       mutate(Campaña = as.character(Campaña), Semana = as.numeric(Semana)) %>%
@@ -9992,30 +11149,35 @@ server <- function(input, output, session) {
           limpiar_variedad(Variedad) == limpiar_variedad(ctx$fila$Variedad) &
           as.character(Campo)    %in% c(dia_origen, dia_destino)
       )) %>%
-      bind_rows(nueva_edicion)
+      bind_rows(filas_nuevas)
     
-    # Si se movió de día, actualizar las válvulas en rv_ajuste_valvulas
-    if (dia_destino != dia_origen) {
-      valvs_act <- rv_ajuste_valvulas()
-      if (!is.null(valvs_act) && nrow(valvs_act) > 0) {
-        idx_v <- which(
-          as.character(valvs_act$Campaña) == as.character(input$filtro_campana) &
-          as.numeric(valvs_act$Semana)    == as.numeric(input$filtro_semana) &
-          as.character(valvs_act$Módulo)   == as.character(ctx$fila$Módulo) &
-          as.character(valvs_act$Turno)    == as.character(ctx$fila$Turno) &
-          limpiar_variedad(valvs_act$Variedad) == limpiar_variedad(ctx$fila$Variedad) &
-          as.character(valvs_act$Dia_Asignado) == as.character(dia_origen)
-        )
-        if (length(idx_v) > 0) {
+    # Actualizar válvulas en rv_ajuste_valvulas SOLO de la pasada editada/movida
+    valvs_act <- rv_ajuste_valvulas()
+    if (!is.null(valvs_act) && nrow(valvs_act) > 0) {
+      idx_v <- which(
+        as.character(valvs_act$Campaña) == as.character(input$filtro_campana) &
+        as.numeric(valvs_act$Semana)    == as.numeric(input$filtro_semana) &
+        as.character(valvs_act$Módulo)   == as.character(ctx$fila$Módulo) &
+        as.character(valvs_act$Turno)    == as.character(ctx$fila$Turno) &
+        limpiar_variedad(valvs_act$Variedad) == limpiar_variedad(ctx$fila$Variedad) &
+        as.character(valvs_act$Dia_Asignado) == as.character(dia_origen) &
+        coalesce(as.integer(valvs_act$Num_Pasada), 1L) == num_pasada_sel
+      )
+      if (length(idx_v) > 0) {
+        if (dia_destino != dia_origen) {
           valvs_act$Dia_Asignado[idx_v] <- dia_destino
-          kg_ant_v <- sum(coalesce(as.numeric(valvs_act$Kg_Asignado[idx_v]), 0), na.rm = TRUE)
-          if (kg_ant_v > 0 && val_final > 0) {
-            valvs_act$Kg_Asignado[idx_v] <- round(as.numeric(valvs_act$Kg_Asignado[idx_v]) * (val_final / kg_ant_v), 2)
-          }
-          valvs_act$Motivo_Ajuste[idx_v] <- motivo_guardar
-          rv_ajuste_valvulas(valvs_act)
-          guardar_ajuste_valvulas_disco(valvs_act)
         }
+        kg_ant_v <- sum(coalesce(as.numeric(valvs_act$Kg_Asignado[idx_v]), 0), na.rm = TRUE)
+        ha_ant_v <- sum(coalesce(as.numeric(valvs_act$Ha_Asignada[idx_v]), 0), na.rm = TRUE)
+        if (kg_ant_v > 0 && val_final > 0) {
+          valvs_act$Kg_Asignado[idx_v] <- round(as.numeric(valvs_act$Kg_Asignado[idx_v]) * (val_final / kg_ant_v), 2)
+        }
+        if (ha_ant_v > 0 && ha_final > 0) {
+          valvs_act$Ha_Asignada[idx_v] <- round(as.numeric(valvs_act$Ha_Asignada[idx_v]) * (ha_final / ha_ant_v), 2)
+        }
+        valvs_act$Motivo_Ajuste[idx_v] <- motivo_guardar
+        rv_ajuste_valvulas(valvs_act)
+        guardar_ajuste_valvulas_disco(valvs_act)
       }
     }
     
@@ -10059,7 +11221,16 @@ server <- function(input, output, session) {
     req(ctx)
     p_act <- as.integer(input$modal_input_pasada)
     ha_disp <- if (p_act == 2L) ctx$ha_disponible_2da else ctx$ha_disponible_1ra
-    updateNumericInput(session, "modal_input_ha", value = ha_disp, max = ha_disp)
+    ha_pas  <- if (p_act == 2L) coalesce(ctx$ha_2da_celda, 0) else coalesce(ctx$ha_1ra_celda, 0)
+    kg_pas  <- if (p_act == 2L) coalesce(ctx$kg_2da_celda, 0) else coalesce(ctx$kg_1ra_celda, 0)
+    kgha_pas <- if (p_act == 2L) coalesce(ctx$kgha_2da_celda, ctx$kgha_preset) else coalesce(ctx$kgha_1ra_celda, ctx$kgha_preset)
+    ha_val  <- if (ha_pas > 0) round(min(ctx$area_turno, ha_pas), 2) else round(ha_disp, 2)
+    updateNumericInput(session, "modal_input_kilos", value = round(kg_pas, 2))
+    updateNumericInput(session, "modal_input_kgha",  value = round(kgha_pas, 2))
+    updateNumericInput(session, "modal_input_ha",    value = ha_val, max = round(ctx$area_turno, 2))
+    if (ctx$campo %in% c("Lunes", "Martes", "Miércoles", "Jueves", "Viernes", "Sábado")) {
+      updateRadioButtons(session, "modal_input_dia", selected = ctx$campo)
+    }
   }, ignoreInit = TRUE)
   
   observeEvent(input$modal_btn_restablecer, {
@@ -10341,6 +11512,7 @@ server <- function(input, output, session) {
       ),
       size = "m",
       easyClose = TRUE,
+      tags$script(HTML("setTimeout(function() { var inp = $('#shiny-modal input[type=number]:visible, #shiny-modal input[type=text]:visible').first(); if (inp.length) { inp.focus().select(); } }, 150);")),
       uiOutput("ui_modal_kgha_cuerpo"),
       footer = tagList(
         if (tiene_manuales) {
@@ -10797,6 +11969,7 @@ server <- function(input, output, session) {
   })
   
   observeEvent(input$modal_kgha_btn_guardar, {
+    registrar_historial_edicion("Ajuste de rendimiento kg/ha")
     ctx <- modal_kgha_activo()
     req(ctx)
     
@@ -11237,7 +12410,7 @@ server <- function(input, output, session) {
     info <- input$abrir_modal_motivo_turno
     req(info)
     
-    if (length(cols_agrupar()) < 5) {
+    if (!all(c("Sector", "Módulo", "Turno", "Variedad", "Tipo") %in% cols_agrupar())) {
       showNotification(
         "La tabla está agrupada. Para ver el desglose y razonamiento individual de cada turno, activa las 5 dimensiones en 'Agrupar por' (vista detallada por Turno).",
         type = "message",
@@ -11273,12 +12446,13 @@ server <- function(input, output, session) {
     ajuste_kg  <- coalesce(as.numeric(fila$Ajuste), 0)
     diff_kg    <- coalesce(as.numeric(fila$Diferencia), 0)
     diff_pct   <- if (proy_kg > 0) round((diff_kg / proy_kg) * 100, 1) else 0
-    rend_ajust <- coalesce(as.numeric(fila[['Kg/Ha Ajustado']]), 0)
+    rend_ajust_raw <- suppressWarnings(as.numeric(fila[['Kg/Ha Ajustado']]))
+    rend_ajust <- if (length(rend_ajust_raw) == 1 && !is.na(rend_ajust_raw)) rend_ajust_raw else ifelse(area_tot > 0, round(ajuste_kg / area_tot, 1), 0)
     
     kg_sap     <- coalesce(as.numeric(fila$Kg_SAP_Real), 0)
     ha_recorr  <- coalesce(as.numeric(fila[['Ha Recorrida']]), 0)
     rend_real  <- coalesce(as.numeric(fila[['Kg/Ha Real']]), 0)
-    pct_avance <- if (area_tot > 0) round((ha_recorr / area_tot) * 100, 1) else 0
+    pct_avance <- if (area_tot > 0) round((coalesce(as.numeric(fila[['Ha Real 1ª Pas']]), 0) / area_tot) * 100, 1) else 0
     
     ha_real_1ra <- coalesce(as.numeric(fila[['Ha Real 1ª Pas']]), 0)
     ha_real_2da <- coalesce(as.numeric(fila[['Ha Real 2ª Pas']]), 0)
@@ -11357,14 +12531,14 @@ server <- function(input, output, session) {
       }
     }
     
-    # Flags de decisión
-    es_ciclo_corto  <- (var_clean == "ROCIO") || (frec_dias <= 4L)
+    # Flags de decisión (2ª pasada aplica exclusivamente a variedad ROCIO)
+    es_ciclo_corto  <- (var_clean == "ROCIO")
     umbral_val <- rv_umbral_avance()
     if (is.null(umbral_val) || is.na(umbral_val)) umbral_val <- cargar_umbral_avance_disco()
     tiene_avance_30 <- (pct_avance > umbral_val)
     cerro_lun_mar   <- grepl("Cerró 100% en Lun/Mar", motivo_str)
     es_2da_rocio    <- grepl("2da pasada Rocío|2da pasada Cierre S-1", motivo_str)
-    tiene_exceso_25 <- grepl("supera >25% proy", motivo_str)
+    tiene_exceso_25 <- grepl("supera >25% proy|> 25%\\) -> Usa proy", motivo_str)
     tiene_premio    <- grepl("Premio floral", motivo_str)
     tiene_castigo   <- grepl("Castigo floral", motivo_str)
     es_cierre_s1          <- grepl("Cierre S-1", motivo_str)
@@ -11373,6 +12547,8 @@ server <- function(input, output, session) {
     
     hero_tag <- if (tiene_exceso_25) {
       list(cls = "ek-tag-blue", txt = "Tope Proyección (+25%)")
+    } else if (grepl("vetado por muestra fresca", motivo_str, ignore.case = TRUE)) {
+      list(cls = "ek-tag-amber", txt = "Floral Vetado (Muestra)")
     } else if (tiene_premio) {
       list(cls = "ek-tag-green", txt = "Premio Floral")
     } else if (tiene_castigo) {
@@ -11438,13 +12614,62 @@ server <- function(input, output, session) {
         desc = sprintf("Al utilizarse directamente el rendimiento observado de las válvulas frescas del nuevo ciclo (%s kg/ha), este ya refleja las condiciones fenológicas vigentes, por lo que no se aplica factor floral multiplicador.", rend_fresco_txt)
       )))
     } else if (tiene_exceso_25) {
-      pct_exc_txt <- if (grepl("supera >25% proy \\+([0-9.]+)%", motivo_str)) {
-        sub(".*supera >25% proy \\+([0-9.]+)%.*", "+\\1%", motivo_str)
-      } else "+25.0%"
+      pct_exc_num <- if (grepl("\\(\\+([0-9.]+)%", motivo_str)) {
+        suppressWarnings(as.numeric(sub(".*\\(\\+([0-9.]+)%.*", "\\1", motivo_str)))
+      } else if (grepl("supera >25% proy \\+([0-9.]+)%", motivo_str)) {
+        suppressWarnings(as.numeric(sub(".*supera >25% proy \\+([0-9.]+)%.*", "\\1", motivo_str)))
+      } else NA_real_
+      pct_exc_txt <- if (!is.na(pct_exc_num)) sprintf("+%.1f%%", pct_exc_num) else "> +25.0%"
+
+      rend_s1_flor_num <- if (grepl("S-1 \\+ floral: ([0-9.,]+) kg/ha", motivo_str)) {
+        suppressWarnings(as.numeric(gsub(",", "", sub(".*S-1 \\+ floral: ([0-9.,]+) kg/ha.*", "\\1", motivo_str))))
+      } else NA_real_
+      rend_proy_num <- if (grepl("vs Proy: ([0-9.,]+) kg/ha", motivo_str)) {
+        suppressWarnings(as.numeric(gsub(",", "", sub(".*vs Proy: ([0-9.,]+) kg/ha.*", "\\1", motivo_str))))
+      } else if (grepl("Rend proy: ([0-9.,]+) kg/ha", motivo_str)) {
+        suppressWarnings(as.numeric(gsub(",", "", sub(".*Rend proy: ([0-9.,]+) kg/ha.*", "\\1", motivo_str))))
+      } else NA_real_
+
+      if (is.na(rend_s1_flor_num) && !is.na(rend_proy_num) && !is.na(pct_exc_num)) {
+        rend_s1_flor_num <- round(rend_proy_num * (1 + pct_exc_num / 100), 1)
+      }
+
+      desc_techo <- if (!is.na(rend_s1_flor_num) && !is.na(rend_proy_num)) {
+        techo_25_num <- round(rend_proy_num * 1.25, 1)
+        sprintf(
+          "El rendimiento calculado (S-1 + factor floral y frecuencia) fue de %s kg/ha, frente a la proyección oficial de %s kg/ha (%s, superando el techo máximo de +25%% = %s kg/ha). Para evitar sobreestimaciones y asegurar apego presupuestal, el sistema adopta directamente el rendimiento proyectado oficial (%s kg/ha).",
+          format(round(rend_s1_flor_num, 1), big.mark = ","),
+          format(round(rend_proy_num, 1), big.mark = ","),
+          pct_exc_txt,
+          format(round(techo_25_num, 1), big.mark = ","),
+          format(round(rend_proy_num, 1), big.mark = ",")
+        )
+      } else {
+        sprintf("El rendimiento histórico de S-1 combinado con el factor floral superó a la proyección oficial por más del 25%% (%s). Para evitar sobreestimaciones y asegurar apego presupuestal, el sistema adopta directamente el rendimiento de la proyección oficial.", pct_exc_txt)
+      }
+
       pasos <- c(pasos, list(list(
         num = "2",
-        titulo = "Control de Techo: S-1 + Floral supera Proyección por > 25%",
-        desc = sprintf("El rendimiento histórico de S-1 combinado con el factor floral superó a la proyección oficial por más del 25%% (%s). Para evitar sobreestimaciones y asegurar apego presupuestal, el sistema adopta directamente el rendimiento de la proyección oficial.", pct_exc_txt)
+        titulo = sprintf("Control de Techo: S-1 + Floral supera Proyección (%s > 25%%)", pct_exc_txt),
+        desc = desc_techo
+      )))
+    } else if (grepl("vetado por muestra fresca", motivo_str, ignore.case = TRUE)) {
+      pasos <- c(pasos, list(list(
+        num = "2",
+        titulo = "Factor Floral Vetado por Muestra Fresca",
+        desc = "Aunque el avance cosechado aún está por debajo del umbral configurado, la muestra fresca ya cosechada contradice la dirección del factor floral (castigo con campo fuerte o premio con campo débil), por lo que el factor floral se neutraliza a 0%."
+      )))
+    } else if (grepl("vetado por alza en conteo", motivo_str, ignore.case = TRUE)) {
+      pasos <- c(pasos, list(list(
+        num = "2",
+        titulo = "Castigo Floral Vetado por Alza en Conteo de Fruta (S-1)",
+        desc = "El turno está en Alerta de Destrabe y el conteo más reciente de fruta avanzada (Fase 1 + Fase 2 + Crema + Madura) subió >= +15%, desmintiendo el castigo del conteo floral antiguo; se neutraliza el castigo floral a 0%."
+      )))
+    } else if (grepl("castigo atenuado a -15%", motivo_str, ignore.case = TRUE)) {
+      pasos <- c(pasos, list(list(
+        num = "2",
+        titulo = "Castigo Floral Atenuado (-15% máx.) por Conteo Estable",
+        desc = "Aunque el turno presenta alerta de sobreproyección frente a la proyección oficial, el conteo reciente de fruta avanzada no cayó y el Re-Forecast S-1 sostiene el ritmo previo, limitando el castigo floral a -15%."
       )))
     } else if (tiene_premio) {
       pct_prem_txt <- if (grepl("Premio floral ([+-]?[0-9.]+)%", motivo_str)) {
@@ -11491,6 +12716,63 @@ server <- function(input, output, session) {
         titulo = sprintf("Ajuste Comparativo por Frecuencia (%s)", txt_frec_aj),
         desc = "Compara la frecuencia de cosecha de la semana actual (S) frente a la frecuencia real con la que se obtuvo el rendimiento de la semana anterior (S-1). Si el turno descansa más días que en S-1 (ej. pasa de 4d a 7d), acumula mayor carga de fruta madura en planta (+%); si descansa menos días que en S-1, ajusta proporcionalmente a la baja (-%)."
       )))
+    }
+
+    # Paso de Evaluación de Destrabe y Control de Techo Dinámico (+25% / +35% Cola / +40% Ámbar / +60% Nuevo)
+    df_dest_mod <- tryCatch(datos_destrabe_reactivo(), error = function(e) NULL)
+    fila_dest <- if (!is.null(df_dest_mod) && is.data.frame(df_dest_mod) && nrow(df_dest_mod) > 0) {
+      m_b_d <- as.character(suppressWarnings(as.numeric(sub("\\..*", "", as.character(fila$Módulo)))))
+      t_b_d <- as.character(suppressWarnings(as.numeric(as.character(fila$Turno))))
+      v_b_d <- limpiar_variedad(fila$Variedad)
+      df_dest_mod %>% filter(Mod_Base == m_b_d, Tur_Base == t_b_d, Var_Base == v_b_d) %>% slice(1)
+    } else tibble()
+
+    if (nrow(fila_dest) == 1) {
+      sub_d   <- fila_dest$Subtipo_Alerta[1]
+      sc_d    <- if (sub_d == "AZUL_SOBREPROY") fila_dest$Score_Sobreproy[1] else fila_dest$Score_Riesgo[1]
+      lbl_d   <- switch(sub_d,
+                        "ROJA_NUEVO"     = "ROJA • DESTRABE NUEVO",
+                        "ROJA_COLA"      = "ROJA • COLA (YA COSECHADO EN S-1)",
+                        "AZUL_SOBREPROY" = "AZUL • SOBREPROYECCIÓN (FRENO)",
+                        "AMBAR"          = "ÁMBAR (VIGILANCIA)",
+                        "NORMAL")
+      ind_txt <- sprintf("Ratio Verdes/(F1+F2): %s | Err S-1 propio: %s | Δ%% Verdes: %s | Hermanos S-1: %s",
+                         ifelse(is.na(fila_dest$Ratio_Verde[1]), "N/D", sprintf("%.2fx", fila_dest$Ratio_Verde[1])),
+                         ifelse(is.na(fila_dest$Err_S1_Pct[1]), "N/D", sprintf("%+.1f%%", fila_dest$Err_S1_Pct[1])),
+                         ifelse(is.na(fila_dest$Delta_Verdes_Conteo[1]), "N/D", sprintf("%+.0f%%", fila_dest$Delta_Verdes_Conteo[1])),
+                         ifelse(is.na(fila_dest$Sesgo_Hermanos_S1[1]), "N/D", sprintf("%+.1f%%", fila_dest$Sesgo_Hermanos_S1[1])))
+
+      if (grepl("Sobreproyección", motivo_str)) {
+        pasos <- c(pasos, list(list(
+          num = as.character(length(pasos) + 1),
+          titulo = sprintf("Protección Anti-Sobreproyección: %s (Score %d)", lbl_d, sc_d),
+          desc = sprintf("El turno muestra riesgo de sobreproyección (%s). El motor bloqueó el Premio Floral y limitó el rendimiento para no superar S-1 hasta que el avance real de cosecha (> umbral) confirme si los kilos proyectados existen en campo.", ind_txt)
+        )))
+      } else if (grepl("Cola Destrabe", motivo_str)) {
+        pasos <- c(pasos, list(list(
+          num = as.character(length(pasos) + 1),
+          titulo = sprintf("Control de Techo Dinámico: %s (Score %d)", lbl_d, sc_d),
+          desc = sprintf("El turno presenta señal de destrabe, pero ya registró una subida fuerte en S-1 o vació su stock verde (%s). En lugar de desplomarlo a la proyección oficial (+25%%) o darle +60%%, el motor aplica un tope conservador de min(Rend S-1, +35%% Proy).", ind_txt)
+        )))
+      } else if (grepl("Destrabe NUEVO", motivo_str)) {
+        pasos <- c(pasos, list(list(
+          num = as.character(length(pasos) + 1),
+          titulo = sprintf("Control de Techo Dinámico: %s (Score %d)", lbl_d, sc_d),
+          desc = sprintf("El turno está en Destrabe Nuevo sin haber explotado aún en S-1 (%s). Se omite el recorte clásico de +25%% hacia la proyección congelada y se aplica el techo de seguridad de +60%%.", ind_txt)
+        )))
+      } else if (grepl("Techo \\+25% omitido", motivo_str)) {
+        pasos <- c(pasos, list(list(
+          num = as.character(length(pasos) + 1),
+          titulo = sprintf("Control de Techo Dinámico: %s (Score %d) — Techo +25%% Omitido", lbl_d, sc_d),
+          desc = sprintf("El rendimiento de S-1 + floral superó +25%% de la proyección oficial, pero al estar en alerta de destrabe (%s), se conservó el rendimiento calculado sin recortarlo a la proyección.", ind_txt)
+        )))
+      } else {
+        pasos <- c(pasos, list(list(
+          num = as.character(length(pasos) + 1),
+          titulo = sprintf("Evaluación de Destrabe: %s (Score %d)", lbl_d, sc_d),
+          desc = sprintf("Indicadores del turno: %s. El rendimiento aplicado (%.1f kg/ha) no requirió activar el tope de destrabe sobre la proyección oficial (%.1f kg/ha; techo +25%% = %.1f kg/ha).", ind_txt, rend_ajust, rend_proy, rend_proy * 1.25)
+        )))
+      }
     }
     
     # Paso 3: Segunda Pasada (Rocío)
@@ -11959,14 +13241,150 @@ server <- function(input, output, session) {
   # SERVER: TAB RESUMEN (REAL VS AJUSTADO EN 3 FORMAS)
   # ==============================================================================
   
-  # Dataset base para el resumen (Semana Completa o Con Filtros según switch)
+  # Helper: Obtener universo de datos ajustados para un escenario específico sin alterar Detalle Semanal
+  obtener_universo_escenario <- function(esc_id, alcance_filtrado = FALSE) {
+    if (is.null(esc_id) || !nzchar(esc_id) || esc_id == "__actual__") {
+      if (alcance_filtrado) return(datos_reactivos()) else return(universo_completo())
+    }
+    
+    df_esc <- tryCatch(rv_escenarios(), error = function(e) tibble())
+    esc_fila <- if (!is.null(df_esc) && nrow(df_esc) > 0) df_esc %>% filter(Id_Escenario == esc_id) else tibble()
+    if (nrow(esc_fila) == 0) {
+      if (alcance_filtrado) return(datos_reactivos()) else return(universo_completo())
+    }
+    
+    u_base <- tryCatch(universo_base(), error = function(e) tibble())
+    if (is.null(u_base) || nrow(u_base) == 0) return(tibble())
+    
+    dias_validos <- c("Lunes", "Martes", "Miércoles", "Jueves", "Viernes", "Sábado")
+    d_desde <- as.character(esc_fila$Dia_Desde[1])
+    d_hasta <- if ("Dia_Hasta" %in% names(esc_fila) && !is.na(esc_fila$Dia_Hasta[1]) && nzchar(as.character(esc_fila$Dia_Hasta[1]))) {
+      as.character(esc_fila$Dia_Hasta[1])
+    } else {
+      "Sábado"
+    }
+    idx_d <- match(d_desde, dias_validos)
+    idx_h <- match(d_hasta, dias_validos)
+    if (is.na(idx_d)) idx_d <- 1
+    if (is.na(idx_h)) idx_h <- 6
+    if (idx_h < idx_d) idx_h <- idx_d
+    dias_en_rango <- dias_validos[idx_d:idx_h]
+    
+    # En modo ajustado del escenario, limpiar exclusivamente los días en rango
+    for (d_clean in dias_en_rango) {
+      u_base[[d_clean]] <- NA_real_
+    }
+    
+    ed_guardadas <- esc_fila$Ediciones_Data[[1]]
+    if (!is.null(ed_guardadas) && is.data.frame(ed_guardadas) && nrow(ed_guardadas) > 0) {
+      camp_sel <- as.character(input$filtro_campana)
+      sem_sel  <- as.numeric(input$filtro_semana)
+      
+      ed_filtradas <- ed_guardadas
+      if ("Campaña" %in% names(ed_filtradas) && "Semana" %in% names(ed_filtradas)) {
+        ed_filtradas <- ed_filtradas %>%
+          filter(as.character(Campaña) == camp_sel, as.numeric(Semana) == sem_sel)
+      }
+      
+      if (nrow(ed_filtradas) > 0) {
+        claves_u <- paste(trimws(as.character(u_base$Sector)),
+                          trimws(as.character(u_base$Módulo)),
+                          trimws(as.character(u_base$Turno)),
+                          limpiar_variedad(u_base$Variedad), sep = "___")
+        claves_u_mtv <- paste(trimws(as.character(u_base$Módulo)),
+                              trimws(as.character(u_base$Turno)),
+                              limpiar_variedad(u_base$Variedad), sep = "___")
+        claves_ed <- paste(trimws(as.character(ed_filtradas$Sector)),
+                           trimws(as.character(ed_filtradas$Módulo)),
+                           trimws(as.character(ed_filtradas$Turno)),
+                           limpiar_variedad(ed_filtradas$Variedad), sep = "___")
+        claves_ed_mtv <- paste(trimws(as.character(ed_filtradas$Módulo)),
+                               trimws(as.character(ed_filtradas$Turno)),
+                               limpiar_variedad(ed_filtradas$Variedad), sep = "___")
+        
+        for (i in seq_len(nrow(ed_filtradas))) {
+          tipo_i <- if ("Tipo_Edicion" %in% names(ed_filtradas)) coalesce(as.character(ed_filtradas$Tipo_Edicion[i]), "manual") else "manual"
+          matches <- which(claves_u == claves_ed[i])
+          if (length(matches) == 0) {
+            matches <- which(claves_u_mtv == claves_ed_mtv[i])
+          }
+          if (length(matches) == 0) next
+          
+          if (tipo_i %in% c("auto", "ruta_sin_kg")) {
+            matches_validos <- matches[coalesce(u_base$Tipo[matches], "") != "Testblock"]
+            if (length(matches_validos) == 0) next
+            idx <- matches_validos[1]
+          } else {
+            idx <- matches[1]
+          }
+          
+          if (!is.na(idx)) {
+            campo_i <- ed_filtradas$Campo[i]
+            val_i   <- suppressWarnings(as.numeric(ed_filtradas$Valor[i]))
+            if (!is.na(val_i)) {
+              if (campo_i == "Proyección") {
+                u_base$Proyección[idx] <- val_i
+              } else if (campo_i %in% dias_validos) {
+                debe_aplicar <- (tipo_i == "manual") || (campo_i %in% dias_en_rango)
+                if (debe_aplicar) {
+                  u_base[[campo_i]][idx] <- val_i
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+    
+    u_base <- u_base %>%
+      mutate(
+        Breeder    = mapply(clasificar_programa_comercial, Variedad, Tipo, Módulo, USE.NAMES = FALSE),
+        across(c(Lunes, Martes, Miércoles, Jueves, Viernes, Sábado, Domingo), ~ coalesce(.x, 0)),
+        Ajuste     = round(Lunes + Martes + Miércoles + Jueves + Viernes + Sábado + Domingo, 2),
+        Proyección = round(coalesce(Proyección, 0), 2),
+        Diferencia = round(Ajuste - Proyección, 2)
+      )
+    
+    if (alcance_filtrado) {
+      if (!is.null(input$filtro_breeder) && length(input$filtro_breeder) > 0) {
+        progs_u <- mapply(clasificar_programa_comercial, u_base$Variedad, u_base$Tipo, u_base$Módulo)
+        u_base <- u_base[cumple_filtro_breeder(progs_u, input$filtro_breeder), , drop = FALSE]
+      }
+      if (!is.null(input$filtro_grupo) && length(input$filtro_grupo) > 0) {
+        mods_permitidos <- unlist(grupos_modulos[input$filtro_grupo], use.names = FALSE)
+        u_base <- u_base %>%
+          filter(suppressWarnings(as.numeric(sub("\\..*", "", as.character(Módulo)))) %in% mods_permitidos)
+      }
+      if (!is.null(input$filtro_modulo) && length(input$filtro_modulo) > 0) {
+        u_base <- u_base %>% filter(as.character(Módulo) %in% as.character(input$filtro_modulo))
+      }
+      if (!is.null(input$filtro_turno) && length(input$filtro_turno) > 0) {
+        u_base <- u_base %>% filter(as.character(Turno) %in% as.character(input$filtro_turno))
+      }
+      if (!is.null(input$filtro_variedad) && length(input$filtro_variedad) > 0) {
+        u_base <- u_base %>% filter(limpiar_variedad(Variedad) %in% limpiar_variedad(input$filtro_variedad))
+      }
+    }
+    
+    return(u_base)
+  }
+
   # Dataset base para el resumen (Semana Completa o Con Filtros según switch)
   # Integra Cosecha Comercial + Testblock + Kilos SAP sin Ruta para reflejar el 100% de la fruta cosechada
   datos_resumen_base <- reactive({
-    df <- if (isTRUE(input$switch_alcance_resumen == "filtrada")) {
-      datos_reactivos()
+    esc_res_id <- tryCatch(input$selector_escenario_resumen, error = function(e) "__actual__")
+    if (is.null(esc_res_id) || !nzchar(esc_res_id)) esc_res_id <- "__actual__"
+    
+    es_filtrada <- isTRUE(input$switch_alcance_resumen == "filtrada")
+    
+    df <- if (esc_res_id == "__actual__") {
+      if (es_filtrada) {
+        datos_reactivos()
+      } else {
+        universo_completo()
+      }
     } else {
-      universo_completo()
+      obtener_universo_escenario(esc_res_id, alcance_filtrado = es_filtrada)
     }
     req(!is.null(df) && nrow(df) > 0)
     
@@ -11981,7 +13399,13 @@ server <- function(input, output, session) {
           as.character(Campaña) == as.character(input$filtro_campana),
           as.numeric(Semana)    == as.numeric(input$filtro_semana)
         )
-      if (isTRUE(input$switch_alcance_resumen == "filtrada")) {
+      if (isTRUE(input$switch_alcance_resumen == "filtrada") && nrow(df_tb_sub) > 0) {
+        if (!is.null(input$filtro_breeder) && length(input$filtro_breeder) > 0) {
+          tipo_tb <- if ("Tipo" %in% names(df_tb_sub)) as.character(df_tb_sub$Tipo) else rep("Testblock", nrow(df_tb_sub))
+          mod_tb  <- if ("Módulo" %in% names(df_tb_sub)) as.character(df_tb_sub$Módulo) else rep("Test Block", nrow(df_tb_sub))
+          progs_tb <- mapply(clasificar_programa_comercial, df_tb_sub$Variedad, tipo_tb, mod_tb, USE.NAMES = FALSE)
+          df_tb_sub <- df_tb_sub[cumple_filtro_breeder(progs_tb, input$filtro_breeder), , drop = FALSE]
+        }
         if (!is.null(input$filtro_variedad) && length(input$filtro_variedad) > 0) {
           df_tb_sub <- df_tb_sub %>% filter(limpiar_variedad(Variedad) %in% limpiar_variedad(input$filtro_variedad))
         }
@@ -12070,10 +13494,249 @@ server <- function(input, output, session) {
       }
     }
     
+    # Para los días que forman parte del ajuste activo (ej. Miércoles a Viernes),
+    # el resumen debe reflejar estrictamente lo ajustado en Detalle Semanal,
+    # sin sumar kilos sin ruta ni testblock a dichos días. Kilos sin ruta solo aplican a días reales previos.
+    info_rango_base <- tryCatch(rango_dias_ajuste_activo(), error = function(e) list(dias_ajuste = character(0)))
+    dias_aj_act <- info_rango_base$dias_ajuste
+    
+    if (nrow(df_tb_filtrado) > 0 && length(dias_aj_act) > 0) {
+      for (d in dias_aj_act) {
+        if (d %in% names(df_tb_filtrado)) df_tb_filtrado[[d]] <- 0
+      }
+      df_tb_filtrado <- df_tb_filtrado %>%
+        mutate(
+          Ajuste = coalesce(Lunes, 0) + coalesce(Martes, 0) + coalesce(Miércoles, 0) + 
+                   coalesce(Jueves, 0) + coalesce(Viernes, 0) + coalesce(Sábado, 0),
+          Diferencia = Ajuste - coalesce(Proyección, 0)
+        ) %>%
+        filter(Ajuste > 0)
+    }
+    
+    if (nrow(df_sr_filtrado) > 0 && length(dias_aj_act) > 0) {
+      for (d in dias_aj_act) {
+        if (d %in% names(df_sr_filtrado)) df_sr_filtrado[[d]] <- 0
+      }
+      df_sr_filtrado <- df_sr_filtrado %>%
+        mutate(
+          Ajuste = coalesce(Lunes, 0) + coalesce(Martes, 0) + coalesce(Miércoles, 0) + 
+                   coalesce(Jueves, 0) + coalesce(Viernes, 0) + coalesce(Sábado, 0),
+          Diferencia = Ajuste - coalesce(Proyección, 0)
+        ) %>%
+        filter(Ajuste > 0)
+    }
+    
     # 3. Unificar comercial + Testblock + Sin Ruta para el Resumen
     cols_comunes <- c("Sector", "Módulo", "Turno", "Variedad", "Tipo", "Proyección", "Área",
                       "Lunes", "Martes", "Miércoles", "Jueves", "Viernes", "Sábado", "Ajuste", "Diferencia")
     df_base_unif <- df %>% select(any_of(cols_comunes))
+    if (nrow(df_tb_filtrado) > 0) df_base_unif <- bind_rows(df_base_unif, df_tb_filtrado %>% select(any_of(cols_comunes)))
+    if (nrow(df_sr_filtrado) > 0) df_base_unif <- bind_rows(df_base_unif, df_sr_filtrado %>% select(any_of(cols_comunes)))
+    
+    df_base_unif %>%
+      mutate(
+        Turno_num_res = suppressWarnings(as.numeric(Turno)),
+        Módulo_Str = normalizar_modulo_acp(Módulo, Turno_num_res, es_campana_act),
+        Variedad_Limpia = case_when(
+          grepl("EB\\s*9", Variedad, ignore.case = TRUE) ~ "MAGICA",
+          toupper(trimws(Variedad)) %in% c("MILAGROS", "VARIEDADES") ~ "VARIEDADES",
+          TRUE ~ toupper(trimws(Variedad))
+        ),
+        Tipo_Norm = case_when(
+          grepl("test|tb", Tipo, ignore.case = TRUE)  ~ "Testblock",
+          grepl("org[aá]n", Tipo, ignore.case = TRUE) ~ "Orgánico",
+          grepl("conv", Tipo, ignore.case = TRUE)     ~ "Convencional",
+          TRUE                                        ~ "Convencional"
+        ),
+        Variedad_Resumen = mapply(formatear_var_resumen, Variedad_Limpia, Tipo_Norm),
+        Programa = mapply(clasificar_programa_comercial, Variedad_Limpia, Tipo_Norm, Módulo_Str)
+      )
+  })
+
+  # Rango de días del ajuste activo para rotular cabeceras y contrastes
+  rango_dias_ajuste_activo <- reactive({
+    dias_validos <- c("Lunes", "Martes", "Miércoles", "Jueves", "Viernes", "Sábado")
+    d_desde_sel  <- if (!is.null(input$ajustar_desde_dia)) as.character(input$ajustar_desde_dia) else "Miércoles"
+    d_hasta_sel  <- if (!is.null(input$ajustar_hasta_dia)) as.character(input$ajustar_hasta_dia) else "Viernes"
+    
+    esc_res_id <- tryCatch(input$selector_escenario_resumen, error = function(e) "__actual__")
+    if (is.null(esc_res_id) || !nzchar(esc_res_id)) esc_res_id <- "__actual__"
+    
+    # Solo sobrescribir el rango con el escenario guardado cuando Resumen selecciona explícitamente
+    # un escenario independiente; si sigue en "__actual__", respetar los selectores vivos DESDE / HASTA
+    df_esc_reg <- tryCatch(rv_escenarios(), error = function(e) tibble())
+    if (esc_res_id != "__actual__" && nrow(df_esc_reg) > 0) {
+      f_esc <- df_esc_reg %>% filter(Id_Escenario == esc_res_id)
+      if (nrow(f_esc) > 0) {
+        if (!is.na(f_esc$Dia_Desde[1]) && nzchar(as.character(f_esc$Dia_Desde[1]))) {
+          d_desde_sel <- as.character(f_esc$Dia_Desde[1])
+        }
+        if ("Dia_Hasta" %in% names(f_esc) && !is.na(f_esc$Dia_Hasta[1]) && nzchar(as.character(f_esc$Dia_Hasta[1]))) {
+          d_hasta_sel <- as.character(f_esc$Dia_Hasta[1])
+        }
+      }
+    }
+    
+    idx_ini <- match(d_desde_sel, dias_validos)
+    idx_fin <- match(d_hasta_sel, dias_validos)
+    if (is.na(idx_ini)) idx_ini <- 3
+    if (is.na(idx_fin)) idx_fin <- 5
+    if (idx_fin < idx_ini) idx_fin <- idx_ini
+    
+    dias_en_rango    <- dias_validos[idx_ini:idx_fin]
+    dias_fuera_rango <- setdiff(dias_validos, dias_en_rango)
+    
+    list(
+      desde = d_desde_sel,
+      hasta = d_hasta_sel,
+      dias_ajuste = dias_en_rango,
+      dias_real   = dias_fuera_rango
+    )
+  })
+
+  # Función auxiliar para rotular columnas de días con badges [Real] o [Aj.]
+  tag_dia_header <- function(d, info_rango) {
+    es_aj <- d %in% info_rango$dias_ajuste
+    badge <- if (es_aj) {
+      '<span class="tag-col-ajuste">Aj.</span>'
+    } else {
+      '<span class="tag-col-real">Real</span>'
+    }
+    paste0(d, badge)
+  }
+
+  # Dataset 100% Real SAP sin ajustes para auditoría comparativa (VS) en Resumen
+  datos_resumen_real <- reactive({
+    u_base <- universo_base()
+    req(!is.null(u_base) && nrow(u_base) > 0)
+    
+    es_campana_act <- if (!is.null(input$filtro_campana)) grepl("2026|^26", as.character(input$filtro_campana)) else TRUE
+    
+    # Si el alcance es con filtros, aplicar mismos filtros
+    if (isTRUE(input$switch_alcance_resumen == "filtrada")) {
+      if (!is.null(input$filtro_grupo) && length(input$filtro_grupo) > 0) {
+        mods_permitidos <- unlist(grupos_modulos[input$filtro_grupo], use.names = FALSE)
+        u_base <- u_base %>%
+          filter(suppressWarnings(as.numeric(sub("\\..*", "", as.character(Módulo)))) %in% mods_permitidos)
+      }
+      if (!is.null(input$filtro_modulo) && length(input$filtro_modulo) > 0) {
+        u_base <- u_base %>% filter(as.character(Módulo) %in% as.character(input$filtro_modulo))
+      }
+      if (!is.null(input$filtro_turno) && length(input$filtro_turno) > 0) {
+        u_base <- u_base %>% filter(as.character(Turno) %in% as.character(input$filtro_turno))
+      }
+      if (!is.null(input$filtro_variedad) && length(input$filtro_variedad) > 0) {
+        u_base <- u_base %>% filter(limpiar_variedad(Variedad) %in% limpiar_variedad(input$filtro_variedad))
+      }
+    }
+    
+    # 1. Integrar Testblock Real
+    df_tb_filtrado <- tibble()
+    df_tb_raw <- tryCatch(rv_cosecha_testblock(), error = function(e) NULL)
+    if (!is.null(df_tb_raw) && is.data.frame(df_tb_raw) && nrow(df_tb_raw) > 0) {
+      df_tb_sub <- df_tb_raw %>%
+        filter(
+          as.character(Campaña) == as.character(input$filtro_campana),
+          as.numeric(Semana)    == as.numeric(input$filtro_semana)
+        )
+      if (isTRUE(input$switch_alcance_resumen == "filtrada")) {
+        if (!is.null(input$filtro_variedad) && length(input$filtro_variedad) > 0) {
+          df_tb_sub <- df_tb_sub %>% filter(limpiar_variedad(Variedad) %in% limpiar_variedad(input$filtro_variedad))
+        }
+        if ((!is.null(input$filtro_modulo) && length(input$filtro_modulo) > 0 && !any(c("Test Block", "TB", "4") %in% input$filtro_modulo)) ||
+            (!is.null(input$filtro_turno) && length(input$filtro_turno) > 0 && !("0" %in% input$filtro_turno)) ||
+            (!is.null(input$filtro_grupo) && length(input$filtro_grupo) > 0)) {
+          df_tb_sub <- tibble()
+        }
+      }
+      if (nrow(df_tb_sub) > 0) {
+        dias_semana_nombres <- c("Lunes", "Martes", "Miércoles", "Jueves", "Viernes", "Sábado", "Domingo")
+        df_tb_filtrado <- df_tb_sub %>%
+          mutate(
+            Dia        = factor(dias_semana_nombres[lubridate::wday(Fecha, week_start = 1)], levels = dias_semana_nombres),
+            Sector     = "4",
+            Módulo     = "Test Block",
+            Turno      = "0",
+            Variedad   = limpiar_variedad(Variedad),
+            Tipo       = "Testblock",
+            Proyección = 0,
+            Área       = 0,
+            Kg_Val     = coalesce(as.numeric(`Kg Total`), 0)
+          ) %>%
+          group_by(Sector, Módulo, Turno, Variedad, Tipo, Proyección, Área, Dia) %>%
+          summarise(Kg_Dia = sum(Kg_Val, na.rm = TRUE), .groups = "drop") %>%
+          tidyr::pivot_wider(names_from = Dia, values_from = Kg_Dia, values_fill = 0)
+        
+        for (d in c("Lunes", "Martes", "Miércoles", "Jueves", "Viernes", "Sábado")) {
+          if (!d %in% names(df_tb_filtrado)) df_tb_filtrado[[d]] <- 0
+        }
+        df_tb_filtrado <- df_tb_filtrado %>%
+          mutate(
+            Ajuste = Lunes + Martes + Miércoles + Jueves + Viernes + Sábado,
+            Diferencia = Ajuste - Proyección
+          )
+      }
+    }
+    
+    # 2. Integrar Kilos SAP sin Ruta Real
+    df_sr_filtrado <- tibble()
+    df_concil <- tryCatch(obtener_cosecha_conciliada_semana(input$filtro_semana, input$filtro_campana), error = function(e) NULL)
+    if (!is.null(df_concil) && is.data.frame(df_concil) && nrow(df_concil) > 0) {
+      sr_mask <- coalesce(df_concil$Kg_Sin_Ruta, 0) > 0 |
+                 (!coalesce(df_concil$Tiene_Campo, FALSE) & coalesce(df_concil$Tiene_SAP, FALSE)) |
+                 coalesce(df_concil$Estado_Concil, "") == "Kilos SAP sin Ruta"
+      if (any(sr_mask)) {
+        df_sr_sub <- df_concil[sr_mask, ]
+        if (isTRUE(input$switch_alcance_resumen == "filtrada")) {
+          if (!is.null(input$filtro_variedad) && length(input$filtro_variedad) > 0) {
+            df_sr_sub <- df_sr_sub %>% filter(limpiar_variedad(Variedad) %in% limpiar_variedad(input$filtro_variedad))
+          }
+          if (!is.null(input$filtro_modulo) && length(input$filtro_modulo) > 0) {
+            df_sr_sub <- df_sr_sub %>% filter(as.character(Módulo) %in% as.character(input$filtro_modulo))
+          }
+          if (!is.null(input$filtro_turno) && length(input$filtro_turno) > 0) {
+            df_sr_sub <- df_sr_sub %>% filter(as.character(Turno) %in% as.character(input$filtro_turno))
+          }
+        }
+        if (nrow(df_sr_sub) > 0) {
+          tb_map <- tratamientos_base %>%
+            filter(as.character(Campaña) == as.character(input$filtro_campana)) %>%
+            distinct(Módulo = as.character(Módulo), Tipo)
+          
+          df_sr_filtrado <- df_sr_sub %>%
+            left_join(tb_map, by = "Módulo") %>%
+            mutate(
+              Sector     = coalesce(as.character(Sector), "Sin Ruta"),
+              Módulo     = coalesce(as.character(Módulo), "Sin Ruta"),
+              Turno      = coalesce(as.character(Turno), "0"),
+              Variedad   = limpiar_variedad(Variedad),
+              Tipo       = coalesce(Tipo, "Orgánico"),
+              Proyección = 0,
+              Área       = 0,
+              Lunes      = if ("Kg_Lunes_sr" %in% names(.)) coalesce(as.numeric(Kg_Lunes_sr), 0) else ifelse(!Tiene_Campo, coalesce(as.numeric(Kg_Lunes_sap), 0), 0),
+              Martes     = if ("Kg_Martes_sr" %in% names(.)) coalesce(as.numeric(Kg_Martes_sr), 0) else ifelse(!Tiene_Campo, coalesce(as.numeric(Kg_Martes_sap), 0), 0),
+              Miércoles  = if ("Kg_Miercoles_sr" %in% names(.)) coalesce(as.numeric(Kg_Miercoles_sr), 0) else ifelse(!Tiene_Campo, coalesce(as.numeric(Kg_Miercoles_sap), 0), 0),
+              Jueves     = if ("Kg_Jueves_sr" %in% names(.)) coalesce(as.numeric(Kg_Jueves_sr), 0) else ifelse(!Tiene_Campo, coalesce(as.numeric(Kg_Jueves_sap), 0), 0),
+              Viernes    = if ("Kg_Viernes_sr" %in% names(.)) coalesce(as.numeric(Kg_Viernes_sr), 0) else ifelse(!Tiene_Campo, coalesce(as.numeric(Kg_Viernes_sap), 0), 0),
+              Sábado     = if ("Kg_Sabado_sr" %in% names(.)) coalesce(as.numeric(Kg_Sabado_sr), 0) else ifelse(!Tiene_Campo, coalesce(as.numeric(Kg_Sabado_sap), 0), 0),
+              Ajuste     = Lunes + Martes + Miércoles + Jueves + Viernes + Sábado,
+              Diferencia = Ajuste - Proyección
+            ) %>%
+            filter(Ajuste > 0) %>%
+            select(Sector, Módulo, Turno, Variedad, Tipo, Proyección, Área, Lunes, Martes, Miércoles, Jueves, Viernes, Sábado, Ajuste, Diferencia)
+        }
+      }
+    }
+    
+    # 3. Unificar comercial base + Testblock + Sin Ruta para datos reales
+    u_base <- u_base %>%
+      mutate(
+        Ajuste = coalesce(Lunes, 0) + coalesce(Martes, 0) + coalesce(Miércoles, 0) + coalesce(Jueves, 0) + coalesce(Viernes, 0) + coalesce(Sábado, 0),
+        Diferencia = Ajuste - coalesce(Proyección, 0)
+      )
+    cols_comunes <- c("Sector", "Módulo", "Turno", "Variedad", "Tipo", "Proyección", "Área",
+                      "Lunes", "Martes", "Miércoles", "Jueves", "Viernes", "Sábado", "Ajuste", "Diferencia")
+    df_base_unif <- u_base %>% select(any_of(cols_comunes))
     if (nrow(df_tb_filtrado) > 0) df_base_unif <- bind_rows(df_base_unif, df_tb_filtrado %>% select(any_of(cols_comunes)))
     if (nrow(df_sr_filtrado) > 0) df_base_unif <- bind_rows(df_base_unif, df_sr_filtrado %>% select(any_of(cols_comunes)))
     
@@ -12193,420 +13856,1343 @@ server <- function(input, output, session) {
   # FORMA 1: TABLA RESUMEN POR VARIEDAD (Imagen 1)
   # ----------------------------------------------------------------------------
   output$tabla_resumen_variedad <- renderDT({
-    df <- datos_resumen_base()
-    req(!is.null(df) && nrow(df) > 0)
+    df_aj <- datos_resumen_base()
+    req(!is.null(df_aj) && nrow(df_aj) > 0)
     
-    t_var <- df %>%
-      group_by(Variedad = Variedad_Resumen) %>%
-      summarise(
-        Lunes      = sum(coalesce(Lunes, 0), na.rm = TRUE),
-        Martes     = sum(coalesce(Martes, 0), na.rm = TRUE),
-        Miércoles  = sum(coalesce(Miércoles, 0), na.rm = TRUE),
-        Jueves     = sum(coalesce(Jueves, 0), na.rm = TRUE),
-        Viernes    = sum(coalesce(Viernes, 0), na.rm = TRUE),
-        Sábado     = sum(coalesce(Sábado, 0), na.rm = TRUE),
-        Acumulado  = sum(coalesce(Ajuste, 0), na.rm = TRUE),
-        Proyectado = sum(coalesce(Proyección, 0), na.rm = TRUE),
-        Diferencia = Acumulado - Proyectado,
-        .groups    = "drop"
-      ) %>%
-      arrange(match(Variedad, orden_variedades_resumen), Variedad)
+    es_comp <- identical(input$switch_modo_resumen, "comparativo")
+    info_rango <- rango_dias_ajuste_activo()
     
-    sketch_var <- htmltools::withTags(table(
-      class = "display",
-      thead(
-        tr(
-          th(style = "width: 14%;", "Variedad"),
-          th(style = "width: 8.5%;", "Lunes"),
-          th(style = "width: 8.5%;", "Martes"),
-          th(style = "width: 8.5%;", "Miércoles"),
-          th(style = "width: 8.5%;", "Jueves"),
-          th(style = "width: 8.5%;", "Viernes"),
-          th(style = "width: 8.5%;", "Sábado"),
-          th(style = "width: 11.5%;", "Acumulado"),
-          th(style = "width: 11.5%;", "Proyectado"),
-          th(style = "width: 12%;", "Diferencia")
-        )
-      ),
-      tfoot(
-        tr(lapply(1:10, function(i) th()))
-      )
-    ))
-    
-    datatable(
-      t_var,
-      container = sketch_var,
-      rownames  = FALSE,
-      options   = list(
-        dom        = 't',
-        paging     = FALSE,
-        scrollX    = FALSE,
-        autoWidth  = FALSE,
-        ordering   = FALSE,
-        columnDefs = list(
-          list(className = 'dt-left', targets = 0),
-          list(
-            className = 'dt-right', 
-            targets = 1:9,
-            render = JS("
-              function(data, type, row, meta) {
-                if (type !== 'display') return data;
-                if (data === null || data === undefined || data === 0 || data === '0') return '-';
-                return Math.round(data).toLocaleString('en-US');
-              }
-            ")
+    if (!es_comp) {
+      # MODO SOLO AJUSTADO (OFICIAL)
+      t_var <- df_aj %>%
+        group_by(Variedad = Variedad_Resumen) %>%
+        summarise(
+          Lunes      = sum(coalesce(Lunes, 0), na.rm = TRUE),
+          Martes     = sum(coalesce(Martes, 0), na.rm = TRUE),
+          Miércoles  = sum(coalesce(Miércoles, 0), na.rm = TRUE),
+          Jueves     = sum(coalesce(Jueves, 0), na.rm = TRUE),
+          Viernes    = sum(coalesce(Viernes, 0), na.rm = TRUE),
+          Sábado     = sum(coalesce(Sábado, 0), na.rm = TRUE),
+          Acumulado  = sum(coalesce(Ajuste, 0), na.rm = TRUE),
+          Proyectado = sum(coalesce(Proyección, 0), na.rm = TRUE),
+          Diferencia = Acumulado - Proyectado,
+          .groups    = "drop"
+        ) %>%
+        arrange(match(Variedad, orden_variedades_resumen), Variedad)
+      
+      sketch_var <- htmltools::withTags(table(
+        class = "display",
+        thead(
+          tr(
+            th(style = "width: 14%;", "Variedad"),
+            th(style = "width: 8.5%;", "Lunes"),
+            th(style = "width: 8.5%;", "Martes"),
+            th(style = "width: 8.5%;", "Miércoles"),
+            th(style = "width: 8.5%;", "Jueves"),
+            th(style = "width: 8.5%;", "Viernes"),
+            th(style = "width: 8.5%;", "Sábado"),
+            th(style = "width: 11.5%;", "Acumulado"),
+            th(style = "width: 11.5%;", "Proyectado"),
+            th(style = "width: 12%;", "Diferencia")
           )
         ),
-        footerCallback = JS("
-          function(tfoot, data, start, end, display) {
-            var api = this.api();
-            var numVal = function(i) {
-              if (typeof i === 'number') return i;
-              if (typeof i === 'string') {
-                var v = parseFloat(i.replace(/[^0-9.-]+/g, ''));
-                return isNaN(v) ? 0 : v;
+        tfoot(
+          tr(lapply(1:10, function(i) th()))
+        )
+      ))
+      
+      datatable(
+        t_var,
+        container = sketch_var,
+        rownames  = FALSE,
+        escape    = FALSE,
+        options   = list(
+          dom        = 't',
+          paging     = FALSE,
+          scrollX    = FALSE,
+          autoWidth  = FALSE,
+          ordering   = FALSE,
+          columnDefs = list(
+            list(className = 'dt-left', targets = 0),
+            list(
+              className = 'dt-right', 
+              targets = 1:9,
+              render = JS("
+                function(data, type, row, meta) {
+                  if (type !== 'display') return data;
+                  if (data === null || data === undefined || isNaN(data)) return '-';
+                  var val = Math.round(data);
+                  if (val === 0) return '-';
+                  var txt = val.toLocaleString('en-US');
+                  if (meta.col === 9) {
+                    var cls = val > 0 ? 'dif-pos' : 'dif-neg';
+                    var col = val > 0 ? '#16A34A' : '#DC2626';
+                    return '<span class=\"' + cls + '\" style=\"color:' + col + '; font-weight:700;\">' + txt + '</span>';
+                  }
+                  return txt;
+                }
+              ")
+            )
+          ),
+          footerCallback = JS("
+            function(tfoot, data, start, end, display) {
+              var api = this.api();
+              var numVal = function(i) {
+                if (typeof i === 'number') return i;
+                if (typeof i === 'string') {
+                  var v = parseFloat(i.replace(/[^0-9.-]+/g, ''));
+                  return isNaN(v) ? 0 : v;
+                }
+                return 0;
+              };
+              var fmt = function(n) {
+                return Math.round(n).toLocaleString('en-US');
+              };
+              $(api.column(0).footer()).html('Total general');
+              for (var c = 1; c <= 9; c++) {
+                var total = api.column(c).data().reduce(function(a, b) {
+                  return numVal(a) + numVal(b);
+                }, 0);
+                var html = fmt(total);
+                if (c === 9) {
+                  var totR = Math.round(total);
+                  if (totR !== 0) {
+                    var cls = totR > 0 ? 'dif-pos' : 'dif-neg';
+                    var col = totR > 0 ? '#16A34A' : '#DC2626';
+                    html = '<span class=\"' + cls + '\" style=\"color:' + col + '; font-weight:800;\">' + html + '</span>';
+                  }
+                }
+                $(api.column(c).footer()).html(html);
               }
-              return 0;
-            };
-            var fmt = function(n) {
-              return Math.round(n).toLocaleString('en-US');
-            };
-            $(api.column(0).footer()).html('Total general');
-            for (var c = 1; c <= 9; c++) {
-              var total = api.column(c).data().reduce(function(a, b) {
-                return numVal(a) + numVal(b);
-              }, 0);
-              var html = fmt(total);
-              if (c === 9) {
-                var col = total >= 0 ? '#16A34A' : '#DC2626';
-                html = '<span style=\"color:' + col + '; font-weight:800;\">' + html + '</span>';
-              }
-              $(api.column(c).footer()).html(html);
+              $(tfoot).find('th').css({'font-weight': '800', 'font-size': '15px', 'border-top': '2px solid #4674B9', 'border-bottom': '3px double #4674B9', 'background-color': '#F1F5F9', 'color': '#0F172A', 'padding': '12px 12px'});
             }
-            $(tfoot).find('th').css({'font-weight': '800', 'font-size': '15px', 'border-top': '2px solid #4674B9', 'border-bottom': '3px double #4674B9', 'background-color': '#F1F5F9', 'color': '#0F172A', 'padding': '12px 12px'});
-          }
-        ")
+          ")
+        )
+      ) %>%
+        formatStyle('Acumulado', fontWeight = '700', color = '#007AFF') %>%
+        formatStyle('Diferencia', color = styleInterval(c(-1e-6, 1e-6), c('#DC2626', '#64748B', '#16A34A')), fontWeight = '700')
+      
+    } else {
+      # MODO COMPARATIVO: AJUSTADO VS REAL SAP CON FILA DELTA
+      df_re <- tryCatch(datos_resumen_real(), error = function(e) NULL)
+      if (is.null(df_re) || nrow(df_re) == 0) df_re <- df_aj
+      
+      dias_semana <- c("Lunes", "Martes", "Miércoles", "Jueves", "Viernes", "Sábado")
+      # Identificar días con cosecha real registrada en la semana
+      dias_con_real <- dias_semana[sapply(dias_semana, function(d) {
+        d %in% names(df_re) && sum(coalesce(df_re[[d]], 0), na.rm = TRUE) > 0
+      })]
+      
+      t_aj <- df_aj %>%
+        group_by(Variedad = Variedad_Resumen) %>%
+        summarise(
+          Lunes      = sum(coalesce(Lunes, 0), na.rm = TRUE),
+          Martes     = sum(coalesce(Martes, 0), na.rm = TRUE),
+          Miércoles  = sum(coalesce(Miércoles, 0), na.rm = TRUE),
+          Jueves     = sum(coalesce(Jueves, 0), na.rm = TRUE),
+          Viernes    = sum(coalesce(Viernes, 0), na.rm = TRUE),
+          Sábado     = sum(coalesce(Sábado, 0), na.rm = TRUE),
+          Acumulado  = sum(coalesce(Ajuste, 0), na.rm = TRUE),
+          Proyectado = sum(coalesce(Proyección, 0), na.rm = TRUE),
+          Diferencia = Acumulado - Proyectado,
+          .groups    = "drop"
+        )
+      
+      t_re <- df_re %>%
+        group_by(Variedad = Variedad_Resumen) %>%
+        summarise(
+          Lunes      = sum(coalesce(Lunes, 0), na.rm = TRUE),
+          Martes     = sum(coalesce(Martes, 0), na.rm = TRUE),
+          Miércoles  = sum(coalesce(Miércoles, 0), na.rm = TRUE),
+          Jueves     = sum(coalesce(Jueves, 0), na.rm = TRUE),
+          Viernes    = sum(coalesce(Viernes, 0), na.rm = TRUE),
+          Sábado     = sum(coalesce(Sábado, 0), na.rm = TRUE),
+          Acumulado  = sum(coalesce(Ajuste, 0), na.rm = TRUE),
+          Proyectado = sum(coalesce(Proyección, 0), na.rm = TRUE),
+          Diferencia = Acumulado - Proyectado,
+          .groups    = "drop"
+        )
+      
+      vars_todas <- unique(c(orden_variedades_resumen, t_aj$Variedad, t_re$Variedad))
+      vars_presentes <- vars_todas[vars_todas %in% union(t_aj$Variedad, t_re$Variedad)]
+      
+      filas_comp <- list()
+      for (v in vars_presentes) {
+        row_aj <- t_aj %>% filter(Variedad == v)
+        row_re <- t_re %>% filter(Variedad == v)
+        
+        l_aj <- if (nrow(row_aj) > 0) row_aj$Lunes[1] else 0
+        m_aj <- if (nrow(row_aj) > 0) row_aj$Martes[1] else 0
+        x_aj <- if (nrow(row_aj) > 0) row_aj$Miércoles[1] else 0
+        j_aj <- if (nrow(row_aj) > 0) row_aj$Jueves[1] else 0
+        v_aj <- if (nrow(row_aj) > 0) row_aj$Viernes[1] else 0
+        s_aj <- if (nrow(row_aj) > 0) row_aj$Sábado[1] else 0
+        ac_aj <- if (nrow(row_aj) > 0) row_aj$Acumulado[1] else 0
+        pr_aj <- if (nrow(row_aj) > 0) row_aj$Proyectado[1] else 0
+        df_aj_v <- if (nrow(row_aj) > 0) row_aj$Diferencia[1] else -pr_aj
+        
+        # Real SAP: solo muestra valores para días con cosecha real; días no cosechados son NA
+        l_re <- if ("Lunes" %in% dias_con_real && nrow(row_re) > 0) row_re$Lunes[1] else NA_real_
+        m_re <- if ("Martes" %in% dias_con_real && nrow(row_re) > 0) row_re$Martes[1] else NA_real_
+        x_re <- if ("Miércoles" %in% dias_con_real && nrow(row_re) > 0) row_re$Miércoles[1] else NA_real_
+        j_re <- if ("Jueves" %in% dias_con_real && nrow(row_re) > 0) row_re$Jueves[1] else NA_real_
+        v_re <- if ("Viernes" %in% dias_con_real && nrow(row_re) > 0) row_re$Viernes[1] else NA_real_
+        s_re <- if ("Sábado" %in% dias_con_real && nrow(row_re) > 0) row_re$Sábado[1] else NA_real_
+        
+        # Acumulado Real a la fecha (solo días con real)
+        ac_re <- sum(c(l_re, m_re, x_re, j_re, v_re, s_re), na.rm = TRUE)
+        df_re_v <- ac_re - pr_aj
+        
+        # Δ Real vs Ajustado: Formula Real - Ajustado (solo se calcula para días con cosecha real)
+        l_de <- if ("Lunes" %in% dias_con_real) coalesce(l_re, 0) - l_aj else NA_real_
+        m_de <- if ("Martes" %in% dias_con_real) coalesce(m_re, 0) - m_aj else NA_real_
+        x_de <- if ("Miércoles" %in% dias_con_real) coalesce(x_re, 0) - x_aj else NA_real_
+        j_de <- if ("Jueves" %in% dias_con_real) coalesce(j_re, 0) - j_aj else NA_real_
+        v_de <- if ("Viernes" %in% dias_con_real) coalesce(v_re, 0) - v_aj else NA_real_
+        s_de <- if ("Sábado" %in% dias_con_real) coalesce(s_re, 0) - s_aj else NA_real_
+        
+        # Acumulado Ajustado a la fecha para comparar justamente días cosechados
+        ac_aj_a_la_fecha <- sum(sapply(dias_con_real, function(d) if (nrow(row_aj) > 0) row_aj[[d]][1] else 0), na.rm = TRUE)
+        ac_de <- ac_re - ac_aj_a_la_fecha
+        
+        filas_comp[[length(filas_comp) + 1]] <- tibble(
+          Variedad   = v,
+          Métrica    = '<span class="badge-ajuste-pill">Ajustado</span>',
+          Lunes      = l_aj, Martes = m_aj, Miércoles = x_aj, Jueves = j_aj, Viernes = v_aj, Sábado = s_aj,
+          Acumulado  = ac_aj, Proyectado = pr_aj, Diferencia = df_aj_v,
+          Tipo_Fila  = "Ajustado"
+        )
+        filas_comp[[length(filas_comp) + 1]] <- tibble(
+          Variedad   = v,
+          Métrica    = '<span class="badge-real-pill">Real SAP</span>',
+          Lunes      = l_re, Martes = m_re, Miércoles = x_re, Jueves = j_re, Viernes = v_re, Sábado = s_re,
+          Acumulado  = ac_re, Proyectado = pr_aj, Diferencia = df_re_v,
+          Tipo_Fila  = "Real"
+        )
+        filas_comp[[length(filas_comp) + 1]] <- tibble(
+          Variedad   = v,
+          Métrica    = '<span class="badge-delta-pill">Δ Real vs Aj</span>',
+          Lunes      = l_de, Martes = m_de, Miércoles = x_de,
+          Jueves     = j_de, Viernes = v_de, Sábado = s_de,
+          Acumulado  = ac_de, Proyectado = NA_real_, Diferencia = NA_real_,
+          Tipo_Fila  = "Delta"
+        )
+      }
+      
+      t_var_comp <- bind_rows(filas_comp)
+      
+      # Totales pre-calculados para footer
+      tot_l_aj <- sum(t_aj$Lunes, na.rm = TRUE); tot_l_re <- if ("Lunes" %in% dias_con_real) sum(t_re$Lunes, na.rm = TRUE) else NA_real_
+      tot_m_aj <- sum(t_aj$Martes, na.rm = TRUE); tot_m_re <- if ("Martes" %in% dias_con_real) sum(t_re$Martes, na.rm = TRUE) else NA_real_
+      tot_x_aj <- sum(t_aj$Miércoles, na.rm = TRUE); tot_x_re <- if ("Miércoles" %in% dias_con_real) sum(t_re$Miércoles, na.rm = TRUE) else NA_real_
+      tot_j_aj <- sum(t_aj$Jueves, na.rm = TRUE); tot_j_re <- if ("Jueves" %in% dias_con_real) sum(t_re$Jueves, na.rm = TRUE) else NA_real_
+      tot_v_aj <- sum(t_aj$Viernes, na.rm = TRUE); tot_v_re <- if ("Viernes" %in% dias_con_real) sum(t_re$Viernes, na.rm = TRUE) else NA_real_
+      tot_s_aj <- sum(t_aj$Sábado, na.rm = TRUE); tot_s_re <- if ("Sábado" %in% dias_con_real) sum(t_re$Sábado, na.rm = TRUE) else NA_real_
+      
+      tot_ac_aj <- sum(t_aj$Acumulado, na.rm = TRUE)
+      tot_ac_re <- sum(c(tot_l_re, tot_m_re, tot_x_re, tot_j_re, tot_v_re, tot_s_re), na.rm = TRUE)
+      tot_ac_aj_fecha <- sum(sapply(dias_con_real, function(d) sum(t_aj[[d]], na.rm = TRUE)), na.rm = TRUE)
+      tot_ac_delta <- tot_ac_re - tot_ac_aj_fecha
+      
+      tot_pr <- sum(t_aj$Proyectado, na.rm = TRUE)
+      tot_df_aj <- tot_ac_aj - tot_pr; tot_df_re <- tot_ac_re - tot_pr
+      
+      fmt_k <- function(x) ifelse(is.na(x) || round(x) == 0, "-", format(round(x), big.mark = ","))
+      fmt_d <- function(x) {
+        if (is.na(x) || round(x) == 0) return("-")
+        cls <- if (x > 0) "dif-pos" else "dif-neg"
+        col <- if (x > 0) "#16A34A" else "#DC2626"
+        sprintf('<span class="%s" style="color:%s; font-weight:800;">%+s</span>', cls, col, format(round(x), big.mark = ","))
+      }
+      
+      sketch_var_comp <- htmltools::withTags(table(
+        class = "display",
+        thead(
+          tr(
+            th(style = "width: 13%;", "Variedad"),
+            th(style = "width: 10%;", "Métrica"),
+            th(style = "width: 8.5%;", "Lunes"),
+            th(style = "width: 8.5%;", "Martes"),
+            th(style = "width: 8.5%;", "Miércoles"),
+            th(style = "width: 8.5%;", "Jueves"),
+            th(style = "width: 8.5%;", "Viernes"),
+            th(style = "width: 8.5%;", "Sábado"),
+            th(style = "width: 10%;", "Acumulado"),
+            th(style = "width: 9%;", "Proyectado"),
+            th(style = "width: 9.5%;", "Diferencia")
+          )
+        ),
+        tfoot(
+          tr(style = "background: #F1F5F9; font-weight: 800; border-top: 2px solid #4674B9;",
+            th("Total Ajustado"), th(""),
+            th(style = "text-align: right;", fmt_k(tot_l_aj)),
+            th(style = "text-align: right;", fmt_k(tot_m_aj)),
+            th(style = "text-align: right;", fmt_k(tot_x_aj)),
+            th(style = "text-align: right;", fmt_k(tot_j_aj)),
+            th(style = "text-align: right;", fmt_k(tot_v_aj)),
+            th(style = "text-align: right;", fmt_k(tot_s_aj)),
+            th(style = "text-align: right; color: #007AFF;", fmt_k(tot_ac_aj)),
+            th(style = "text-align: right;", fmt_k(tot_pr)),
+            th(style = "text-align: right;", HTML(fmt_d(tot_df_aj)))
+          ),
+          tr(style = "background: #F8FAFC; font-weight: 800;",
+            th("Total Real SAP"), th(""),
+            th(style = "text-align: right;", fmt_k(tot_l_re)),
+            th(style = "text-align: right;", fmt_k(tot_m_re)),
+            th(style = "text-align: right;", fmt_k(tot_x_re)),
+            th(style = "text-align: right;", fmt_k(tot_j_re)),
+            th(style = "text-align: right;", fmt_k(tot_v_re)),
+            th(style = "text-align: right;", fmt_k(tot_s_re)),
+            th(style = "text-align: right; color: #475569;", fmt_k(tot_ac_re)),
+            th(style = "text-align: right;", fmt_k(tot_pr)),
+            th(style = "text-align: right;", HTML(fmt_d(tot_df_re)))
+          ),
+          tr(style = "background: #EFF6FF; font-weight: 800; border-bottom: 3px double #4674B9;",
+            th("Total Δ (Real - Aj)"), th(""),
+            th(style = "text-align: right;", if ("Lunes" %in% dias_con_real) HTML(fmt_d(tot_l_re - tot_l_aj)) else "-"),
+            th(style = "text-align: right;", if ("Martes" %in% dias_con_real) HTML(fmt_d(tot_m_re - tot_m_aj)) else "-"),
+            th(style = "text-align: right;", if ("Miércoles" %in% dias_con_real) HTML(fmt_d(tot_x_re - tot_x_aj)) else "-"),
+            th(style = "text-align: right;", if ("Jueves" %in% dias_con_real) HTML(fmt_d(tot_j_re - tot_j_aj)) else "-"),
+            th(style = "text-align: right;", if ("Viernes" %in% dias_con_real) HTML(fmt_d(tot_v_re - tot_v_aj)) else "-"),
+            th(style = "text-align: right;", if ("Sábado" %in% dias_con_real) HTML(fmt_d(tot_s_re - tot_s_aj)) else "-"),
+            th(style = "text-align: right;", HTML(fmt_d(tot_ac_delta))),
+            th(style = "text-align: right;", "-"),
+            th(style = "text-align: right;", "-")
+          )
+        )
+      ))
+      
+      datatable(
+        t_var_comp %>% select(-Tipo_Fila),
+        container = sketch_var_comp,
+        rownames  = FALSE,
+        escape    = FALSE,
+        options   = list(
+          dom        = 't',
+          paging     = FALSE,
+          scrollX    = FALSE,
+          autoWidth  = FALSE,
+          ordering   = FALSE,
+          columnDefs = list(
+            list(className = 'dt-left', targets = 0),
+            list(className = 'dt-center', targets = 1),
+            list(
+              className = 'dt-right', 
+              targets = 2:10,
+              render = JS("
+                function(data, type, row, meta) {
+                  if (type !== 'display') return data;
+                  if (data === null || data === undefined || isNaN(data)) return '-';
+                  var isDelta = row[1] && row[1].indexOf('badge-delta-pill') !== -1;
+                  var val = Math.round(data);
+                  if (val === 0) return '-';
+                  var txt = Math.abs(val).toLocaleString('en-US');
+                  if (isDelta) {
+                    var sign = val > 0 ? '+' : '-';
+                    var cls = val > 0 ? 'dif-pos' : 'dif-neg';
+                    var col = val > 0 ? '#16A34A' : '#DC2626';
+                    return '<span class=\"' + cls + '\" style=\"color:' + col + '; font-weight:700;\">' + sign + txt + '</span>';
+                  }
+                  if (meta.col === 10) {
+                    var clsD = val > 0 ? 'dif-pos' : 'dif-neg';
+                    var colD = val > 0 ? '#16A34A' : '#DC2626';
+                    return '<span class=\"' + clsD + '\" style=\"color:' + colD + '; font-weight:700;\">' + val.toLocaleString('en-US') + '</span>';
+                  }
+                  return val.toLocaleString('en-US');
+                }
+              ")
+            )
+          ),
+          rowCallback = JS("
+            function(row, data, index) {
+              if (index % 3 === 0) {
+                $(row).css('border-top', '2px solid #CBD5E1');
+                $('td:eq(0)', row).css({'font-weight': '700', 'color': '#0F172A'});
+              } else {
+                $('td:eq(0)', row).text('');
+              }
+              if (index % 3 === 2) {
+                $(row).css({'background-color': '#F8FAFC', 'border-bottom': '1px solid #E2E8F0'});
+              }
+            }
+          ")
+        )
       )
-    ) %>%
-      formatStyle('Acumulado', fontWeight = '700', color = '#007AFF') %>%
-      formatStyle('Diferencia', color = styleInterval(0, c('#DC2626', '#16A34A')), fontWeight = '700')
+    }
   })
   
   # ----------------------------------------------------------------------------
   # FORMA 2: TABLA RESUMEN POR MÓDULO Y VARIEDAD (Imagen 2)
   # ----------------------------------------------------------------------------
   output$tabla_resumen_modulo_variedad <- renderDT({
-    df <- datos_resumen_base()
-    req(!is.null(df) && nrow(df) > 0)
+    df_aj <- datos_resumen_base()
+    req(!is.null(df_aj) && nrow(df_aj) > 0)
     
-    t_mod <- df %>%
-      group_by(Módulo = Módulo_Str, Variedad = Variedad_Resumen) %>%
-      summarise(
-        Lunes      = sum(coalesce(Lunes, 0), na.rm = TRUE),
-        Martes     = sum(coalesce(Martes, 0), na.rm = TRUE),
-        Miércoles  = sum(coalesce(Miércoles, 0), na.rm = TRUE),
-        Jueves     = sum(coalesce(Jueves, 0), na.rm = TRUE),
-        Viernes    = sum(coalesce(Viernes, 0), na.rm = TRUE),
-        Sábado     = sum(coalesce(Sábado, 0), na.rm = TRUE),
-        Ajuste     = sum(coalesce(Ajuste, 0), na.rm = TRUE),
-        Proyección = sum(coalesce(Proyección, 0), na.rm = TRUE),
-        Diferencia = Ajuste - Proyección,
-        .groups    = "drop"
-      ) %>%
-      arrange(suppressWarnings(as.numeric(Módulo)), Módulo, match(Variedad, orden_variedades_resumen), Variedad)
+    es_comp <- identical(input$switch_modo_resumen, "comparativo")
+    info_rango <- rango_dias_ajuste_activo()
     
-    sketch_mod <- htmltools::withTags(table(
-      class = "display",
-      thead(
-        tr(
-          th(style = "width: 6.5%;", "Módulo"),
-          th(style = "width: 13.5%;", "Variedad"),
-          th(style = "width: 7.5%;", "Lunes"),
-          th(style = "width: 7.5%;", "Martes"),
-          th(style = "width: 7.5%;", "Miércoles"),
-          th(style = "width: 7.5%;", "Jueves"),
-          th(style = "width: 7.5%;", "Viernes"),
-          th(style = "width: 7.5%;", "Sábado"),
-          th(style = "width: 11.5%;", "Ajuste"),
-          th(style = "width: 11.5%;", "Proyección"),
-          th(style = "width: 12%;", "Diferencia")
-        )
-      ),
-      tfoot(
-        tr(lapply(1:11, function(i) th()))
-      )
-    ))
-    
-    datatable(
-      t_mod,
-      container = sketch_mod,
-      rownames  = FALSE,
-      options   = list(
-        dom        = 't',
-        paging     = FALSE,
-        scrollX    = FALSE,
-        autoWidth  = FALSE,
-        ordering   = FALSE,
-        columnDefs = list(
-          list(className = 'dt-center', targets = 0),
-          list(className = 'dt-left', targets = 1),
-          list(
-            className = 'dt-right', 
-            targets = 2:10,
-            render = JS("
-              function(data, type, row, meta) {
-                if (type !== 'display') return data;
-                if (data === null || data === undefined || data === 0 || data === '0') return '-';
-                return Math.round(data).toLocaleString('en-US');
-              }
-            ")
+    if (!es_comp) {
+      # MODO SOLO AJUSTADO (OFICIAL)
+      t_mod <- df_aj %>%
+        group_by(Módulo = Módulo_Str, Variedad = Variedad_Resumen) %>%
+        summarise(
+          Lunes      = sum(coalesce(Lunes, 0), na.rm = TRUE),
+          Martes     = sum(coalesce(Martes, 0), na.rm = TRUE),
+          Miércoles  = sum(coalesce(Miércoles, 0), na.rm = TRUE),
+          Jueves     = sum(coalesce(Jueves, 0), na.rm = TRUE),
+          Viernes    = sum(coalesce(Viernes, 0), na.rm = TRUE),
+          Sábado     = sum(coalesce(Sábado, 0), na.rm = TRUE),
+          Ajuste     = sum(coalesce(Ajuste, 0), na.rm = TRUE),
+          Proyección = sum(coalesce(Proyección, 0), na.rm = TRUE),
+          Diferencia = Ajuste - Proyección,
+          .groups    = "drop"
+        ) %>%
+        arrange(suppressWarnings(as.numeric(Módulo)), Módulo, match(Variedad, orden_variedades_resumen), Variedad)
+      
+      sketch_mod <- htmltools::withTags(table(
+        class = "display",
+        thead(
+          tr(
+            th(style = "width: 6.5%;", "Módulo"),
+            th(style = "width: 13.5%;", "Variedad"),
+            th(style = "width: 7.5%;", "Lunes"),
+            th(style = "width: 7.5%;", "Martes"),
+            th(style = "width: 7.5%;", "Miércoles"),
+            th(style = "width: 7.5%;", "Jueves"),
+            th(style = "width: 7.5%;", "Viernes"),
+            th(style = "width: 7.5%;", "Sábado"),
+            th(style = "width: 11.5%;", "Ajuste"),
+            th(style = "width: 11.5%;", "Proyección"),
+            th(style = "width: 12%;", "Diferencia")
           )
         ),
-        footerCallback = JS("
-          function(tfoot, data, start, end, display) {
-            var api = this.api();
-            var numVal = function(i) {
-              if (typeof i === 'number') return i;
-              if (typeof i === 'string') {
-                var v = parseFloat(i.replace(/[^0-9.-]+/g, ''));
-                return isNaN(v) ? 0 : v;
+        tfoot(
+          tr(lapply(1:11, function(i) th()))
+        )
+      ))
+      
+      datatable(
+        t_mod,
+        container = sketch_mod,
+        rownames  = FALSE,
+        escape    = FALSE,
+        options   = list(
+          dom        = 't',
+          paging     = FALSE,
+          scrollX    = FALSE,
+          autoWidth  = FALSE,
+          ordering   = FALSE,
+          columnDefs = list(
+            list(className = 'dt-center', targets = 0),
+            list(className = 'dt-left', targets = 1),
+            list(
+              className = 'dt-right', 
+              targets = 2:10,
+              render = JS("
+                function(data, type, row, meta) {
+                  if (type !== 'display') return data;
+                  if (data === null || data === undefined || isNaN(data)) return '-';
+                  var val = Math.round(data);
+                  if (val === 0) return '-';
+                  var txt = val.toLocaleString('en-US');
+                  if (meta.col === 10) {
+                    var cls = val > 0 ? 'dif-pos' : 'dif-neg';
+                    var col = val > 0 ? '#16A34A' : '#DC2626';
+                    return '<span class=\"' + cls + '\" style=\"color:' + col + '; font-weight:700;\">' + txt + '</span>';
+                  }
+                  return txt;
+                }
+              ")
+            )
+          ),
+          footerCallback = JS("
+            function(tfoot, data, start, end, display) {
+              var api = this.api();
+              var numVal = function(i) {
+                if (typeof i === 'number') return i;
+                if (typeof i === 'string') {
+                  var v = parseFloat(i.replace(/[^0-9.-]+/g, ''));
+                  return isNaN(v) ? 0 : v;
+                }
+                return 0;
+              };
+              var fmt = function(n) {
+                return Math.round(n).toLocaleString('en-US');
+              };
+              $(api.column(0).footer()).html('Total general');
+              $(api.column(1).footer()).html('');
+              for (var c = 2; c <= 10; c++) {
+                var total = api.column(c).data().reduce(function(a, b) {
+                  return numVal(a) + numVal(b);
+                }, 0);
+                var html = fmt(total);
+                if (c === 10) {
+                  var totR = Math.round(total);
+                  if (totR !== 0) {
+                    var cls = totR > 0 ? 'dif-pos' : 'dif-neg';
+                    var col = totR > 0 ? '#16A34A' : '#DC2626';
+                    html = '<span class=\"' + cls + '\" style=\"color:' + col + '; font-weight:800;\">' + html + '</span>';
+                  }
+                }
+                $(api.column(c).footer()).html(html);
               }
-              return 0;
-            };
-            var fmt = function(n) {
-              return Math.round(n).toLocaleString('en-US');
-            };
-            $(api.column(0).footer()).html('Total general');
-            $(api.column(1).footer()).html('');
-            for (var c = 2; c <= 10; c++) {
-              var total = api.column(c).data().reduce(function(a, b) {
-                return numVal(a) + numVal(b);
-              }, 0);
-              var html = fmt(total);
-              if (c === 10) {
-                var col = total >= 0 ? '#16A34A' : '#DC2626';
-                html = '<span style=\"color:' + col + '; font-weight:800;\">' + html + '</span>';
-              }
-              $(api.column(c).footer()).html(html);
+              $(tfoot).find('th').css({'font-weight': '800', 'font-size': '15px', 'border-top': '2px solid #4674B9', 'border-bottom': '3px double #4674B9', 'background-color': '#F1F5F9', 'color': '#0F172A', 'padding': '12px 12px'});
             }
-            $(tfoot).find('th').css({'font-weight': '800', 'font-size': '15px', 'border-top': '2px solid #4674B9', 'border-bottom': '3px double #4674B9', 'background-color': '#F1F5F9', 'color': '#0F172A', 'padding': '12px 12px'});
+          ")
+        )
+      ) %>%
+        formatStyle('Ajuste', fontWeight = '700', color = '#007AFF') %>%
+        formatStyle('Diferencia', color = styleInterval(c(-1e-6, 1e-6), c('#DC2626', '#64748B', '#16A34A')), fontWeight = '700')
+      
+    } else {
+      # MODO COMPARATIVO: MÓDULO Y VARIEDAD CON COLUMNAS AJUSTADO VS REAL SAP Y DELTA
+      df_re <- tryCatch(datos_resumen_real(), error = function(e) NULL)
+      if (is.null(df_re) || nrow(df_re) == 0) df_re <- df_aj
+      
+      dias_semana <- c("Lunes", "Martes", "Miércoles", "Jueves", "Viernes", "Sábado")
+      dias_con_real <- dias_semana[sapply(dias_semana, function(d) {
+        d %in% names(df_re) && sum(coalesce(df_re[[d]], 0), na.rm = TRUE) > 0
+      })]
+      
+      t_mod_aj <- df_aj %>%
+        group_by(Módulo = Módulo_Str, Variedad = Variedad_Resumen) %>%
+        summarise(
+          Lunes      = sum(coalesce(Lunes, 0), na.rm = TRUE),
+          Martes     = sum(coalesce(Martes, 0), na.rm = TRUE),
+          Miércoles  = sum(coalesce(Miércoles, 0), na.rm = TRUE),
+          Jueves     = sum(coalesce(Jueves, 0), na.rm = TRUE),
+          Viernes    = sum(coalesce(Viernes, 0), na.rm = TRUE),
+          Sábado     = sum(coalesce(Sábado, 0), na.rm = TRUE),
+          Ajuste     = sum(coalesce(Ajuste, 0), na.rm = TRUE),
+          Proyección = sum(coalesce(Proyección, 0), na.rm = TRUE),
+          .groups    = "drop"
+        )
+      
+      cols_reales_re <- intersect(dias_con_real, names(df_re))
+      t_mod_re <- df_re %>%
+        mutate(
+          Real_A_La_Fecha = if (length(cols_reales_re) > 0) {
+            rowSums(across(all_of(cols_reales_re), ~ coalesce(.x, 0)), na.rm = TRUE)
+          } else {
+            0
           }
-        ")
-      )
-    ) %>%
-      formatStyle('Ajuste', fontWeight = '700', color = '#007AFF') %>%
-      formatStyle('Diferencia', color = styleInterval(0, c('#DC2626', '#16A34A')), fontWeight = '700')
+        ) %>%
+        group_by(Módulo = Módulo_Str, Variedad = Variedad_Resumen) %>%
+        summarise(
+          Real_A_La_Fecha = sum(Real_A_La_Fecha, na.rm = TRUE),
+          .groups         = "drop"
+        )
+      
+      # Ajustado a la fecha para cada fila (solo días que tienen real cosechado)
+      cols_reales_aj <- intersect(dias_con_real, names(t_mod_aj))
+      t_mod_aj <- t_mod_aj %>%
+        mutate(
+          Aj_A_La_Fecha = if (length(cols_reales_aj) > 0) {
+            rowSums(across(all_of(cols_reales_aj), ~ coalesce(.x, 0)), na.rm = TRUE)
+          } else {
+            0
+          }
+        )
+      
+      t_mod_comp <- full_join(t_mod_aj, t_mod_re, by = c("Módulo", "Variedad")) %>%
+        mutate(
+          Lunes              = coalesce(Lunes, 0),
+          Martes             = coalesce(Martes, 0),
+          Miércoles          = coalesce(Miércoles, 0),
+          Jueves             = coalesce(Jueves, 0),
+          Viernes            = coalesce(Viernes, 0),
+          Sábado             = coalesce(Sábado, 0),
+          `Cosecha Ajustada` = coalesce(Ajuste, 0),
+          `Cosecha Real SAP` = coalesce(Real_A_La_Fecha, 0),
+          `Δ Real vs Aj`     = `Cosecha Real SAP` - coalesce(Aj_A_La_Fecha, 0),
+          Proyección         = coalesce(Proyección, 0),
+          Diferencia         = `Cosecha Ajustada` - Proyección
+        ) %>%
+        arrange(suppressWarnings(as.numeric(Módulo)), Módulo, match(Variedad, orden_variedades_resumen), Variedad) %>%
+        select(Módulo, Variedad, Lunes, Martes, Miércoles, Jueves, Viernes, Sábado, `Cosecha Ajustada`, `Cosecha Real SAP`, `Δ Real vs Aj`, Proyección, Diferencia)
+      
+      sketch_mod_comp <- htmltools::withTags(table(
+        class = "display",
+        thead(
+          tr(
+            th(style = "width: 5.5%;", "Módulo"),
+            th(style = "width: 12%;", "Variedad"),
+            th(style = "width: 6.5%;", "Lunes"),
+            th(style = "width: 6.5%;", "Martes"),
+            th(style = "width: 6.5%;", "Miércoles"),
+            th(style = "width: 6.5%;", "Jueves"),
+            th(style = "width: 6.5%;", "Viernes"),
+            th(style = "width: 6.5%;", "Sábado"),
+            th(style = "width: 9.5%; color: #007AFF;", "Cosecha Ajustada"),
+            th(style = "width: 9.5%; color: #475569;", "Cosecha Real SAP"),
+            th(style = "width: 8%;", "Δ Real vs Aj"),
+            th(style = "width: 8%;", "Proyección"),
+            th(style = "width: 8.5%;", "Diferencia")
+          )
+        ),
+        tfoot(
+          tr(lapply(1:13, function(i) th()))
+        )
+      ))
+      
+      datatable(
+        t_mod_comp,
+        container = sketch_mod_comp,
+        rownames  = FALSE,
+        escape    = FALSE,
+        options   = list(
+          dom        = 't',
+          paging     = FALSE,
+          scrollX    = FALSE,
+          autoWidth  = FALSE,
+          ordering   = FALSE,
+          columnDefs = list(
+            list(className = 'dt-center', targets = 0),
+            list(className = 'dt-left', targets = 1),
+            list(
+              className = 'dt-right', 
+              targets = 2:12,
+              render = JS("
+                function(data, type, row, meta) {
+                  if (type !== 'display') return data;
+                  if (data === null || data === undefined || isNaN(data)) return '-';
+                  var val = Math.round(data);
+                  if (val === 0) return '-';
+                  var txt = Math.abs(val).toLocaleString('en-US');
+                  if (meta.col === 10) {
+                    var sign = val > 0 ? '+' : '-';
+                    var cls = val > 0 ? 'dif-pos' : 'dif-neg';
+                    var col = val > 0 ? '#16A34A' : '#DC2626';
+                    return '<span class=\"' + cls + '\" style=\"color:' + col + '; font-weight:700;\">' + sign + txt + '</span>';
+                  }
+                  if (meta.col === 12) {
+                    var clsD = val > 0 ? 'dif-pos' : 'dif-neg';
+                    var colD = val > 0 ? '#16A34A' : '#DC2626';
+                    return '<span class=\"' + clsD + '\" style=\"color:' + colD + '; font-weight:700;\">' + val.toLocaleString('en-US') + '</span>';
+                  }
+                  return val.toLocaleString('en-US');
+                }
+              ")
+            )
+          ),
+          footerCallback = JS("
+            function(tfoot, data, start, end, display) {
+              var api = this.api();
+              var numVal = function(i) {
+                if (typeof i === 'number') return i;
+                if (typeof i === 'string') {
+                  var v = parseFloat(i.replace(/[^0-9.-]+/g, ''));
+                  return isNaN(v) ? 0 : v;
+                }
+                return 0;
+              };
+              var fmt = function(n) {
+                return Math.round(n).toLocaleString('en-US');
+              };
+              $(api.column(0).footer()).html('Total general');
+              $(api.column(1).footer()).html('');
+              for (var c = 2; c <= 12; c++) {
+                var total = api.column(c).data().reduce(function(a, b) {
+                  return numVal(a) + numVal(b);
+                }, 0);
+                var html = fmt(total);
+                if (c === 8) {
+                  html = '<span style=\"color:#007AFF; font-weight:800;\">' + html + '</span>';
+                } else if (c === 9) {
+                  html = '<span style=\"color:#475569; font-weight:800;\">' + html + '</span>';
+                } else if (c === 10) {
+                  var totDe = Math.round(total);
+                  if (totDe !== 0) {
+                    var clsDe = totDe > 0 ? 'dif-pos' : 'dif-neg';
+                    var colDe = totDe > 0 ? '#16A34A' : '#DC2626';
+                    var signDe = totDe > 0 ? '+' : '';
+                    html = '<span class=\"' + clsDe + '\" style=\"color:' + colDe + '; font-weight:800;\">' + signDe + html + '</span>';
+                  }
+                } else if (c === 12) {
+                  var totDif = Math.round(total);
+                  if (totDif !== 0) {
+                    var clsDif = totDif > 0 ? 'dif-pos' : 'dif-neg';
+                    var colDif = totDif > 0 ? '#16A34A' : '#DC2626';
+                    html = '<span class=\"' + clsDif + '\" style=\"color:' + colDif + '; font-weight:800;\">' + html + '</span>';
+                  }
+                }
+                $(api.column(c).footer()).html(html);
+              }
+              $(tfoot).find('th').css({'font-weight': '800', 'font-size': '15px', 'border-top': '2px solid #4674B9', 'border-bottom': '3px double #4674B9', 'background-color': '#F1F5F9', 'color': '#0F172A', 'padding': '12px 10px'});
+            }
+          ")
+        )
+      ) %>%
+        formatStyle('Cosecha Ajustada', fontWeight = '700', color = '#007AFF') %>%
+        formatStyle('Cosecha Real SAP', fontWeight = '700', color = '#475569') %>%
+        formatStyle('Diferencia', color = styleInterval(c(-1e-6, 1e-6), c('#DC2626', '#64748B', '#16A34A')), fontWeight = '700')
+    }
   })
   
   # ----------------------------------------------------------------------------
   # FORMA 3A: DISTRIBUCIÓN COMERCIAL - COMPARATIVO (Imagen 3 Arriba)
   # ----------------------------------------------------------------------------
   output$tabla_resumen_programa_comp <- renderDT({
-    df <- datos_resumen_base()
-    req(!is.null(df) && nrow(df) > 0)
+    df_aj <- datos_resumen_base()
+    req(!is.null(df_aj) && nrow(df_aj) > 0)
     
+    es_comp <- identical(input$switch_modo_resumen, "comparativo")
     col_proy_nombre <- paste0("Proyectado S", input$filtro_semana)
     
-    t_prog_comp <- df %>%
-      group_by(`DISTRIBUCION DE KG` = Programa) %>%
-      summarise(
-        Proyectado   = round(sum(coalesce(Proyección, 0), na.rm = TRUE)),
-        Ajuste       = round(sum(coalesce(Ajuste, 0), na.rm = TRUE)),
-        `Dif.`       = Ajuste - Proyectado,
-        Cumplimiento = ifelse(Proyectado > 0, round((Ajuste / Proyectado) * 100), 0),
-        .groups      = "drop"
-      ) %>%
-      arrange(match(`DISTRIBUCION DE KG`, orden_programas_comercial))
-    
-    names(t_prog_comp)[names(t_prog_comp) == "Proyectado"] <- col_proy_nombre
-    
-    sketch_pcomp <- htmltools::withTags(table(
-      class = "display",
-      thead(
-        tr(
-          th(style = "width: 28%;", "DISTRIBUCION DE KG"),
-          th(style = "width: 18%;", col_proy_nombre),
-          th(style = "width: 18%;", "Ajuste"),
-          th(style = "width: 18%;", "Dif."),
-          th(style = "width: 18%;", "Cumplimiento")
-        )
-      ),
-      tfoot(
-        tr(lapply(1:5, function(i) th()))
-      )
-    ))
-    
-    datatable(
-      t_prog_comp,
-      container = sketch_pcomp,
-      rownames  = FALSE,
-      options   = list(
-        dom        = 't',
-        paging     = FALSE,
-        scrollX    = FALSE,
-        autoWidth  = FALSE,
-        ordering   = FALSE,
-        columnDefs = list(
-          list(className = 'dt-left', targets = 0),
-          list(
-            className = 'dt-right', 
-            targets = 1:3,
-            render = JS("
-              function(data, type, row) {
-                if (type !== 'display') return data;
-                if (data === null || data === undefined) return '-';
-                return Math.round(data).toLocaleString('en-US');
-              }
-            ")
-          ),
-          list(
-            className = 'dt-right',
-            targets = 4,
-            render = JS("
-              function(data, type, row) {
-                if (type !== 'display') return data;
-                return Math.round(data) + '%';
-              }
-            ")
+    if (!es_comp) {
+      t_prog_comp <- df_aj %>%
+        group_by(`DISTRIBUCION DE KG` = Programa) %>%
+        summarise(
+          Proyectado   = round(sum(coalesce(Proyección, 0), na.rm = TRUE)),
+          Ajuste       = round(sum(coalesce(Ajuste, 0), na.rm = TRUE)),
+          `Dif.`       = Ajuste - Proyectado,
+          Cumplimiento = ifelse(Proyectado > 0, round((Ajuste / Proyectado) * 100), 0),
+          .groups      = "drop"
+        ) %>%
+        arrange(match(`DISTRIBUCION DE KG`, orden_programas_comercial))
+      
+      names(t_prog_comp)[names(t_prog_comp) == "Proyectado"] <- col_proy_nombre
+      
+      sketch_pcomp <- htmltools::withTags(table(
+        class = "display",
+        thead(
+          tr(
+            th(style = "width: 28%;", "DISTRIBUCION DE KG"),
+            th(style = "width: 18%;", col_proy_nombre),
+            th(style = "width: 18%;", "Ajuste"),
+            th(style = "width: 18%;", "Dif."),
+            th(style = "width: 18%;", "Cumplimiento")
           )
         ),
-        footerCallback = JS("
-          function(tfoot, data, start, end, display) {
-            var api = this.api();
-            var numVal = function(i) {
-              if (typeof i === 'number') return i;
-              if (typeof i === 'string') {
-                var v = parseFloat(i.replace(/[^0-9.-]+/g, ''));
-                return isNaN(v) ? 0 : v;
+        tfoot(
+          tr(lapply(1:5, function(i) th()))
+        )
+      ))
+      
+      datatable(
+        t_prog_comp,
+        container = sketch_pcomp,
+        rownames  = FALSE,
+        escape    = FALSE,
+        options   = list(
+          dom        = 't',
+          paging     = FALSE,
+          scrollX    = FALSE,
+          autoWidth  = FALSE,
+          ordering   = FALSE,
+          columnDefs = list(
+            list(className = 'dt-left', targets = 0),
+            list(
+              className = 'dt-right', 
+              targets = 1:3,
+              render = JS("
+                function(data, type, row, meta) {
+                  if (type !== 'display') return data;
+                  if (data === null || data === undefined || isNaN(data)) return '-';
+                  var val = Math.round(data);
+                  var txt = val.toLocaleString('en-US');
+                  if (meta.col === 3 && val !== 0) {
+                    var cls = val > 0 ? 'dif-pos' : 'dif-neg';
+                    var col = val > 0 ? '#16A34A' : '#DC2626';
+                    return '<span class=\"' + cls + '\" style=\"color:' + col + '; font-weight:700;\">' + txt + '</span>';
+                  }
+                  return txt;
+                }
+              ")
+            ),
+            list(
+              className = 'dt-right',
+              targets = 4,
+              render = JS("
+                function(data, type, row) {
+                  if (type !== 'display') return data;
+                  return Math.round(data) + '%';
+                }
+              ")
+            )
+          ),
+          footerCallback = JS("
+            function(tfoot, data, start, end, display) {
+              var api = this.api();
+              var numVal = function(i) {
+                if (typeof i === 'number') return i;
+                if (typeof i === 'string') {
+                  var v = parseFloat(i.replace(/[^0-9.-]+/g, ''));
+                  return isNaN(v) ? 0 : v;
+                }
+                return 0;
+              };
+              var fmt = function(n) {
+                return Math.round(n).toLocaleString('en-US');
+              };
+              var totP = api.column(1).data().reduce(function(a, b) { return numVal(a) + numVal(b); }, 0);
+              var totA = api.column(2).data().reduce(function(a, b) { return numVal(a) + numVal(b); }, 0);
+              var totD = totA - totP;
+              var totC = totP > 0 ? Math.round((totA / totP) * 100) : 0;
+              
+              $(api.column(0).footer()).html('Total');
+              $(api.column(1).footer()).html(fmt(totP));
+              $(api.column(2).footer()).html(fmt(totA));
+              var totDR = Math.round(totD);
+              var difHtml = fmt(totD);
+              if (totDR !== 0) {
+                var difCls = totDR > 0 ? 'dif-pos' : 'dif-neg';
+                var difCol = totDR > 0 ? '#16A34A' : '#DC2626';
+                difHtml = '<span class=\"' + difCls + '\" style=\"color:' + difCol + '; font-weight:800;\">' + difHtml + '</span>';
               }
-              return 0;
-            };
-            var fmt = function(n) {
-              return Math.round(n).toLocaleString('en-US');
-            };
-            var totP = api.column(1).data().reduce(function(a, b) { return numVal(a) + numVal(b); }, 0);
-            var totA = api.column(2).data().reduce(function(a, b) { return numVal(a) + numVal(b); }, 0);
-            var totD = totA - totP;
-            var totC = totP > 0 ? Math.round((totA / totP) * 100) : 0;
-            
-            $(api.column(0).footer()).html('Total');
-            $(api.column(1).footer()).html(fmt(totP));
-            $(api.column(2).footer()).html(fmt(totA));
-            var difCol = totD >= 0 ? '#16A34A' : '#DC2626';
-            $(api.column(3).footer()).html('<span style=\"color:' + difCol + '; font-weight:800;\">' + fmt(totD) + '</span>');
-            $(api.column(4).footer()).html(totC + '%');
-            
-            $(tfoot).find('th').css({'font-weight': '800', 'font-size': '15px', 'border-top': '2px solid #4674B9', 'border-bottom': '3px double #4674B9', 'background-color': '#F1F5F9', 'color': '#0F172A', 'padding': '12px 12px'});
+              $(api.column(3).footer()).html(difHtml);
+              $(api.column(4).footer()).html(totC + '%');
+              
+              $(tfoot).find('th').css({'font-weight': '800', 'font-size': '15px', 'border-top': '2px solid #4674B9', 'border-bottom': '3px double #4674B9', 'background-color': '#F1F5F9', 'color': '#0F172A', 'padding': '12px 12px'});
+            }
+          ")
+        )
+      ) %>%
+        formatStyle('Ajuste', fontWeight = '700', color = '#007AFF') %>%
+        formatStyle('Dif.', color = styleInterval(c(-1e-6, 1e-6), c('#DC2626', '#64748B', '#16A34A')), fontWeight = '700') %>%
+        formatStyle('Cumplimiento', fontWeight = '700')
+      
+    } else {
+      # MODO COMPARATIVO: DISTRIBUCIÓN COMERCIAL CON REAL SAP Y DELTA
+      df_re <- tryCatch(datos_resumen_real(), error = function(e) NULL)
+      if (is.null(df_re) || nrow(df_re) == 0) df_re <- df_aj
+      
+      dias_semana <- c("Lunes", "Martes", "Miércoles", "Jueves", "Viernes", "Sábado")
+      dias_con_real <- dias_semana[sapply(dias_semana, function(d) {
+        d %in% names(df_re) && sum(coalesce(df_re[[d]], 0), na.rm = TRUE) > 0
+      })]
+      
+      cols_reales_aj <- intersect(dias_con_real, names(df_aj))
+      cols_reales_re <- intersect(dias_con_real, names(df_re))
+      
+      t_prog_aj <- df_aj %>%
+        mutate(
+          Aj_A_La_Fecha = if (length(cols_reales_aj) > 0) {
+            rowSums(across(all_of(cols_reales_aj), ~ coalesce(.x, 0)), na.rm = TRUE)
+          } else {
+            0
           }
-        ")
-      )
-    ) %>%
-      formatStyle('Ajuste', fontWeight = '700', color = '#007AFF') %>%
-      formatStyle('Dif.', color = styleInterval(0, c('#DC2626', '#16A34A')), fontWeight = '700') %>%
-      formatStyle('Cumplimiento', fontWeight = '700')
+        ) %>%
+        group_by(`DISTRIBUCION DE KG` = Programa) %>%
+        summarise(
+          Proyectado    = round(sum(coalesce(Proyección, 0), na.rm = TRUE)),
+          Ajuste        = round(sum(coalesce(Ajuste, 0), na.rm = TRUE)),
+          Aj_A_La_Fecha = round(sum(Aj_A_La_Fecha, na.rm = TRUE)),
+          .groups       = "drop"
+        )
+      
+      t_prog_re <- df_re %>%
+        mutate(
+          `Real SAP` = if (length(cols_reales_re) > 0) {
+            rowSums(across(all_of(cols_reales_re), ~ coalesce(.x, 0)), na.rm = TRUE)
+          } else {
+            0
+          }
+        ) %>%
+        group_by(`DISTRIBUCION DE KG` = Programa) %>%
+        summarise(
+          `Real SAP` = round(sum(`Real SAP`, na.rm = TRUE)),
+          .groups    = "drop"
+        )
+      
+      t_prog_unif <- full_join(t_prog_aj, t_prog_re, by = "DISTRIBUCION DE KG") %>%
+        mutate(
+          Proyectado     = coalesce(Proyectado, 0),
+          Ajuste         = coalesce(Ajuste, 0),
+          `Real SAP`     = coalesce(`Real SAP`, 0),
+          `Δ Real vs Aj` = `Real SAP` - coalesce(Aj_A_La_Fecha, 0),
+          `Dif.`         = Ajuste - Proyectado,
+          Cumplimiento   = ifelse(Proyectado > 0, round((Ajuste / Proyectado) * 100), 0)
+        ) %>%
+        arrange(match(`DISTRIBUCION DE KG`, orden_programas_comercial))
+      
+      names(t_prog_unif)[names(t_prog_unif) == "Proyectado"] <- col_proy_nombre
+      
+      sketch_pcomp_vs <- htmltools::withTags(table(
+        class = "display",
+        thead(
+          tr(
+            th(style = "width: 24%;", "DISTRIBUCION DE KG"),
+            th(style = "width: 14%;", col_proy_nombre),
+            th(style = "width: 14%; color: #007AFF;", "Ajuste"),
+            th(style = "width: 14%; color: #475569;", "Real SAP"),
+            th(style = "width: 12%;", "Δ Real vs Aj"),
+            th(style = "width: 11%;", "Dif."),
+            th(style = "width: 11%;", "Cumplimiento")
+          )
+        ),
+        tfoot(
+          tr(lapply(1:7, function(i) th()))
+        )
+      ))
+      
+      datatable(
+        t_prog_unif,
+        container = sketch_pcomp_vs,
+        rownames  = FALSE,
+        escape    = FALSE,
+        options   = list(
+          dom        = 't',
+          paging     = FALSE,
+          scrollX    = FALSE,
+          autoWidth  = FALSE,
+          ordering   = FALSE,
+          columnDefs = list(
+            list(className = 'dt-left', targets = 0),
+            list(
+              className = 'dt-right', 
+              targets = 1:5,
+              render = JS("
+                function(data, type, row, meta) {
+                  if (type !== 'display') return data;
+                  if (data === null || data === undefined || isNaN(data)) return '-';
+                  var val = Math.round(data);
+                  if (val === 0) return '-';
+                  var txt = Math.abs(val).toLocaleString('en-US');
+                  if (meta.col === 4) {
+                    var sign = val > 0 ? '+' : '-';
+                    var cls = val > 0 ? 'dif-pos' : 'dif-neg';
+                    var col = val > 0 ? '#16A34A' : '#DC2626';
+                    return '<span class=\"' + cls + '\" style=\"color:' + col + '; font-weight:700;\">' + sign + txt + '</span>';
+                  }
+                  if (meta.col === 5) {
+                    var clsD = val > 0 ? 'dif-pos' : 'dif-neg';
+                    var colD = val > 0 ? '#16A34A' : '#DC2626';
+                    return '<span class=\"' + clsD + '\" style=\"color:' + colD + '; font-weight:700;\">' + val.toLocaleString('en-US') + '</span>';
+                  }
+                  return val.toLocaleString('en-US');
+                }
+              ")
+            ),
+            list(
+              className = 'dt-right',
+              targets = 6,
+              render = JS("
+                function(data, type, row) {
+                  if (type !== 'display') return data;
+                  return Math.round(data) + '%';
+                }
+              ")
+            )
+          ),
+          footerCallback = JS("
+            function(tfoot, data, start, end, display) {
+              var api = this.api();
+              var numVal = function(i) {
+                if (typeof i === 'number') return i;
+                if (typeof i === 'string') {
+                  var v = parseFloat(i.replace(/[^0-9.-]+/g, ''));
+                  return isNaN(v) ? 0 : v;
+                }
+                return 0;
+              };
+              var fmt = function(n) {
+                return Math.round(n).toLocaleString('en-US');
+              };
+              var totP = api.column(1).data().reduce(function(a, b) { return numVal(a) + numVal(b); }, 0);
+              var totA = api.column(2).data().reduce(function(a, b) { return numVal(a) + numVal(b); }, 0);
+              var totR = api.column(3).data().reduce(function(a, b) { return numVal(a) + numVal(b); }, 0);
+              var totDelta = api.column(4).data().reduce(function(a, b) { return numVal(a) + numVal(b); }, 0);
+              var totD = totA - totP;
+              var totC = totP > 0 ? Math.round((totA / totP) * 100) : 0;
+              
+              $(api.column(0).footer()).html('Total');
+              $(api.column(1).footer()).html(fmt(totP));
+              $(api.column(2).footer()).html('<span style=\"color:#007AFF; font-weight:800;\">' + fmt(totA) + '</span>');
+              $(api.column(3).footer()).html('<span style=\"color:#475569; font-weight:800;\">' + fmt(totR) + '</span>');
+              var totDelR = Math.round(totDelta);
+              var delHtml = fmt(Math.abs(totDelta));
+              if (totDelR !== 0) {
+                var delCls = totDelR > 0 ? 'dif-pos' : 'dif-neg';
+                var delCol = totDelR > 0 ? '#16A34A' : '#DC2626';
+                var delSign = totDelR > 0 ? '+' : '-';
+                delHtml = '<span class=\"' + delCls + '\" style=\"color:' + delCol + '; font-weight:800;\">' + delSign + delHtml + '</span>';
+              }
+              $(api.column(4).footer()).html(delHtml);
+              var totDR = Math.round(totD);
+              var difHtml = fmt(totD);
+              if (totDR !== 0) {
+                var difCls = totDR > 0 ? 'dif-pos' : 'dif-neg';
+                var difCol = totDR > 0 ? '#16A34A' : '#DC2626';
+                difHtml = '<span class=\"' + difCls + '\" style=\"color:' + difCol + '; font-weight:800;\">' + difHtml + '</span>';
+              }
+              $(api.column(5).footer()).html(difHtml);
+              $(api.column(6).footer()).html(totC + '%');
+              
+              $(tfoot).find('th').css({'font-weight': '800', 'font-size': '15px', 'border-top': '2px solid #4674B9', 'border-bottom': '3px double #4674B9', 'background-color': '#F1F5F9', 'color': '#0F172A', 'padding': '12px 12px'});
+            }
+          ")
+        )
+      ) %>%
+        formatStyle('Ajuste', fontWeight = '700', color = '#007AFF') %>%
+        formatStyle('Real SAP', fontWeight = '700', color = '#475569') %>%
+        formatStyle('Dif.', color = styleInterval(c(-1e-6, 1e-6), c('#DC2626', '#64748B', '#16A34A')), fontWeight = '700') %>%
+        formatStyle('Cumplimiento', fontWeight = '700')
+    }
   })
   
   # ----------------------------------------------------------------------------
   # FORMA 3B: DISTRIBUCIÓN COMERCIAL - POR DÍA (Imagen 3 Abajo)
   # ----------------------------------------------------------------------------
   output$tabla_resumen_programa_dias <- renderDT({
-    df <- datos_resumen_base()
-    req(!is.null(df) && nrow(df) > 0)
+    df_aj <- datos_resumen_base()
+    req(!is.null(df_aj) && nrow(df_aj) > 0)
     
-    t_prog_dias <- df %>%
-      group_by(`DISTRIBUCION DE KG` = Programa) %>%
-      summarise(
-        Lunes      = sum(coalesce(Lunes, 0), na.rm = TRUE),
-        Martes     = sum(coalesce(Martes, 0), na.rm = TRUE),
-        Miércoles  = sum(coalesce(Miércoles, 0), na.rm = TRUE),
-        Jueves     = sum(coalesce(Jueves, 0), na.rm = TRUE),
-        Viernes    = sum(coalesce(Viernes, 0), na.rm = TRUE),
-        Sábado     = sum(coalesce(Sábado, 0), na.rm = TRUE),
-        Acumulado  = sum(coalesce(Ajuste, 0), na.rm = TRUE),
-        Proyectado = sum(coalesce(Proyección, 0), na.rm = TRUE),
-        Diferencia = Acumulado - Proyectado,
-        .groups    = "drop"
-      ) %>%
-      arrange(match(`DISTRIBUCION DE KG`, orden_programas_comercial))
+    es_comp <- identical(input$switch_modo_resumen, "comparativo")
+    info_rango <- rango_dias_ajuste_activo()
     
-    sketch_pdias <- htmltools::withTags(table(
-      class = "display",
-      thead(
-        tr(
-          th(style = "width: 20%;", "DISTRIBUCION DE KG"),
-          th(style = "width: 8%;", "Lunes"),
-          th(style = "width: 8%;", "Martes"),
-          th(style = "width: 8%;", "Miércoles"),
-          th(style = "width: 8%;", "Jueves"),
-          th(style = "width: 8%;", "Viernes"),
-          th(style = "width: 8%;", "Sábado"),
-          th(style = "width: 11%;", "Acumulado"),
-          th(style = "width: 11%;", "Proyectado"),
-          th(style = "width: 10%;", "Diferencia")
-        )
-      ),
-      tfoot(
-        tr(lapply(1:10, function(i) th()))
-      )
-    ))
-    
-    datatable(
-      t_prog_dias,
-      container = sketch_pdias,
-      rownames  = FALSE,
-      options   = list(
-        dom        = 't',
-        paging     = FALSE,
-        scrollX    = FALSE,
-        autoWidth  = FALSE,
-        ordering   = FALSE,
-        columnDefs = list(
-          list(className = 'dt-left', targets = 0),
-          list(
-            className = 'dt-right', 
-            targets = 1:9,
-            render = JS("
-              function(data, type, row) {
-                if (type !== 'display') return data;
-                if (data === null || data === undefined || data === 0 || data === '0') return '-';
-                return Math.round(data).toLocaleString('en-US');
-              }
-            ")
+    if (!es_comp) {
+      t_prog_dias <- df_aj %>%
+        group_by(`DISTRIBUCION DE KG` = Programa) %>%
+        summarise(
+          Lunes      = sum(coalesce(Lunes, 0), na.rm = TRUE),
+          Martes     = sum(coalesce(Martes, 0), na.rm = TRUE),
+          Miércoles  = sum(coalesce(Miércoles, 0), na.rm = TRUE),
+          Jueves     = sum(coalesce(Jueves, 0), na.rm = TRUE),
+          Viernes    = sum(coalesce(Viernes, 0), na.rm = TRUE),
+          Sábado     = sum(coalesce(Sábado, 0), na.rm = TRUE),
+          Acumulado  = sum(coalesce(Ajuste, 0), na.rm = TRUE),
+          Proyectado = sum(coalesce(Proyección, 0), na.rm = TRUE),
+          Diferencia = Acumulado - Proyectado,
+          .groups    = "drop"
+        ) %>%
+        arrange(match(`DISTRIBUCION DE KG`, orden_programas_comercial))
+      
+      sketch_pdias <- htmltools::withTags(table(
+        class = "display",
+        thead(
+          tr(
+            th(style = "width: 20%;", "DISTRIBUCION DE KG"),
+            th(style = "width: 8%;", "Lunes"),
+            th(style = "width: 8%;", "Martes"),
+            th(style = "width: 8%;", "Miércoles"),
+            th(style = "width: 8%;", "Jueves"),
+            th(style = "width: 8%;", "Viernes"),
+            th(style = "width: 8%;", "Sábado"),
+            th(style = "width: 11%;", "Acumulado"),
+            th(style = "width: 11%;", "Proyectado"),
+            th(style = "width: 10%;", "Diferencia")
           )
         ),
-        footerCallback = JS("
-          function(tfoot, data, start, end, display) {
-            var api = this.api();
-            var numVal = function(i) {
-              if (typeof i === 'number') return i;
-              if (typeof i === 'string') {
-                var v = parseFloat(i.replace(/[^0-9.-]+/g, ''));
-                return isNaN(v) ? 0 : v;
+        tfoot(
+          tr(lapply(1:10, function(i) th()))
+        )
+      ))
+      
+      datatable(
+        t_prog_dias,
+        container = sketch_pdias,
+        rownames  = FALSE,
+        escape    = FALSE,
+        options   = list(
+          dom        = 't',
+          paging     = FALSE,
+          scrollX    = FALSE,
+          autoWidth  = FALSE,
+          ordering   = FALSE,
+          columnDefs = list(
+            list(className = 'dt-left', targets = 0),
+            list(
+              className = 'dt-right', 
+              targets = 1:9,
+              render = JS("
+                function(data, type, row, meta) {
+                  if (type !== 'display') return data;
+                  if (data === null || data === undefined || isNaN(data)) return '-';
+                  var val = Math.round(data);
+                  if (val === 0) return '-';
+                  var txt = val.toLocaleString('en-US');
+                  if (meta.col === 9) {
+                    var cls = val > 0 ? 'dif-pos' : 'dif-neg';
+                    var col = val > 0 ? '#16A34A' : '#DC2626';
+                    return '<span class=\"' + cls + '\" style=\"color:' + col + '; font-weight:800;\">' + txt + '</span>';
+                  }
+                  return txt;
+                }
+              ")
+            )
+          ),
+          footerCallback = JS("
+            function(tfoot, data, start, end, display) {
+              var api = this.api();
+              var numVal = function(i) {
+                if (typeof i === 'number') return i;
+                if (typeof i === 'string') {
+                  var v = parseFloat(i.replace(/[^0-9.-]+/g, ''));
+                  return isNaN(v) ? 0 : v;
+                }
+                return 0;
+              };
+              var fmt = function(n) {
+                return Math.round(n).toLocaleString('en-US');
+              };
+              $(api.column(0).footer()).html('Total');
+              for (var c = 1; c <= 9; c++) {
+                var total = api.column(c).data().reduce(function(a, b) {
+                  return numVal(a) + numVal(b);
+                }, 0);
+                var html = fmt(total);
+                if (c === 9) {
+                  var totR = Math.round(total);
+                  if (totR !== 0) {
+                    var cls = totR > 0 ? 'dif-pos' : 'dif-neg';
+                    var col = totR > 0 ? '#16A34A' : '#DC2626';
+                    html = '<span class=\"' + cls + '\" style=\"color:' + col + '; font-weight:800;\">' + html + '</span>';
+                  }
+                }
+                $(api.column(c).footer()).html(html);
               }
-              return 0;
-            };
-            var fmt = function(n) {
-              return Math.round(n).toLocaleString('en-US');
-            };
-            $(api.column(0).footer()).html('Total');
-            for (var c = 1; c <= 9; c++) {
-              var total = api.column(c).data().reduce(function(a, b) {
-                return numVal(a) + numVal(b);
-              }, 0);
-              var html = fmt(total);
-              if (c === 9) {
-                var col = total >= 0 ? '#16A34A' : '#DC2626';
-                html = '<span style=\"color:' + col + '; font-weight:800;\">' + html + '</span>';
-              }
-              $(api.column(c).footer()).html(html);
+              $(tfoot).find('th').css({'font-weight': '800', 'font-size': '15.5px', 'border-top': '2px solid #4674B9', 'border-bottom': '3px double #4674B9', 'background-color': '#F8FAFC', 'color': '#0F172A', 'padding': '11px 10px'});
             }
-            $(tfoot).find('th').css({'font-weight': '800', 'font-size': '15.5px', 'border-top': '2px solid #4674B9', 'border-bottom': '3px double #4674B9', 'background-color': '#F8FAFC', 'color': '#0F172A', 'padding': '11px 10px'});
-          }
-        ")
+          ")
+        )
+      ) %>%
+        formatStyle('Acumulado', fontWeight = '800', color = '#007AFF') %>%
+        formatStyle('Diferencia', color = styleInterval(c(-1e-6, 1e-6), c('#DC2626', '#64748B', '#16A34A')), fontWeight = '800')
+      
+    } else {
+      # MODO COMPARATIVO: PROGRAMA POR DÍA CON FILAS AJUSTADO, REAL Y DELTA
+      df_re <- tryCatch(datos_resumen_real(), error = function(e) NULL)
+      if (is.null(df_re) || nrow(df_re) == 0) df_re <- df_aj
+      
+      dias_semana <- c("Lunes", "Martes", "Miércoles", "Jueves", "Viernes", "Sábado")
+      dias_con_real <- dias_semana[sapply(dias_semana, function(d) {
+        d %in% names(df_re) && sum(coalesce(df_re[[d]], 0), na.rm = TRUE) > 0
+      })]
+      
+      t_pdias_aj <- df_aj %>%
+        group_by(`DISTRIBUCION DE KG` = Programa) %>%
+        summarise(
+          Lunes      = sum(coalesce(Lunes, 0), na.rm = TRUE),
+          Martes     = sum(coalesce(Martes, 0), na.rm = TRUE),
+          Miércoles  = sum(coalesce(Miércoles, 0), na.rm = TRUE),
+          Jueves     = sum(coalesce(Jueves, 0), na.rm = TRUE),
+          Viernes    = sum(coalesce(Viernes, 0), na.rm = TRUE),
+          Sábado     = sum(coalesce(Sábado, 0), na.rm = TRUE),
+          Acumulado  = sum(coalesce(Ajuste, 0), na.rm = TRUE),
+          Proyectado = sum(coalesce(Proyección, 0), na.rm = TRUE),
+          Diferencia = Acumulado - Proyectado,
+          .groups    = "drop"
+        )
+      
+      t_pdias_re <- df_re %>%
+        group_by(`DISTRIBUCION DE KG` = Programa) %>%
+        summarise(
+          Lunes      = sum(coalesce(Lunes, 0), na.rm = TRUE),
+          Martes     = sum(coalesce(Martes, 0), na.rm = TRUE),
+          Miércoles  = sum(coalesce(Miércoles, 0), na.rm = TRUE),
+          Jueves     = sum(coalesce(Jueves, 0), na.rm = TRUE),
+          Viernes    = sum(coalesce(Viernes, 0), na.rm = TRUE),
+          Sábado     = sum(coalesce(Sábado, 0), na.rm = TRUE),
+          Acumulado  = sum(coalesce(Ajuste, 0), na.rm = TRUE),
+          Proyectado = sum(coalesce(Proyección, 0), na.rm = TRUE),
+          Diferencia = Acumulado - Proyectado,
+          .groups    = "drop"
+        )
+      
+      progs_todos <- unique(c(orden_programas_comercial, t_pdias_aj$`DISTRIBUCION DE KG`, t_pdias_re$`DISTRIBUCION DE KG`))
+      progs_presentes <- progs_todos[progs_todos %in% union(t_pdias_aj$`DISTRIBUCION DE KG`, t_pdias_re$`DISTRIBUCION DE KG`)]
+      
+      filas_pcomp <- list()
+      for (p in progs_presentes) {
+        row_aj <- t_pdias_aj %>% filter(`DISTRIBUCION DE KG` == p)
+        row_re <- t_pdias_re %>% filter(`DISTRIBUCION DE KG` == p)
+        
+        l_aj <- if (nrow(row_aj) > 0) row_aj$Lunes[1] else 0
+        m_aj <- if (nrow(row_aj) > 0) row_aj$Martes[1] else 0
+        x_aj <- if (nrow(row_aj) > 0) row_aj$Miércoles[1] else 0
+        j_aj <- if (nrow(row_aj) > 0) row_aj$Jueves[1] else 0
+        v_aj <- if (nrow(row_aj) > 0) row_aj$Viernes[1] else 0
+        s_aj <- if (nrow(row_aj) > 0) row_aj$Sábado[1] else 0
+        ac_aj <- if (nrow(row_aj) > 0) row_aj$Acumulado[1] else 0
+        pr_aj <- if (nrow(row_aj) > 0) row_aj$Proyectado[1] else 0
+        df_aj_p <- if (nrow(row_aj) > 0) row_aj$Diferencia[1] else -pr_aj
+        
+        # Real SAP: solo días con cosecha real
+        l_re <- if ("Lunes" %in% dias_con_real && nrow(row_re) > 0) row_re$Lunes[1] else NA_real_
+        m_re <- if ("Martes" %in% dias_con_real && nrow(row_re) > 0) row_re$Martes[1] else NA_real_
+        x_re <- if ("Miércoles" %in% dias_con_real && nrow(row_re) > 0) row_re$Miércoles[1] else NA_real_
+        j_re <- if ("Jueves" %in% dias_con_real && nrow(row_re) > 0) row_re$Jueves[1] else NA_real_
+        v_re <- if ("Viernes" %in% dias_con_real && nrow(row_re) > 0) row_re$Viernes[1] else NA_real_
+        s_re <- if ("Sábado" %in% dias_con_real && nrow(row_re) > 0) row_re$Sábado[1] else NA_real_
+        
+        ac_re <- sum(c(l_re, m_re, x_re, j_re, v_re, s_re), na.rm = TRUE)
+        df_re_p <- ac_re - pr_aj
+        
+        # Δ Real vs Aj: Formula Real - Ajustado (solo días con cosecha real)
+        l_de <- if ("Lunes" %in% dias_con_real) coalesce(l_re, 0) - l_aj else NA_real_
+        m_de <- if ("Martes" %in% dias_con_real) coalesce(m_re, 0) - m_aj else NA_real_
+        x_de <- if ("Miércoles" %in% dias_con_real) coalesce(x_re, 0) - x_aj else NA_real_
+        j_de <- if ("Jueves" %in% dias_con_real) coalesce(j_re, 0) - j_aj else NA_real_
+        v_de <- if ("Viernes" %in% dias_con_real) coalesce(v_re, 0) - v_aj else NA_real_
+        s_de <- if ("Sábado" %in% dias_con_real) coalesce(s_re, 0) - s_aj else NA_real_
+        
+        ac_aj_a_la_fecha <- sum(sapply(dias_con_real, function(d) if (nrow(row_aj) > 0) row_aj[[d]][1] else 0), na.rm = TRUE)
+        ac_de <- ac_re - ac_aj_a_la_fecha
+        
+        filas_pcomp[[length(filas_pcomp) + 1]] <- tibble(
+          `DISTRIBUCION DE KG` = p,
+          Métrica              = '<span class="badge-ajuste-pill">Ajustado</span>',
+          Lunes = l_aj, Martes = m_aj, Miércoles = x_aj, Jueves = j_aj, Viernes = v_aj, Sábado = s_aj,
+          Acumulado = ac_aj, Proyectado = pr_aj, Diferencia = df_aj_p,
+          Tipo_Fila = "Ajustado"
+        )
+        filas_pcomp[[length(filas_pcomp) + 1]] <- tibble(
+          `DISTRIBUCION DE KG` = p,
+          Métrica              = '<span class="badge-real-pill">Real SAP</span>',
+          Lunes = l_re, Martes = m_re, Miércoles = x_re, Jueves = j_re, Viernes = v_re, Sábado = s_re,
+          Acumulado = ac_re, Proyectado = pr_aj, Diferencia = df_re_p,
+          Tipo_Fila = "Real"
+        )
+        filas_pcomp[[length(filas_pcomp) + 1]] <- tibble(
+          `DISTRIBUCION DE KG` = p,
+          Métrica              = '<span class="badge-delta-pill">Δ Real vs Aj</span>',
+          Lunes = l_de, Martes = m_de, Miércoles = x_de,
+          Jueves = j_de, Viernes = v_de, Sábado = s_de,
+          Acumulado = ac_de, Proyectado = NA_real_, Diferencia = NA_real_,
+          Tipo_Fila = "Delta"
+        )
+      }
+      
+      t_pdias_comp <- bind_rows(filas_pcomp)
+      
+      tot_l_aj <- sum(t_pdias_aj$Lunes, na.rm = TRUE); tot_l_re <- if ("Lunes" %in% dias_con_real) sum(t_pdias_re$Lunes, na.rm = TRUE) else NA_real_
+      tot_m_aj <- sum(t_pdias_aj$Martes, na.rm = TRUE); tot_m_re <- if ("Martes" %in% dias_con_real) sum(t_pdias_re$Martes, na.rm = TRUE) else NA_real_
+      tot_x_aj <- sum(t_pdias_aj$Miércoles, na.rm = TRUE); tot_x_re <- if ("Miércoles" %in% dias_con_real) sum(t_pdias_re$Miércoles, na.rm = TRUE) else NA_real_
+      tot_j_aj <- sum(t_pdias_aj$Jueves, na.rm = TRUE); tot_j_re <- if ("Jueves" %in% dias_con_real) sum(t_pdias_re$Jueves, na.rm = TRUE) else NA_real_
+      tot_v_aj <- sum(t_pdias_aj$Viernes, na.rm = TRUE); tot_v_re <- if ("Viernes" %in% dias_con_real) sum(t_pdias_re$Viernes, na.rm = TRUE) else NA_real_
+      tot_s_aj <- sum(t_pdias_aj$Sábado, na.rm = TRUE); tot_s_re <- if ("Sábado" %in% dias_con_real) sum(t_pdias_re$Sábado, na.rm = TRUE) else NA_real_
+      
+      tot_ac_aj <- sum(t_pdias_aj$Acumulado, na.rm = TRUE)
+      tot_ac_re <- sum(c(tot_l_re, tot_m_re, tot_x_re, tot_j_re, tot_v_re, tot_s_re), na.rm = TRUE)
+      tot_ac_aj_fecha <- sum(sapply(dias_con_real, function(d) sum(t_pdias_aj[[d]], na.rm = TRUE)), na.rm = TRUE)
+      tot_ac_delta <- tot_ac_re - tot_ac_aj_fecha
+      
+      tot_pr <- sum(t_pdias_aj$Proyectado, na.rm = TRUE)
+      tot_df_aj <- tot_ac_aj - tot_pr; tot_df_re <- tot_ac_re - tot_pr
+      
+      fmt_k <- function(x) ifelse(is.na(x) || round(x) == 0, "-", format(round(x), big.mark = ","))
+      fmt_d <- function(x) {
+        if (is.na(x) || round(x) == 0) return("-")
+        cls <- if (x > 0) "dif-pos" else "dif-neg"
+        col <- if (x > 0) "#16A34A" else "#DC2626"
+        sprintf('<span class="%s" style="color:%s; font-weight:800;">%+s</span>', cls, col, format(round(x), big.mark = ","))
+      }
+      
+      sketch_pdias_comp <- htmltools::withTags(table(
+        class = "display",
+        thead(
+          tr(
+            th(style = "width: 17%;", "DISTRIBUCION DE KG"),
+            th(style = "width: 10%;", "Métrica"),
+            th(style = "width: 8%;", "Lunes"),
+            th(style = "width: 8%;", "Martes"),
+            th(style = "width: 8%;", "Miércoles"),
+            th(style = "width: 8%;", "Jueves"),
+            th(style = "width: 8%;", "Viernes"),
+            th(style = "width: 8%;", "Sábado"),
+            th(style = "width: 9%;", "Acumulado"),
+            th(style = "width: 8.5%;", "Proyectado"),
+            th(style = "width: 8.5%;", "Diferencia")
+          )
+        ),
+        tfoot(
+          tr(style = "background: #F1F5F9; font-weight: 800; border-top: 2px solid #4674B9;",
+            th("Total Ajustado"), th(""),
+            th(style = "text-align: right;", fmt_k(tot_l_aj)),
+            th(style = "text-align: right;", fmt_k(tot_m_aj)),
+            th(style = "text-align: right;", fmt_k(tot_x_aj)),
+            th(style = "text-align: right;", fmt_k(tot_j_aj)),
+            th(style = "text-align: right;", fmt_k(tot_v_aj)),
+            th(style = "text-align: right;", fmt_k(tot_s_aj)),
+            th(style = "text-align: right; color: #007AFF;", fmt_k(tot_ac_aj)),
+            th(style = "text-align: right;", fmt_k(tot_pr)),
+            th(style = "text-align: right;", HTML(fmt_d(tot_df_aj)))
+          ),
+          tr(style = "background: #F8FAFC; font-weight: 800;",
+            th("Total Real SAP"), th(""),
+            th(style = "text-align: right;", fmt_k(tot_l_re)),
+            th(style = "text-align: right;", fmt_k(tot_m_re)),
+            th(style = "text-align: right;", fmt_k(tot_x_re)),
+            th(style = "text-align: right;", fmt_k(tot_j_re)),
+            th(style = "text-align: right;", fmt_k(tot_v_re)),
+            th(style = "text-align: right;", fmt_k(tot_s_re)),
+            th(style = "text-align: right; color: #475569;", fmt_k(tot_ac_re)),
+            th(style = "text-align: right;", fmt_k(tot_pr)),
+            th(style = "text-align: right;", HTML(fmt_d(tot_df_re)))
+          ),
+          tr(style = "background: #EFF6FF; font-weight: 800; border-bottom: 3px double #4674B9;",
+            th("Total Δ (Real - Aj)"), th(""),
+            th(style = "text-align: right;", if ("Lunes" %in% dias_con_real) HTML(fmt_d(tot_l_re - tot_l_aj)) else "-"),
+            th(style = "text-align: right;", if ("Martes" %in% dias_con_real) HTML(fmt_d(tot_m_re - tot_m_aj)) else "-"),
+            th(style = "text-align: right;", if ("Miércoles" %in% dias_con_real) HTML(fmt_d(tot_x_re - tot_x_aj)) else "-"),
+            th(style = "text-align: right;", if ("Jueves" %in% dias_con_real) HTML(fmt_d(tot_j_re - tot_j_aj)) else "-"),
+            th(style = "text-align: right;", if ("Viernes" %in% dias_con_real) HTML(fmt_d(tot_v_re - tot_v_aj)) else "-"),
+            th(style = "text-align: right;", if ("Sábado" %in% dias_con_real) HTML(fmt_d(tot_s_re - tot_s_aj)) else "-"),
+            th(style = "text-align: right;", HTML(fmt_d(tot_ac_delta))),
+            th(style = "text-align: right;", "-"),
+            th(style = "text-align: right;", "-")
+          )
+        )
+      ))
+      
+      datatable(
+        t_pdias_comp %>% select(-Tipo_Fila),
+        container = sketch_pdias_comp,
+        rownames  = FALSE,
+        escape    = FALSE,
+        options   = list(
+          dom        = 't',
+          paging     = FALSE,
+          scrollX    = FALSE,
+          autoWidth  = FALSE,
+          ordering   = FALSE,
+          columnDefs = list(
+            list(className = 'dt-left', targets = 0),
+            list(className = 'dt-center', targets = 1),
+            list(
+              className = 'dt-right', 
+              targets = 2:10,
+              render = JS("
+                function(data, type, row, meta) {
+                  if (type !== 'display') return data;
+                  if (data === null || data === undefined || isNaN(data)) return '-';
+                  var isDelta = row[1] && row[1].indexOf('badge-delta-pill') !== -1;
+                  var val = Math.round(data);
+                  if (val === 0) return '-';
+                  var txt = Math.abs(val).toLocaleString('en-US');
+                  if (isDelta) {
+                    var sign = val > 0 ? '+' : '-';
+                    var cls = val > 0 ? 'dif-pos' : 'dif-neg';
+                    var col = val > 0 ? '#16A34A' : '#DC2626';
+                    return '<span class=\"' + cls + '\" style=\"color:' + col + '; font-weight:700;\">' + sign + txt + '</span>';
+                  }
+                  if (meta.col === 10) {
+                    var clsD = val > 0 ? 'dif-pos' : 'dif-neg';
+                    var colD = val > 0 ? '#16A34A' : '#DC2626';
+                    return '<span class=\"' + clsD + '\" style=\"color:' + colD + '; font-weight:700;\">' + val.toLocaleString('en-US') + '</span>';
+                  }
+                  return val.toLocaleString('en-US');
+                }
+              ")
+            )
+          ),
+          rowCallback = JS("
+            function(row, data, index) {
+              if (index % 3 === 0) {
+                $(row).css('border-top', '2px solid #CBD5E1');
+                $('td:eq(0)', row).css({'font-weight': '700', 'color': '#0F172A'});
+              } else {
+                $('td:eq(0)', row).text('');
+              }
+              if (index % 3 === 2) {
+                $(row).css({'background-color': '#F8FAFC', 'border-bottom': '1px solid #E2E8F0'});
+              }
+            }
+          ")
+        )
       )
-    ) %>%
-      formatStyle('Acumulado', fontWeight = '800', color = '#007AFF') %>%
-      formatStyle('Diferencia', color = styleInterval(0, c('#DC2626', '#16A34A')), fontWeight = '800')
+    }
   })
   
   # ----------------------------------------------------------------------------
@@ -12692,7 +15278,93 @@ server <- function(input, output, session) {
         "Distribucion Dias"     = h4
       )
       
-      writexl::write_xlsx(hojas, path = file)
+      if (requireNamespace("openxlsx", quietly = TRUE)) {
+        wb <- openxlsx::createWorkbook()
+        st_hdr <- openxlsx::createStyle(
+          fontColour     = "#FFFFFF",
+          fgFill         = "#4674B9",
+          halign         = "center",
+          valign         = "center",
+          textDecoration = "bold",
+          border         = "TopBottomLeftRight",
+          borderColour   = "#366092"
+        )
+        st_num <- openxlsx::createStyle(numFmt = "#,##0", halign = "right")
+        st_pct <- openxlsx::createStyle(numFmt = "0.0", halign = "right")
+        st_dif_neg <- openxlsx::createStyle(
+          fontColour     = "#DC2626",
+          textDecoration = "bold",
+          numFmt         = "#,##0",
+          halign         = "right"
+        )
+        st_dif_pos <- openxlsx::createStyle(
+          fontColour     = "#16A34A",
+          textDecoration = "bold",
+          numFmt         = "#,##0",
+          halign         = "right"
+        )
+        st_dif_zero <- openxlsx::createStyle(
+          fontColour     = "#64748B",
+          textDecoration = "bold",
+          numFmt         = "#,##0",
+          halign         = "right"
+        )
+        st_cf_neg <- openxlsx::createStyle(fontColour = "#DC2626", textDecoration = "bold")
+        st_cf_pos <- openxlsx::createStyle(fontColour = "#16A34A", textDecoration = "bold")
+        
+        for (nombre_hoja in names(hojas)) {
+          df_h <- hojas[[nombre_hoja]]
+          openxlsx::addWorksheet(wb, nombre_hoja)
+          openxlsx::writeData(wb, sheet = nombre_hoja, x = df_h, startRow = 1, startCol = 1, headerStyle = st_hdr)
+          openxlsx::setRowHeights(wb, sheet = nombre_hoja, rows = 1, heights = 24)
+          
+          n_rows <- nrow(df_h)
+          if (n_rows > 0) {
+            for (col_idx in seq_len(ncol(df_h))) {
+              col_nm <- names(df_h)[col_idx]
+              if (is.numeric(df_h[[col_idx]])) {
+                if (grepl("Cumplimiento", col_nm, ignore.case = TRUE)) {
+                  openxlsx::addStyle(wb, sheet = nombre_hoja, style = st_pct,
+                                     rows = 2:(n_rows + 1), cols = col_idx, gridExpand = TRUE)
+                } else {
+                  openxlsx::addStyle(wb, sheet = nombre_hoja, style = st_num,
+                                     rows = 2:(n_rows + 1), cols = col_idx, gridExpand = TRUE)
+                }
+              }
+              if (col_nm %in% c("Diferencia", "Dif.")) {
+                vals_dif <- suppressWarnings(as.numeric(df_h[[col_idx]]))
+                rows_neg  <- which(!is.na(vals_dif) & vals_dif < 0) + 1L
+                rows_pos  <- which(!is.na(vals_dif) & vals_dif > 0) + 1L
+                rows_zero <- which(!is.na(vals_dif) & vals_dif == 0) + 1L
+                if (length(rows_neg) > 0) {
+                  openxlsx::addStyle(wb, sheet = nombre_hoja, style = st_dif_neg,
+                                     rows = rows_neg, cols = col_idx, gridExpand = TRUE)
+                }
+                if (length(rows_pos) > 0) {
+                  openxlsx::addStyle(wb, sheet = nombre_hoja, style = st_dif_pos,
+                                     rows = rows_pos, cols = col_idx, gridExpand = TRUE)
+                }
+                if (length(rows_zero) > 0) {
+                  openxlsx::addStyle(wb, sheet = nombre_hoja, style = st_dif_zero,
+                                     rows = rows_zero, cols = col_idx, gridExpand = TRUE)
+                }
+                openxlsx::conditionalFormatting(
+                  wb, sheet = nombre_hoja, cols = col_idx, rows = 2:(n_rows + 1),
+                  rule = "<0", style = st_cf_neg
+                )
+                openxlsx::conditionalFormatting(
+                  wb, sheet = nombre_hoja, cols = col_idx, rows = 2:(n_rows + 1),
+                  rule = ">0", style = st_cf_pos
+                )
+              }
+            }
+          }
+          openxlsx::setColWidths(wb, sheet = nombre_hoja, cols = seq_len(ncol(df_h)), widths = "auto")
+        }
+        openxlsx::saveWorkbook(wb, file = file, overwrite = TRUE)
+      } else {
+        writexl::write_xlsx(hojas, path = file)
+      }
     }
   )
 
@@ -12768,13 +15440,13 @@ server <- function(input, output, session) {
     
     modo <- input$modal_modo_ingreso
     if (identical(modo, "kgha")) {
-      kgha_orig <- coalesce(as.numeric(ctx$kgha_preset), 0)
+      kgha_orig <- coalesce(as.numeric(if (pasada_activa == 2L) ctx$kgha_2da_celda else ctx$kgha_1ra_celda), as.numeric(ctx$kgha_preset), 0)
       if (kgha_orig > 0) {
         kgha_sug <- round(kgha_orig * factor_mov, 1)
         updateNumericInput(session, "modal_input_kgha", value = kgha_sug)
       }
     } else {
-      kg_orig <- coalesce(as.numeric(ctx$valor_actual), 0)
+      kg_orig <- coalesce(as.numeric(if (pasada_activa == 2L) ctx$kg_2da_celda else ctx$kg_1ra_celda), as.numeric(ctx$valor_actual), 0)
       if (kg_orig > 0) {
         kg_sug <- round(kg_orig * factor_mov, 0)
         updateNumericInput(session, "modal_input_kilos", value = kg_sug)
@@ -13680,6 +16352,7 @@ server <- function(input, output, session) {
     df_cos_camp <- df_cos %>%
       filter(as.character(Campaña) == as.character(camp_sel) | Campaña == suppressWarnings(as.numeric(camp_sel))) %>%
       mutate(
+        Módulo         = if (exists("normalizar_modulo_acp", inherits = TRUE)) normalizar_modulo_acp(Módulo, Turno, camp_sel) else Módulo,
         Módulo_clean   = trimws(as.character(Módulo)),
         Turno_clean    = trimws(as.character(Turno)),
         Variedad_clean = toupper(trimws(as.character(Variedad)))
@@ -13689,7 +16362,8 @@ server <- function(input, output, session) {
       df_conteo %>%
         filter(as.character(Campaña) == as.character(camp_sel) | Campaña == suppressWarnings(as.numeric(camp_sel))) %>%
         mutate(
-          Módulo_clean   = trimws(as.character(Módulo)),
+        Módulo         = if (exists("normalizar_modulo_acp", inherits = TRUE)) normalizar_modulo_acp(Módulo, Turno, camp_sel) else Módulo,
+        Módulo_clean   = trimws(as.character(Módulo)),
           Turno_clean    = trimws(as.character(Turno)),
           Variedad_clean = toupper(trimws(as.character(Variedad)))
         )
@@ -13875,17 +16549,18 @@ server <- function(input, output, session) {
     m <- as.character(input$abrir_calibrador_mad$modulo)
     v <- as.character(input$abrir_calibrador_mad$variedad)
     
+    camp_sel <- if (!is.null(input$filtro_campana)) input$filtro_campana else 2026
     turnos_disp <- c()
     if (exists("df_cosecha") && is.data.frame(df_cosecha) && nrow(df_cosecha) > 0) {
       t_c <- df_cosecha %>%
-        filter(trimws(as.character(Módulo)) == trimws(as.character(m)),
+        filter(normalizar_modulo_acp(Módulo, Turno, camp_sel) == trimws(as.character(m)),
                toupper(trimws(as.character(Variedad))) == toupper(trimws(as.character(v)))) %>%
         pull(Turno) %>% as.character() %>% trimws() %>% unique()
       turnos_disp <- c(turnos_disp, t_c)
     }
     if (exists("df_conteo_historico") && is.data.frame(df_conteo_historico) && nrow(df_conteo_historico) > 0) {
       t_h <- df_conteo_historico %>%
-        filter(trimws(as.character(Módulo)) == trimws(as.character(m)),
+        filter(normalizar_modulo_acp(Módulo, Turno, camp_sel) == trimws(as.character(m)),
                toupper(trimws(as.character(Variedad))) == toupper(trimws(as.character(v)))) %>%
         pull(Turno) %>% as.character() %>% trimws() %>% unique()
       turnos_disp <- c(turnos_disp, t_h)
@@ -14073,11 +16748,23 @@ server <- function(input, output, session) {
     camp_num <- suppressWarnings(as.numeric(camp_chr))
     
     # 1. Cosecha real (filtrada por Módulo, Turno y Variedad específica)
+    cat_a_cal <- tryCatch(areas_por_turno(), error = function(e) tibble())
+    area_turno_cal <- NA_real_
+    if (!is.null(cat_a_cal) && nrow(cat_a_cal) > 0) {
+      sub_a_cal <- cat_a_cal %>%
+        filter(
+          trimws(as.character(Módulo)) == trimws(as.character(m)),
+          trimws(as.character(Turno)) == trimws(as.character(t)),
+          limpiar_variedad(Var_join) == limpiar_variedad(v)
+        )
+      if (nrow(sub_a_cal) > 0) area_turno_cal <- sum(sub_a_cal$Área_Cat, na.rm = TRUE)
+    }
+
     df_cos <- if (exists("df_cosecha") && is.data.frame(df_cosecha) && nrow(df_cosecha) > 0) df_cosecha else tibble()
     df_y <- df_cos %>%
       filter(
         (as.character(Campaña) == camp_chr | (!is.na(camp_num) & Campaña == camp_num)),
-        trimws(as.character(Módulo)) == trimws(as.character(m)),
+        normalizar_modulo_acp(Módulo, Turno, camp_chr) == trimws(as.character(m)),
         trimws(as.character(Turno)) == trimws(as.character(t)),
         limpiar_variedad(Variedad) == limpiar_variedad(v),
         !coalesce(Es_Testblock, FALSE),
@@ -14088,7 +16775,7 @@ server <- function(input, output, session) {
       group_by(Semana_Num) %>%
       summarise(
         Kg_Total = sum(`Kg Total`, na.rm = TRUE),
-        Area     = first(na.omit(Área)),
+        Area     = ifelse(!is.na(area_turno_cal) && area_turno_cal > 0, area_turno_cal, sum(unique(na.omit(Área)), na.rm = TRUE)),
         Rend     = ifelse(!is.na(Area) && Area > 0, round(Kg_Total / Area, 1), round(Kg_Total, 1)),
         .groups  = "drop"
       ) %>%
@@ -14098,7 +16785,7 @@ server <- function(input, output, session) {
       df_y <- df_cos %>%
         filter(
           (as.character(Campaña) == camp_chr | (!is.na(camp_num) & Campaña == camp_num)),
-          trimws(as.character(Módulo)) == trimws(as.character(m)),
+        sub("\\..*", "", as.character(Módulo)) == trimws(as.character(m)),
           limpiar_variedad(Variedad) == limpiar_variedad(v),
           !coalesce(Es_Testblock, FALSE),
           `Kg Total` > 0
@@ -14120,7 +16807,7 @@ server <- function(input, output, session) {
     df_c <- df_c_hist %>%
       filter(
         (as.character(Campaña) == camp_chr | (!is.na(camp_num) & Campaña == camp_num)),
-        trimws(as.character(Módulo)) == trimws(as.character(m)),
+        normalizar_modulo_acp(Módulo, Turno, camp_chr) == trimws(as.character(m)),
         trimws(as.character(Turno)) == trimws(as.character(t)),
         limpiar_variedad(Variedad) == limpiar_variedad(v)
       ) %>%
@@ -14139,7 +16826,7 @@ server <- function(input, output, session) {
       df_c <- df_c_hist %>%
         filter(
           (as.character(Campaña) == camp_chr | (!is.na(camp_num) & Campaña == camp_num)),
-          trimws(as.character(Módulo)) == trimws(as.character(m)),
+        sub("\\..*", "", as.character(Módulo)) == trimws(as.character(m)),
           limpiar_variedad(Variedad) == limpiar_variedad(v)
         ) %>%
         mutate(Semana_Num = suppressWarnings(as.numeric(Semana))) %>%
@@ -14316,7 +17003,7 @@ server <- function(input, output, session) {
     df_y <- df_cos %>%
       filter(
         (as.character(Campaña) == camp_chr | (!is.na(camp_num) & Campaña == camp_num)),
-        trimws(as.character(Módulo)) == trimws(as.character(m)),
+        normalizar_modulo_acp(Módulo, Turno, camp_chr) == trimws(as.character(m)),
         trimws(as.character(Turno)) == trimws(as.character(t)),
         limpiar_variedad(Variedad) == limpiar_variedad(v),
         !coalesce(Es_Testblock, FALSE),
@@ -14336,7 +17023,7 @@ server <- function(input, output, session) {
       df_y <- df_cos %>%
         filter(
           (as.character(Campaña) == camp_chr | (!is.na(camp_num) & Campaña == camp_num)),
-          trimws(as.character(Módulo)) == trimws(as.character(m)),
+        sub("\\..*", "", as.character(Módulo)) == trimws(as.character(m)),
           limpiar_variedad(Variedad) == limpiar_variedad(v),
           !coalesce(Es_Testblock, FALSE),
           `Kg Total` > 0
@@ -14355,7 +17042,7 @@ server <- function(input, output, session) {
     df_c <- df_c_hist %>%
       filter(
         (as.character(Campaña) == camp_chr | (!is.na(camp_num) & Campaña == camp_num)),
-        trimws(as.character(Módulo)) == trimws(as.character(m)),
+        normalizar_modulo_acp(Módulo, Turno, camp_chr) == trimws(as.character(m)),
         trimws(as.character(Turno)) == trimws(as.character(t)),
         limpiar_variedad(Variedad) == limpiar_variedad(v)
       ) %>%
@@ -14373,7 +17060,7 @@ server <- function(input, output, session) {
       df_c <- df_c_hist %>%
         filter(
           (as.character(Campaña) == camp_chr | (!is.na(camp_num) & Campaña == camp_num)),
-          trimws(as.character(Módulo)) == trimws(as.character(m)),
+        sub("\\..*", "", as.character(Módulo)) == trimws(as.character(m)),
           limpiar_variedad(Variedad) == limpiar_variedad(v)
         ) %>%
         mutate(Semana_Num = suppressWarnings(as.numeric(Semana))) %>%
@@ -14656,7 +17343,7 @@ server <- function(input, output, session) {
   # ============================================================================== =
   # MOTOR DE AJUSTE AUTOMÁTICO (COMBINATORIA RENDIMIENTO PONDERADO + FRECUENCIAS)
   # ============================================================================== =
-  ejecutar_ajuste_semana <- function(solo_filtrado = FALSE) {
+  ejecutar_ajuste_semana <- function(solo_filtrado = FALSE, modo_reajuste = FALSE) {
     permitir_cualquier_sem <- is.null(input$switch_ajuste_cualquier_semana) || isTRUE(input$switch_ajuste_cualquier_semana)
     es_campana_act <- grepl("2026|^26", as.character(input$filtro_campana))
     sem_actual_num <- lubridate::isoweek(Sys.Date())
@@ -14702,6 +17389,110 @@ server <- function(input, output, session) {
     }
     
     dias_ajustables_nom <- dias_nombres[dia_inicio_idx:dia_fin_idx]
+
+    # En modo Reajuste: capturar la ruta de días ya ajustados (automáticos o manuales) dentro del rango
+    claves_turnos_reajuste <- character(0)
+    ruta_reajuste_info <- list()
+    valvs_ruta_ant <- tibble()
+    n_registros_previos_reajuste <- 0L
+    if (modo_reajuste) {
+      ed_pre_reaj <- ediciones_manuales()
+      if (is.null(ed_pre_reaj) || nrow(ed_pre_reaj) == 0) {
+        showNotification(sprintf("No se encontraron días con ajuste entre %s y %s para reajustar.", dia_inicio_nom, dia_fin_nom), type = "warning", duration = 4)
+        return()
+      }
+      ed_ruta_reajuste <- ed_pre_reaj %>%
+        mutate(
+          Camp_chk   = as.character(Campaña),
+          Sem_chk    = as.numeric(Semana),
+          Campo_chk  = trimws(as.character(Campo)),
+          Clave_MTV  = paste(trimws(as.character(Módulo)), trimws(as.character(Turno)), limpiar_variedad(Variedad), sep = "___")
+        ) %>%
+        filter(
+          Camp_chk == as.character(input$filtro_campana),
+          Sem_chk  == sem_sel,
+          Campo_chk %in% dias_ajustables_nom,
+          coalesce(as.numeric(Valor), 0) > 0
+        )
+      
+      if (solo_filtrado) {
+        turnos_filtro_pre <- turnos_activos_filtrados()
+        if (is.null(turnos_filtro_pre) || nrow(turnos_filtro_pre) == 0) {
+          showNotification("No hay turnos visibles en el filtro actual para reajustar.", type = "warning", duration = 4)
+          return()
+        }
+        claves_filtro_pre <- paste(
+          trimws(as.character(turnos_filtro_pre$Módulo)),
+          trimws(as.character(turnos_filtro_pre$Turno)),
+          limpiar_variedad(turnos_filtro_pre$Variedad),
+          sep = "___"
+        )
+        ed_ruta_reajuste <- ed_ruta_reajuste %>% filter(Clave_MTV %in% claves_filtro_pre)
+      }
+      
+      if (nrow(ed_ruta_reajuste) == 0) {
+        txt_alc_r <- if (solo_filtrado) " en la selección filtrada" else ""
+        showNotification(sprintf("No se encontraron días con ajuste (automático o manual) entre %s y %s%s para reajustar.", dia_inicio_nom, dia_fin_nom, txt_alc_r), type = "warning", duration = 4)
+        return()
+      }
+      
+      n_registros_previos_reajuste <- nrow(ed_ruta_reajuste)
+      claves_turnos_reajuste <- unique(ed_ruta_reajuste$Clave_MTV)
+      
+      for (clv in claves_turnos_reajuste) {
+        sub_r <- ed_ruta_reajuste[ed_ruta_reajuste$Clave_MTV == clv, , drop = FALSE] %>%
+          mutate(
+            ha1 = if ("Ha_Asignada_1ra" %in% names(.)) coalesce(as.numeric(Ha_Asignada_1ra), 0) else 0,
+            ha2 = if ("Ha_Asignada_2da" %in% names(.)) coalesce(as.numeric(Ha_Asignada_2da), 0) else 0,
+            hat = if ("Ha_Asignada" %in% names(.)) coalesce(as.numeric(Ha_Asignada), 0) else 0,
+            kgv = coalesce(as.numeric(Valor), 0)
+          ) %>%
+          group_by(Dia = Campo_chk) %>%
+          summarise(
+            ha1 = sum(ha1, na.rm = TRUE),
+            ha2 = sum(ha2, na.rm = TRUE),
+            hat = sum(hat, na.rm = TRUE),
+            kgv = sum(kgv, na.rm = TRUE),
+            .groups = "drop"
+          ) %>%
+          arrange(match(Dia, dias_nombres))
+        
+        sub_1ra <- sub_r %>% filter(ha1 > 0 | (ha1 == 0 & ha2 == 0))
+        if (nrow(sub_1ra) == 0) sub_1ra <- sub_r
+        w1 <- if (sum(sub_1ra$ha1) > 0) sub_1ra$ha1 else if (sum(sub_1ra$hat) > 0) sub_1ra$hat else sub_1ra$kgv
+        w1 <- if (sum(w1) > 0) w1 / sum(w1) else rep(1 / nrow(sub_1ra), nrow(sub_1ra))
+        
+        sub_2da <- sub_r %>% filter(ha2 > 0)
+        if (nrow(sub_2da) == 0) sub_2da <- sub_r
+        w2 <- if (sum(sub_2da$ha2) > 0) sub_2da$ha2 else if (sum(sub_2da$hat) > 0) sub_2da$hat else sub_2da$kgv
+        w2 <- if (sum(w2) > 0) w2 / sum(w2) else rep(1 / nrow(sub_2da), nrow(sub_2da))
+        
+        ruta_reajuste_info[[clv]] <- list(
+          dias_1ra      = sub_1ra$Dia,
+          pesos_1ra     = w1,
+          dias_2da      = sub_2da$Dia,
+          pesos_2da     = w2,
+          dia_principal = sub_1ra$Dia[which.max(w1)]
+        )
+      }
+      
+      valvs_pre <- rv_ajuste_valvulas()
+      if (!is.null(valvs_pre) && is.data.frame(valvs_pre) && nrow(valvs_pre) > 0) {
+        valvs_ruta_ant <- valvs_pre %>%
+          mutate(
+            Clave_MTV   = paste(trimws(as.character(Módulo)), trimws(as.character(Turno)), limpiar_variedad(Variedad), sep = "___"),
+            codigo_norm = norm_codigo_valvula(codigo),
+            Dia_Asignado = trimws(as.character(Dia_Asignado)),
+            Num_Pasada   = coalesce(suppressWarnings(as.integer(Num_Pasada)), 1L)
+          ) %>%
+          filter(
+            as.character(Campaña) == as.character(input$filtro_campana),
+            as.numeric(Semana)    == sem_sel,
+            Clave_MTV %in% claves_turnos_reajuste,
+            Dia_Asignado %in% dias_ajustables_nom
+          )
+      }
+    }
     
     # Modo de frecuencia configurado (Automático vs Manual) y tabla de frecuencias
     modo_frec <- rv_modo_frecuencia()
@@ -14723,19 +17514,27 @@ server <- function(input, output, session) {
     }
     prop_umbral_cfg <- umbral_avance_cfg / 100
     
-    msg_detail_frec <- if (modo_frec == "manual") {
+    msg_detail_frec <- if (modo_reajuste) {
+      "Recalculando rendimientos y ha pendientes sobre los días con ajuste previo"
+    } else if (modo_frec == "manual") {
       "Aplicando frecuencias manuales por Módulo y Variedad"
     } else {
       "Calculando frecuencias reales de 2 semanas y combinatoria de rendimientos"
     }
     
-    withProgress(message = sprintf("Ajustando semana (%s a %s)...", dia_inicio_nom, dia_fin_nom), detail = msg_detail_frec, value = 0.2, {
+    msg_prog_titulo <- if (modo_reajuste) {
+      sprintf("Reajustando ruta (%s a %s)...", dia_inicio_nom, dia_fin_nom)
+    } else {
+      sprintf("Ajustando semana (%s a %s)...", dia_inicio_nom, dia_fin_nom)
+    }
+    
+    withProgress(message = msg_prog_titulo, detail = msg_detail_frec, value = 0.2, {
       # ====================================================================
       # FRECUENCIAS AUTOMÁTICAS POR VÁLVULA (HISTÓRICO 2 SEMANAS: S-2 vs S-1)
       # ====================================================================
       df_frec_valvs_2sem <- frecuencias_2sem_reactivo()
       
-      valv_7d_map <- tibble(codigo_norm = character(), Dia_7d = character(), Dia_Rect_Ant = character(), Kg_Total_Ant = numeric(), Ha_Total_Ant = numeric())
+      valv_7d_map <- tibble(codigo_norm = character(), Dia_7d = character(), Dia_Ultimo_Ant = character(), Dia_Rect_Ant = character(), Kg_Total_Ant = numeric(), Ha_Total_Ant = numeric())
       turno_dia_habitual <- tibble(Módulo = character(), Turno = character(), Dia_Habitual = character())
       rend_ant_turno <- tibble(Módulo = character(), Turno = character(), Variedad = character(), Kg_Ant_Turno = numeric(), Ha_Ant_Turno = numeric(), Rend_Ant_Turno = numeric(), Ultimo_Dia_Cosecha_Ant = character())
       
@@ -14752,6 +17551,11 @@ server <- function(input, output, session) {
             has_kg <- rowSums(mat_kg, na.rm = TRUE) > 0
             nombres_cols_map <- sub("^Kg_", "", cols_presentes)
             df_ant_valvs$Dia_7d <- ifelse(has_kg, nombres_cols_map[max_col_idx], NA_character_)
+            last_col_idx <- apply(mat_kg, 1, function(r) {
+              pos <- which(!is.na(r) & r > 0)
+              if (length(pos) > 0) max(pos) else NA_integer_
+            })
+            df_ant_valvs$Dia_Ultimo_Ant <- ifelse(!is.na(last_col_idx), nombres_cols_map[last_col_idx], NA_character_)
             
             valv_7d_map <- df_ant_valvs %>%
               filter(!is.na(Dia_7d)) %>%
@@ -14760,7 +17564,7 @@ server <- function(input, output, session) {
               slice(1) %>%
               ungroup() %>%
               mutate(Dia_Rect_Ant = NA_character_) %>%
-              select(codigo_norm, Dia_7d, Dia_Rect_Ant, Kg_Total_Ant = Kg_Total_Sem, Ha_Total_Ant = Ha_Total_Sem)
+              select(codigo_norm, Dia_7d, Dia_Ultimo_Ant, Dia_Rect_Ant, Kg_Total_Ant = Kg_Total_Sem, Ha_Total_Ant = Ha_Total_Sem)
             
             turno_dia_habitual <- df_ant_valvs %>%
               filter(!is.na(Dia_7d)) %>%
@@ -14785,9 +17589,22 @@ server <- function(input, output, session) {
                 Variedad = limpiar_variedad(Variedad)
               ) %>%
               # Consolidar primero por válvula única para evitar inflar hectáreas si una válvula tiene múltiples filas en SAP/rutas
+              # Para ROCIO, aislar exclusivamente la 1ª Pasada de S-1 como base (la 2ª pasada en S se deriva como % de la 1ª)
               group_by(Módulo, Turno, Variedad, codigo_norm) %>%
               summarise(
-                Kg_Valv_Ant = sum(Kg_Total_Sem, na.rm = TRUE),
+                Kg_Valv_Ant = {
+                  if (first(Variedad) == "ROCIO") {
+                    sub_mat <- mat_kg[cur_group_rows(), , drop = FALSE]
+                    c_sums  <- colSums(sub_mat, na.rm = TRUE)
+                    pos_idx <- which(c_sums > 0)
+                    if (length(pos_idx) > 0) {
+                      d1 <- pos_idx[1]
+                      sum(c_sums[pos_idx[pos_idx <= d1 + 1L]], na.rm = TRUE)
+                    } else 0
+                  } else {
+                    sum(Kg_Total_Sem, na.rm = TRUE)
+                  }
+                },
                 Ha_Valv_Ant = max(coalesce(Ha_Total_Sem, Area_Ha), na.rm = TRUE),
                 Ultimo_Dia_Valv = {
                   sub_mat <- mat_kg[cur_group_rows(), , drop = FALSE]
@@ -14801,7 +17618,6 @@ server <- function(input, output, session) {
               summarise(
                 Kg_Ant_Turno   = sum(Kg_Valv_Ant, na.rm = TRUE),
                 Ha_Ant_Turno   = sum(Ha_Valv_Ant, na.rm = TRUE),
-                Rend_Ant_Turno = ifelse(Ha_Ant_Turno > 0, Kg_Ant_Turno / Ha_Ant_Turno, 0),
                 Ultimo_Dia_Cosecha_Ant = {
                   d_dias <- na.omit(Ultimo_Dia_Valv)
                   orden_dias <- c("Lunes", "Martes", "Miércoles", "Jueves", "Viernes", "Sábado", "Domingo")
@@ -14811,7 +17627,16 @@ server <- function(input, output, session) {
                   } else NA_character_
                 },
                 .groups = "drop"
-              )
+              ) %>%
+              # Usar el área oficial total del turno (catastro de válvulas del mapa) como denominador de Rend_Ant_Turno
+              # para que sea coherente con la Dona S-1, el Gráfico Histórico y la Proyección (evita inflar kg/ha si faltó cosechar 1 válvula en S-1)
+              mutate(Var_join = limpiar_variedad(Variedad)) %>%
+              left_join(areas_por_turno(), by = c("Módulo", "Turno", "Var_join")) %>%
+              mutate(
+                Area_Oficial_Ant = ifelse(!is.na(Área_Cat) & Área_Cat > 0, Área_Cat, Ha_Ant_Turno),
+                Rend_Ant_Turno   = ifelse(Area_Oficial_Ant > 0, Kg_Ant_Turno / Area_Oficial_Ant, 0)
+              ) %>%
+              select(Módulo, Turno, Variedad, Kg_Ant_Turno, Ha_Ant_Turno, Rend_Ant_Turno, Ultimo_Dia_Cosecha_Ant)
           }
         }
       }
@@ -14835,10 +17660,16 @@ server <- function(input, output, session) {
           summarise(
             Kg_Ant_Turno   = sum(Kg_Valv_Ant, na.rm = TRUE),
             Ha_Ant_Turno   = sum(Ha_Valv_Ant, na.rm = TRUE),
-            Rend_Ant_Turno = ifelse(Ha_Ant_Turno > 0, Kg_Ant_Turno / Ha_Ant_Turno, 0),
             Ultimo_Dia_Cosecha_Ant = NA_character_,
             .groups        = "drop"
-          )
+          ) %>%
+          mutate(Var_join = limpiar_variedad(Variedad)) %>%
+          left_join(areas_por_turno(), by = c("Módulo", "Turno", "Var_join")) %>%
+          mutate(
+            Area_Oficial_Ant = ifelse(!is.na(Área_Cat) & Área_Cat > 0, Área_Cat, Ha_Ant_Turno),
+            Rend_Ant_Turno   = ifelse(Area_Oficial_Ant > 0, Kg_Ant_Turno / Area_Oficial_Ant, 0)
+          ) %>%
+          select(Módulo, Turno, Variedad, Kg_Ant_Turno, Ha_Ant_Turno, Rend_Ant_Turno, Ultimo_Dia_Cosecha_Ant)
       }
       
       incProgress(0.3, detail = "Cruzando avance de válvulas y rendimientos...")
@@ -14886,7 +17717,7 @@ server <- function(input, output, session) {
                   Kg_Total_Ant = coalesce(Kg_Total_Ant, 0),
                   Ha_Total_Ant = coalesce(Ha_Total_Ant, 0)
                 ) %>%
-                select(codigo_norm, Dia_7d, Dia_Rect_Ant, Kg_Total_Ant, Ha_Total_Ant)
+                select(codigo_norm, Dia_7d, Dia_Ultimo_Ant, Dia_Rect_Ant, Kg_Total_Ant, Ha_Total_Ant)
             }
           }
         }
@@ -15074,7 +17905,11 @@ server <- function(input, output, session) {
           # Frecuencia Real de S-1 (intervalo con el que se cosechó la semana anterior S-2 -> S-1)
           Frec_Ant_Valv = coalesce(as.numeric(Frec_S1_Exacta), as.numeric(Frec_Med_Turno_S1), as.numeric(Frec_Med_ModVar_S1), ifelse(Variedad == "ROCIO", 4.0, 7.0)),
           # Frecuencia objetivo para la semana actual S
-          Frecuencia_Dias = coalesce(as.integer(Frec_Manual_Dias), ifelse(Variedad == "ROCIO", 3L, 7L)),
+          Frecuencia_Dias = if (modo_frec == "manual") {
+            coalesce(as.integer(Frec_Manual_Dias), ifelse(Variedad == "ROCIO", 4L, 7L))
+          } else {
+            coalesce(as.integer(Frec_Auto_Dias), as.integer(Frec_Manual_Dias), ifelse(Variedad == "ROCIO", 4L, 7L))
+          },
           Dia_Auto_Valv = if (modo_frec == "manual") NA_character_ else Dia_Auto_Valv
         ) %>%
         left_join(
@@ -15090,21 +17925,23 @@ server <- function(input, output, session) {
         left_join(rc_valv_avance, by = "codigo_norm") %>%
         left_join(sap_valv_avance, by = "codigo_norm") %>%
         mutate(
-          # REGLA OPERATIVA ACP:
-          # Si una válvula tiene ruta de campo pero NO tiene kilos en SAP (Kg_Prog_Sap <= 0),
-          # NO considerarla como cosechada/programada. Se deja íntegramente como área pendiente para ajustar.
+          # REGLA OPERATIVA ACP (SOLO PARA AJUSTE):
+          # Una válvula solo se considera cosechada cuando existen AMBOS:
+          # ha en Ruta de Campo (Ha_Prog_Rc > 0) Y kilos en SAP (Kg_Prog_Sap > 0),
+          # descontando únicamente las ha reales de ruta; el resto queda pendiente.
+          # - Ruta marcada sin kilos SAP: solo alerta, NO se considera cosechada.
+          # - Kilos SAP sin ruta de campo: se ignoran para el ajuste (pueden ser testblock/viveros/muestra),
+          #   pero se mantienen normalmente en el resumen oficial.
           Ha_Prog      = case_when(
-            coalesce(Kg_Prog_Sap, 0) > 0 & coalesce(Ha_Prog_Rc, 0) > 0  ~ pmin(Área, Ha_Prog_Rc),
-            coalesce(Kg_Prog_Sap, 0) > 0 & coalesce(Ha_Prog_Sap, 0) > 0 ~ pmin(Área, Ha_Prog_Sap),
-            coalesce(Kg_Prog_Sap, 0) > 0                                ~ Área,
-            TRUE                                                        ~ 0
+            coalesce(Kg_Prog_Sap, 0) > 0 & coalesce(Ha_Prog_Rc, 0) > 0 ~ pmin(Área, Ha_Prog_Rc),
+            TRUE                                                       ~ 0
           ),
           Kg_Prog      = case_when(
             Ha_Prog > 0 & coalesce(Kg_Prog_Sap, 0) > 0 ~ Kg_Prog_Sap,
             TRUE                                       ~ 0
           ),
-          Ha_Lunes_Rc   = if_else(coalesce(Kg_Lunes_Sap, 0) > 0, pmax(coalesce(Ha_Lunes_Rc, 0), coalesce(Ha_Lunes_Sap, 0)), 0),
-          Ha_Martes_Rc  = if_else(coalesce(Kg_Martes_Sap, 0) > 0, pmax(coalesce(Ha_Martes_Rc, 0), coalesce(Ha_Martes_Sap, 0)), 0),
+          Ha_Lunes_Rc   = if_else(coalesce(Kg_Lunes_Sap, 0) > 0 & coalesce(Ha_Lunes_Rc, 0) > 0, pmin(Área, Ha_Lunes_Rc), 0),
+          Ha_Martes_Rc  = if_else(coalesce(Kg_Martes_Sap, 0) > 0 & coalesce(Ha_Martes_Rc, 0) > 0, pmin(Área, Ha_Martes_Rc), 0),
           Kg_Lunes_Valv = coalesce(Kg_Lunes_Sap, 0),
           Kg_Martes_Valv = coalesce(Kg_Martes_Sap, 0),
           Ha_Rc_Inicio  = 0,
@@ -15129,7 +17966,8 @@ server <- function(input, output, session) {
           idx_natural             = ifelse(is.na(idx_natural), dia_inicio_idx, idx_natural),
           idx_asig_rango          = pmin(dia_fin_idx, pmax(dia_inicio_idx, idx_natural)),
           Dia_Asig_Nom            = dias_nombres[idx_asig_rango],
-          Dia_Ant_Ref             = coalesce(Dia_Rect_Ant, Dia_7d, Dia_Habitual),
+          # Para ROCIO, el descanso previo a la 1ª Pasada de S se mide desde el último día real cosechado en S-1 (incluyendo 2ª pasada si la hubo)
+          Dia_Ant_Ref             = ifelse(Variedad == "ROCIO", coalesce(Dia_Rect_Ant, Dia_Ultimo_Ant, Dia_7d, Dia_Habitual), coalesce(Dia_Rect_Ant, Dia_7d, Dia_Habitual)),
           dias_interv_valv        = {
             dias_map_local <- setNames(1:6, dias_nombres)
             idx_ant <- dias_map_local[Dia_Ant_Ref]
@@ -15181,16 +18019,72 @@ server <- function(input, output, session) {
         }
       }
       
+      if (modo_reajuste) {
+        valvulas_calc <- valvulas_calc %>%
+          mutate(Clave_MTV_Reaj = paste(trimws(as.character(Módulo)), trimws(as.character(Turno)), limpiar_variedad(Variedad), sep = "___")) %>%
+          filter(Clave_MTV_Reaj %in% claves_turnos_reajuste)
+        
+        if (nrow(valvulas_calc) == 0) {
+          showNotification("No se encontraron válvulas en el catálogo para los turnos con ajuste previo.", type = "warning", duration = 4)
+          return()
+        }
+        
+        # Alinear Dia_Asig_Nom y dias_interv_valv con la ruta conservada para que Factor_Frecuencia refleje el día real
+        dia_ruta_valv_map <- if (nrow(valvs_ruta_ant) > 0) {
+          valvs_ruta_ant %>%
+            filter(Num_Pasada == 1L) %>%
+            group_by(Clave_MTV, codigo_norm) %>%
+            slice_max(order_by = coalesce(as.numeric(Ha_Asignada), 0), n = 1, with_ties = FALSE) %>%
+            ungroup() %>%
+            select(Clave_MTV_Reaj = Clave_MTV, codigo_norm, Dia_Valv_Ruta_Ant = Dia_Asignado)
+        } else {
+          tibble(Clave_MTV_Reaj = character(), codigo_norm = character(), Dia_Valv_Ruta_Ant = character())
+        }
+        
+        dia_princ_df <- tibble(
+          Clave_MTV_Reaj = names(ruta_reajuste_info),
+          Dia_Princ_Ruta = vapply(ruta_reajuste_info, function(x) x$dia_principal, character(1))
+        )
+        
+        valvulas_calc <- valvulas_calc %>%
+          left_join(dia_ruta_valv_map, by = c("Clave_MTV_Reaj", "codigo_norm")) %>%
+          left_join(dia_princ_df, by = "Clave_MTV_Reaj") %>%
+          mutate(
+            Dia_Asig_Nom = coalesce(Dia_Valv_Ruta_Ant, Dia_Princ_Ruta, Dia_Asig_Nom),
+            Dia_Habitual_Calc = Dia_Asig_Nom,
+            dias_interv_valv = {
+              dias_map_local <- setNames(1:6, dias_nombres)
+              idx_ant <- dias_map_local[Dia_Ant_Ref]
+              idx_act <- dias_map_local[Dia_Asig_Nom]
+              if (modo_frec == "manual") {
+                coalesce(as.numeric(Frecuencia_Dias), ifelse(Variedad == "ROCIO", 4, 7))
+              } else {
+                ifelse(!is.na(idx_ant) & !is.na(idx_act),
+                       as.numeric((7L - as.integer(idx_ant)) + as.integer(idx_act)),
+                       coalesce(as.numeric(Frecuencia_Dias), ifelse(Variedad == "ROCIO", 4, 7)))
+              }
+            }
+          ) %>%
+          select(-Clave_MTV_Reaj, -Dia_Valv_Ruta_Ant, -Dia_Princ_Ruta)
+      }
+      
       # Cargar ediciones manuales existentes de la semana para descontar hectáreas ya asignadas manualmente
+      # En modo Reajuste: las ediciones manuales dentro del rango ajustable de los turnos reajustados serán reemplazadas,
+      # por lo que NO deben descontarse de las Ha pendientes (solo se descuentan manuales fuera del rango ajustable).
       ed_act_sem <- ediciones_manuales()
       ed_man_sem <- if (!is.null(ed_act_sem) && nrow(ed_act_sem) > 0) {
-        ed_act_sem %>%
+        ed_m_tmp <- ed_act_sem %>%
           filter(
             as.character(Campaña) == as.character(input$filtro_campana),
             as.numeric(Semana)    == as.numeric(sem_sel),
             coalesce(Tipo_Edicion, "") == "manual",
             coalesce(Valor, 0) > 0
           )
+        if (modo_reajuste && nrow(ed_m_tmp) > 0) {
+          clv_m_tmp <- paste(trimws(as.character(ed_m_tmp$Módulo)), trimws(as.character(ed_m_tmp$Turno)), limpiar_variedad(ed_m_tmp$Variedad), sep = "___")
+          ed_m_tmp <- ed_m_tmp[!(clv_m_tmp %in% claves_turnos_reajuste & trimws(as.character(ed_m_tmp$Campo)) %in% dias_ajustables_nom), , drop = FALSE]
+        }
+        ed_m_tmp
       } else tibble()
 
       resumen_man_turno <- if (nrow(ed_man_sem) > 0) {
@@ -15301,6 +18195,45 @@ server <- function(input, output, session) {
       }
       
       elast_frec_pct <- tryCatch(rv_elasticidad_frecuencia(), error = function(e) 70)
+      omitir_techo_destrabe_cfg <- is.null(input$switch_omitir_techo_destrabe) || isTRUE(input$switch_omitir_techo_destrabe)
+
+      # Unir señales de Alerta de Destrabe (Score 0-100 y Nivel ROJA/AMBAR/NORMAL) para hacer dinámico el techo +25%
+      df_destrabe_motor <- tryCatch(datos_destrabe_reactivo(), error = function(e) NULL)
+      if (!is.null(df_destrabe_motor) && is.data.frame(df_destrabe_motor) && nrow(df_destrabe_motor) > 0) {
+        rend_turno <- rend_turno %>%
+          mutate(
+            Mod_Dest_Join = as.character(suppressWarnings(as.numeric(sub("\\..*", "", as.character(Módulo))))),
+            Tur_Dest_Join = as.character(suppressWarnings(as.numeric(as.character(Turno)))),
+            Var_Dest_Join = limpiar_variedad(Variedad)
+          ) %>%
+          left_join(
+            df_destrabe_motor %>%
+              select(Mod_Dest_Join = Mod_Base, Tur_Dest_Join = Tur_Base, Var_Dest_Join = Var_Base,
+                     Score_Destrabe = Score_Riesgo, Score_Sobreproy = Score_Sobreproy,
+                     Nivel_Alerta_Destrabe = Nivel_Alerta,
+                     Es_Cola_Destrabe = Es_Cola_Destrabe,
+                     Es_Sobreproy = Es_Sobreproy,
+                     Ratio_Verde_Dest = Ratio_Verde,
+                     Delta_Avanz_Dest = Delta_Avanz_Conteo,
+                     Kg_Ref_Dest = Kg_Reforecast_1) %>%
+              distinct(Mod_Dest_Join, Tur_Dest_Join, Var_Dest_Join, .keep_all = TRUE),
+            by = c("Mod_Dest_Join", "Tur_Dest_Join", "Var_Dest_Join")
+          ) %>%
+          mutate(
+            Score_Destrabe        = coalesce(Score_Destrabe, 0),
+            Score_Sobreproy       = coalesce(Score_Sobreproy, 0),
+            Nivel_Alerta_Destrabe = coalesce(Nivel_Alerta_Destrabe, "NORMAL"),
+            Es_Cola_Destrabe      = coalesce(Es_Cola_Destrabe, FALSE),
+            Es_Sobreproy          = coalesce(Es_Sobreproy, FALSE),
+            Kg_Ref_Dest           = coalesce(Kg_Ref_Dest, 0)
+          ) %>%
+          select(-Mod_Dest_Join, -Tur_Dest_Join, -Var_Dest_Join)
+      } else {
+        rend_turno <- rend_turno %>%
+          mutate(Score_Destrabe = 0, Score_Sobreproy = 0, Nivel_Alerta_Destrabe = "NORMAL",
+                 Es_Cola_Destrabe = FALSE, Es_Sobreproy = FALSE,
+                 Ratio_Verde_Dest = NA_real_, Delta_Avanz_Dest = NA_real_, Kg_Ref_Dest = 0)
+      }
       
       rend_turno <- rend_turno %>%
         mutate(
@@ -15369,7 +18302,7 @@ server <- function(input, output, session) {
           # ====================================================================
           Turno_Completo_Lun_Mar = !Semana_Ant_No_Finalizo & Tiene_Cosecha_Act &
             (Ha_Faltante_Turno <= 0.05 | Area_Total_Turno - Ha_Recorrida_Turno <= 0.05),
-          Es_Ciclo_Corto         = (Variedad == "ROCIO") | (Frecuencia_Dias <= 4L),
+          Es_Ciclo_Corto         = (limpiar_variedad(Variedad) == "ROCIO"),
           
           # ====================================================================
           # Rendimiento Real de la Semana Actual (dividiendo Kg SAP solo entre las Ha de los días que ya tienen Kg SAP)
@@ -15435,13 +18368,57 @@ server <- function(input, output, session) {
             TRUE ~ ifelse(Rend_Ant_Turno > 0, Rend_Ant_Turno, Rend_Proy)
           ),
           
-          # Regla de Control de Techo (+25% sobre la Proyección Oficial):
-          # Si el rendimiento de la semana pasada (S-1) aplicándole el factor floral supera a la
-          # proyección oficial por más de 25%, se utiliza la proyección; sino, se sigue con el rendimiento calculado.
-          Usa_Base_S1     = (Rend_Base_Turno == Rend_Ant_Turno) & (Rend_Ant_Turno > 0),
-          Rend_S1_Floral  = round(Rend_Ant_Turno * Factor_Floral * Factor_Frecuencia, 2),
-          Excede_25_Proy  = Usa_Base_S1 & Esta_Proyectado & (Rend_Proy > 0) & (Rend_S1_Floral > 1.25 * Rend_Proy),
-          Pct_Exceso_Proy = round(((Rend_S1_Floral / pmax(1, Rend_Proy)) - 1) * 100, 1),
+          # Regla de Control de Techo Dinámico (+25% Normal | Tope +40% Ámbar | Tope +35% Cola Destrabe | Tope +60% Destrabe Nuevo):
+          # - En NORMAL (o switch apagado): si S-1 + floral supera +25% de Proy, cae a Rend_Proy (regla original).
+          # - En Destrabe NUEVO (ROJA sin explosión previa en S-1): tope +60% sobre Proy.
+          # - En COLA de Destrabe (ROJA pero ya explotó >= +20% en S-1 o Verdes cayó > 30%): tope en min(Rend_Ant_Turno, 1.35 * Rend_Proy)
+          #   para reflejar que parte de la ola ya se cosechó y evitar sobreproyectar por encima de S-1.
+          Factor_Techo_Proy = case_when(
+            !omitir_techo_destrabe_cfg                           ~ 1.25,
+            Nivel_Alerta_Destrabe == "ROJA" & Es_Cola_Destrabe   ~ 1.35,
+            Nivel_Alerta_Destrabe == "ROJA" & !Es_Cola_Destrabe  ~ 1.60,
+            Nivel_Alerta_Destrabe == "AMBAR"                     ~ 1.40,
+            TRUE                                                 ~ 1.25
+          ),
+          Pct_Techo_Proy    = round((Factor_Techo_Proy - 1) * 100),
+          En_Prot_Destrabe  = omitir_techo_destrabe_cfg & (Nivel_Alerta_Destrabe %in% c("ROJA", "AMBAR")),
+          Rend_Ref_S1_Turno = ifelse(Area_Total_Turno > 0 & coalesce(Kg_Ref_Dest, 0) > 0, Kg_Ref_Dest / Area_Total_Turno, 0),
+          # En ROJA_COLA y ÁMBAR, si la proyección oficial está hundida (> -40% vs S-1), garantizar piso suave
+          # basado en 0.80 * S-1 (o 1.10 * Re-Forecast S-1), sin superar nunca S-1 en Cola.
+          Rend_Tope_Dest    = case_when(
+            Nivel_Alerta_Destrabe == "ROJA" & Es_Cola_Destrabe & Rend_Ant_Turno > 0 ~
+              pmin(Rend_Ant_Turno, pmax(Factor_Techo_Proy * Rend_Proy, 0.80 * Rend_Ant_Turno, 1.10 * Rend_Ref_S1_Turno)),
+            Nivel_Alerta_Destrabe == "AMBAR" & Rend_Ant_Turno > 0 ~
+              pmax(Factor_Techo_Proy * Rend_Proy, pmin(0.75 * Rend_Ant_Turno, Rend_Ant_Turno)),
+            TRUE ~ Factor_Techo_Proy * Rend_Proy
+          ),
+          Usa_Base_S1        = (Rend_Base_Turno == Rend_Ant_Turno) & (Rend_Ant_Turno > 0),
+          # Veto de contradicción con muestra fresca (5% <= Avance <= umbral) y con Conteo de Fruta en alza:
+          # 1) Si muestra fresca >= 95% S-1 -> bloquea Castigo Floral; si <= 80% S-1 -> bloquea Premio Floral.
+          # 2) Si está en Alerta ROJA/ÁMBAR y el conteo F1-Madura S-1 subió >= +15% -> bloquea Castigo Floral obsoleto.
+          # 3) Si está en Sobreproyección pero el conteo F1-Madura no cayó (>= 0%) y Ref1 >= 95% S-1 -> limita Castigo a máx -15%.
+          Muestra_Fresca_Peq  = Tiene_Cosecha_Act & !Semana_Ant_No_Finalizo & (Prop_Avance_Turno >= 0.05) & (Prop_Avance_Turno <= prop_umbral_cfg) & (Rend_Sem_Actual_Bruto > 0),
+          Veto_Castigo_Flor   = Usa_Base_S1 & Muestra_Fresca_Peq & (Factor_Floral < 1.0) & (Rend_Sem_Actual_Bruto >= 0.95 * Rend_Ant_Turno),
+          Veto_Premio_Flor    = Usa_Base_S1 & Muestra_Fresca_Peq & (Factor_Floral > 1.0) & (Rend_Sem_Actual_Bruto <= 0.80 * Rend_Ant_Turno),
+          Veto_Castigo_Conteo = omitir_techo_destrabe_cfg & Usa_Base_S1 & (Factor_Floral < 1.0) &
+            (Nivel_Alerta_Destrabe %in% c("ROJA", "AMBAR")) & !is.na(Delta_Avanz_Dest) & (Delta_Avanz_Dest >= 15),
+          Suavizar_Castigo_SP = omitir_techo_destrabe_cfg & Usa_Base_S1 & Es_Sobreproy & (Factor_Floral < 0.85) &
+            !is.na(Delta_Avanz_Dest) & (Delta_Avanz_Dest >= 0) & (Rend_Ref_S1_Turno >= 0.95 * Rend_Ant_Turno),
+          Freno_Sobreproy     = omitir_techo_destrabe_cfg & Es_Sobreproy & Usa_Base_S1,
+          Factor_Floral_Ef    = case_when(
+            Veto_Castigo_Flor   ~ 1.0,
+            Veto_Premio_Flor    ~ 1.0,
+            Veto_Castigo_Conteo ~ 1.0,
+            Suavizar_Castigo_SP ~ 0.85,
+            Freno_Sobreproy     ~ pmin(1.0, Factor_Floral),
+            TRUE                ~ Factor_Floral
+          ),
+          Rend_S1_Floral   = round(Rend_Ant_Turno * Factor_Floral_Ef * Factor_Frecuencia, 2),
+          Excede_25_Proy   = Usa_Base_S1 & Esta_Proyectado & (Rend_Proy > 0) & !En_Prot_Destrabe & !Freno_Sobreproy & (Rend_S1_Floral > 1.25 * Rend_Proy),
+          Tope_Destrabe_Ap = Usa_Base_S1 & Esta_Proyectado & (Rend_Proy > 0) & En_Prot_Destrabe & (Rend_S1_Floral > Rend_Tope_Dest),
+          Techo_25_Omitido = Usa_Base_S1 & Esta_Proyectado & (Rend_Proy > 0) & En_Prot_Destrabe &
+            (Rend_S1_Floral > 1.25 * Rend_Proy) & !Tope_Destrabe_Ap,
+          Pct_Exceso_Proy  = round(((Rend_S1_Floral / pmax(1, Rend_Proy)) - 1) * 100, 1),
           
           # Rendimiento ajustado con Premio o Castigo por tendencia floral de maduración
           # REGLA: Cuando el avance es > 30% del turno o proviene de cosecha fresca representativa, NO se aplica factor floral
@@ -15449,8 +18426,10 @@ server <- function(input, output, session) {
           Rend_Base_Con_Floral = case_when(
             Semana_Ant_No_Finalizo & Tiene_Cosecha_Fresca & Prop_Fresca_Turno > prop_umbral_cfg ~ round(Rend_Base_Turno, 2),
             Tiene_Cosecha_Act & Prop_Avance_Turno > prop_umbral_cfg                              ~ round(Rend_Base_Turno, 2),
+            Freno_Sobreproy                                                                     ~ round(pmin(Rend_Ant_Turno, Rend_Base_Turno * Factor_Floral_Ef * Factor_Frecuencia), 2),
             Excede_25_Proy                                                                      ~ round(Rend_Proy, 2),
-            TRUE                                                                                ~ round(Rend_Base_Turno * Factor_Floral * Factor_Frecuencia, 2)
+            Tope_Destrabe_Ap                                                                    ~ round(Rend_Tope_Dest, 2),
+            TRUE                                                                                ~ round(Rend_Base_Turno * Factor_Floral_Ef * Factor_Frecuencia, 2)
           ),
           
           # Si el turno NO está proyectado en la semana o si se cosechó 100% entre Lunes/Martes y NO es Rocío -> No ajustar (0)
@@ -15471,7 +18450,7 @@ server <- function(input, output, session) {
             Tiene_Cosecha_Act & Prop_Avance_Turno <= prop_umbral_cfg & Excede_25_Proy     ~ sprintf("Avance <=%d%% (Rend proy: %s kg/ha)", round(umbral_avance_cfg), trimws(format(round(Rend_Proy), big.mark = ","))),
             Tiene_Cosecha_Act & Prop_Avance_Turno <= prop_umbral_cfg & Rend_Ant_Turno > 0 ~ sprintf("Avance <=%d%% (Rend S-1: %s kg/ha)", round(umbral_avance_cfg), trimws(format(round(Rend_Ant_Turno), big.mark = ","))),
             Tiene_Cosecha_Act & Prop_Avance_Turno <= prop_umbral_cfg                      ~ sprintf("Avance <=%d%% (Rend proy: %s kg/ha)", round(umbral_avance_cfg), trimws(format(round(Rend_Proy), big.mark = ","))),
-            TRUE ~ ifelse(Rend_Ant_Turno > 0, sprintf("Rend S-1 (%s kg/ha)", trimws(format(round(Rend_Ant_Turno), big.mark = ","))), sprintf("Rend proy (%s kg/ha)", trimws(format(round(Rend_Proy), big.mark = ","))))
+            TRUE ~ if_else(Rend_Ant_Turno > 0, sprintf("Rend S-1 (%s kg/ha)", trimws(format(round(Rend_Ant_Turno), big.mark = ","))), sprintf("Rend proy (%s kg/ha)", trimws(format(round(Rend_Proy), big.mark = ","))))
           ),
           
           Pct_Ajuste_Flor = round((Factor_Floral - 1) * 100, 1),
@@ -15479,7 +18458,18 @@ server <- function(input, output, session) {
             !Esta_Proyectado | (Turno_Completo_Lun_Mar & !Es_Ciclo_Corto) | (Turno_Completo_Lun_Mar & Es_Ciclo_Corto) ~ "",
             Semana_Ant_No_Finalizo & Tiene_Cosecha_Fresca & Prop_Fresca_Turno > prop_umbral_cfg ~ "",
             Tiene_Cosecha_Act & Prop_Avance_Turno > prop_umbral_cfg ~ "",
-            Excede_25_Proy                  ~ sprintf("S-1 + floral supera >25%% proy (+%.1f%%) -> Usa proy", Pct_Exceso_Proy),
+            Excede_25_Proy                  ~ sprintf("S-1 + floral: %s kg/ha vs Proy: %s kg/ha (+%.1f%% > 25%%) -> Usa proy", trimws(format(round(Rend_S1_Floral, 1), big.mark = ",")), trimws(format(round(Rend_Proy, 1), big.mark = ",")), Pct_Exceso_Proy),
+            Veto_Castigo_Flor & Freno_Sobreproy ~ sprintf("Sobreproyección (Score %d) • Castigo vetado por muestra fresca (%s kg/ha >= S-1) -> Usa S-1 (%s kg/ha)", Score_Sobreproy, trimws(format(round(Rend_Sem_Actual_Bruto), big.mark = ",")), trimws(format(round(Rend_Base_Con_Floral, 1), big.mark = ","))),
+            Suavizar_Castigo_SP             ~ sprintf("Sobreproyección (Score %d) • Conteo estable (%+.0f%%): castigo atenuado a -15%% (%s kg/ha)", Score_Sobreproy, coalesce(Delta_Avanz_Dest, 0), trimws(format(round(Rend_Base_Con_Floral, 1), big.mark = ","))),
+            Freno_Sobreproy                 ~ sprintf("Sobreproyección (Score %d): tope <= S-1 (%s kg/ha)", Score_Sobreproy, trimws(format(round(Rend_Base_Con_Floral, 1), big.mark = ","))),
+            Tope_Destrabe_Ap & Es_Cola_Destrabe ~ sprintf("Cola Destrabe (Score %d): Tope conservador = %s kg/ha", Score_Destrabe, trimws(format(round(Rend_Tope_Dest, 1), big.mark = ","))),
+            Tope_Destrabe_Ap                ~ sprintf("Destrabe NUEVO %s (Score %d): S-1+fl %s kg/ha (+%.1f%%) -> Tope %s kg/ha", Nivel_Alerta_Destrabe, Score_Destrabe, trimws(format(round(Rend_S1_Floral, 1), big.mark = ",")), Pct_Exceso_Proy, trimws(format(round(Rend_Tope_Dest, 1), big.mark = ","))),
+            Veto_Castigo_Flor               ~ sprintf("Castigo floral vetado por muestra fresca (%s kg/ha >= S-1)", trimws(format(round(Rend_Sem_Actual_Bruto), big.mark = ","))),
+            Veto_Castigo_Conteo             ~ sprintf("Castigo floral vetado por alza en conteo F1-Ma (%+.0f%%)", coalesce(Delta_Avanz_Dest, 0)),
+            Veto_Premio_Flor                ~ sprintf("Premio floral vetado por muestra fresca (%s kg/ha <= 80%% S-1)", trimws(format(round(Rend_Sem_Actual_Bruto), big.mark = ","))),
+            Techo_25_Omitido & Tipo_Efecto_Floral == "Premio"  ~ sprintf("Techo +25%% omitido (Destrabe %s, Score %d) • Premio floral %+0.1f%%", Nivel_Alerta_Destrabe, Score_Destrabe, Pct_Ajuste_Flor),
+            Techo_25_Omitido & Tipo_Efecto_Floral == "Castigo" ~ sprintf("Techo +25%% omitido (Destrabe %s, Score %d) • Castigo floral %+0.1f%%", Nivel_Alerta_Destrabe, Score_Destrabe, Pct_Ajuste_Flor),
+            Techo_25_Omitido                ~ sprintf("Techo +25%% omitido (Destrabe %s, Score %d)", Nivel_Alerta_Destrabe, Score_Destrabe),
             Tipo_Efecto_Floral == "Premio"  ~ sprintf("Premio floral %+0.1f%%", Pct_Ajuste_Flor),
             Tipo_Efecto_Floral == "Castigo" ~ sprintf("Castigo floral %+0.1f%%", Pct_Ajuste_Flor),
             TRUE                            ~ "Floral neutro (0%)"
@@ -15513,36 +18503,22 @@ server <- function(input, output, session) {
             Esta_Proyectado, Tiene_Cosecha_Act, Semana_Ant_No_Finalizo, Turno_Completo_Lun_Mar, Es_Ciclo_Corto,
             Cosecho_Lunes, Cosecho_Martes, Kg_Lunes_Real, Kg_Martes_Real, Kg_Real_Sem, Ha_Prog_Turno,
             Area_Total_Turno, Ha_Manual_1ra, Ha_Manual_2da, Ha_Faltante_Turno_Neto, Turno_Completo_1ra, Ha_Real_2da, Ha_Faltante_2da_Neto, Turno_Completo_2da,
-            Factor_Floral, Tipo_Efecto_Floral, Delta_Floral_Pct, Factor_Frecuencia, Delta_Frec_Pct, Frec_Turno_Sem, Frec_Ant_Turno, Frec_Base_Turno, Motivo_Ajuste
+            Factor_Floral, Tipo_Efecto_Floral, Delta_Floral_Pct, Factor_Frecuencia, Delta_Frec_Pct, Frec_Turno_Sem, Frec_Ant_Turno, Frec_Base_Turno,
+            Es_Sobreproy, Ratio_Verde_Dest, Motivo_Ajuste
           ),
           by = c("Módulo", "Turno", "Variedad")
         ) %>%
         mutate(
           Ha_Prog_Turno = coalesce(Ha_Prog_Turno, 0),
           Kg_Real_Sem   = coalesce(Kg_Real_Sem, 0),
-          Valvula_Cosecho_Lunes  = (Ha_Lunes_Rc > 0) | (Semana_Ant_No_Finalizo & Cosecho_Lunes & (is.na(Dia_7d) | coalesce(Kg_Total_Ant, 0) == 0) & Ha_Prog == 0),
-          Valvula_Cosecho_Martes = (Ha_Martes_Rc > 0) | (Semana_Ant_No_Finalizo & !Cosecho_Lunes & Cosecho_Martes & (is.na(Dia_7d) | coalesce(Kg_Total_Ant, 0) == 0) & Ha_Prog == 0),
+          Valvula_Cosecho_Lunes  = (Ha_Lunes_Rc > 0),
+          Valvula_Cosecho_Martes = (Ha_Martes_Rc > 0),
           Valvula_Cerro_En_Lun_Mar = Semana_Ant_No_Finalizo & (is.na(Dia_7d) | coalesce(Kg_Total_Ant, 0) == 0) & (Valvula_Cosecho_Lunes | Valvula_Cosecho_Martes),
           Valvula_Tiene_2da_Real   = codigo_norm %in% valvs_con_2da_rc,
           
-          Ha_Cosechada_Lunes = case_when(
-            coalesce(Kg_Lunes_Real, 0) <= 0 & coalesce(Kg_Lunes_Valv, 0) <= 0                       ~ 0,
-            Ha_Lunes_Rc > 0                                                                          ~ Ha_Lunes_Rc,
-            Valvula_Cosecho_Lunes                                                                    ~ Área,
-            !Semana_Ant_No_Finalizo & Cosecho_Lunes & !Cosecho_Martes & Ha_Prog_Turno == 0            ~ Área,
-            !Semana_Ant_No_Finalizo & Cosecho_Lunes & Cosecho_Martes & Ha_Prog_Turno == 0            ~ round(Área * (coalesce(Kg_Lunes_Real, 0) / pmax(1, Kg_Real_Sem)), 2),
-            !Semana_Ant_No_Finalizo & Turno_Completo_Lun_Mar & !Cosecho_Martes & Ha_Prog_Turno == 0   ~ Área,
-            TRUE                                                                                     ~ 0
-          ),
-          Ha_Cosechada_Martes = case_when(
-            coalesce(Kg_Martes_Real, 0) <= 0 & coalesce(Kg_Martes_Valv, 0) <= 0                      ~ 0,
-            Ha_Martes_Rc > 0                                                                         ~ Ha_Martes_Rc,
-            Valvula_Cosecho_Martes                                                                   ~ Área,
-            !Semana_Ant_No_Finalizo & !Cosecho_Lunes & Cosecho_Martes & Ha_Prog_Turno == 0            ~ Área,
-            !Semana_Ant_No_Finalizo & Cosecho_Lunes & Cosecho_Martes & Ha_Prog_Turno == 0            ~ round(Área * (coalesce(Kg_Martes_Real, 0) / pmax(1, Kg_Real_Sem)), 2),
-            TRUE                                                                                     ~ 0
-          ),
-          Ha_Cerrada_Lun_Mar = pmin(Área, Ha_Cosechada_Lunes + Ha_Cosechada_Martes),
+          Ha_Cosechada_Lunes  = if_else(Ha_Lunes_Rc > 0, Ha_Lunes_Rc, 0),
+          Ha_Cosechada_Martes = if_else(Ha_Martes_Rc > 0, Ha_Martes_Rc, 0),
+          Ha_Cerrada_Lun_Mar  = pmin(Área, Ha_Cosechada_Lunes + Ha_Cosechada_Martes),
           
           # Rendimientos base observados por válvula en Lunes y Martes (SIN FACTOR FLORAL)
           Rend_Valv_Lunes = case_when(
@@ -15601,20 +18577,11 @@ server <- function(input, output, session) {
       reg_regular <- valvulas_calc %>%
         filter(coalesce(Esta_Proyectado, FALSE), !Turno_Completo_Lun_Mar, !coalesce(Turno_Completo_1ra, FALSE)) %>%
         mutate(
-          Ha_Regular = case_when(
-            # RAMA IZQUIERDA (S-1 NO finalizó):
-            Semana_Ant_No_Finalizo & Valvula_Cerro_En_Lun_Mar & Ha_Cerrada_Lun_Mar >= 0.90 * Área ~ 0,
-            Semana_Ant_No_Finalizo & Valvula_Cerro_En_Lun_Mar ~ pmax(0, Área - Ha_Cerrada_Lun_Mar),
-            Semana_Ant_No_Finalizo ~ Ha_Faltante,
-            
-            # RAMA DERECHA (S-1 SÍ finalizó, turno no completado al 100% en Lunes/Martes):
-            Tiene_Cosecha_Act ~ Ha_Faltante,
-            TRUE ~ Área
-          ),
+          Ha_Regular = Ha_Faltante,
           
           Dia_Asignado = case_when(
             # REGLA EXCLUSIVA ROCÍO: El saldo restante de la 1ª pasada se programa de inmediato en el día de reinicio (Desde:), o siguiente si cosechó en dia_inicio
-            limpiar_variedad(Variedad) == "ROCIO" ~ ifelse(coalesce(Ha_Rc_Inicio, 0) > 0, dia_siguiente_nom, dia_inicio_nom),
+            limpiar_variedad(Variedad) == "ROCIO" ~ if_else(coalesce(Ha_Rc_Inicio, 0) > 0, as.character(dia_siguiente_nom), as.character(dia_inicio_nom)),
             
             # RAMA IZQUIERDA:
             Semana_Ant_No_Finalizo & Tiene_Ciclo_Previo_Valv ~ Dia_Habitual_Calc,
@@ -15645,7 +18612,7 @@ server <- function(input, output, session) {
           ),
           Rend_Valv_Regular = case_when(
             # Si una válvula era parte del cierre de S-1 y le quedó remanente por cosechar:
-            Semana_Ant_No_Finalizo & Valvula_Cerro_En_Lun_Mar ~ round(ifelse(Rend_Ant_Turno > 0, Rend_Ant_Turno, Rend_Proy) * Factor_Floral, 2),
+            Semana_Ant_No_Finalizo & Valvula_Cerro_En_Lun_Mar ~ round(if_else(Rend_Ant_Turno > 0, Rend_Ant_Turno, Rend_Proy) * Factor_Floral, 2),
             # Para válvulas pendientes que NO eran parte del cierre de S-1, o cualquier otra válvula regular:
             TRUE ~ coalesce(Rend_Turno_Aplicar, 0)
           ),
@@ -15795,7 +18762,9 @@ server <- function(input, output, session) {
           Ha_Base_Mar > 0,
           Cupo_2da_Mar_Turno > 0.05,
           !coalesce(Turno_Completo_2da, FALSE),
-          !coalesce(Valvula_Tiene_2da_Real, FALSE)
+          !coalesce(Valvula_Tiene_2da_Real, FALSE),
+          # Evitar 2da pasada sintética en Rocío sin cosecha real de Martes cuando está en Sobreproyección o sin stock verde (<= 1.2x)
+          !(Ha_Cosechada_Martes == 0 & omitir_techo_destrabe_cfg & (coalesce(Es_Sobreproy, FALSE) | coalesce(Ratio_Verde_Dest, 99) <= 1.20))
         ) %>%
         group_by(Módulo, Turno, Variedad) %>%
         mutate(
@@ -15845,6 +18814,79 @@ server <- function(input, output, session) {
         filter(!(coalesce(Num_Pasada, 1L) == 2L & (is.na(idx_d) | idx_d > dia_fin_idx | idx_d < dia_inicio_idx))) %>%
         select(-idx_d)
 
+      # En modo Reajuste: reubicar los registros calculados estrictamente sobre los días con ajuste previo (automático o manual)
+      if (modo_reajuste && nrow(registros_todos) > 0) {
+        registros_todos <- registros_todos %>%
+          mutate(
+            Clave_MTV_Tmp = paste(trimws(as.character(Módulo)), trimws(as.character(Turno)), limpiar_variedad(Variedad), sep = "___"),
+            codigo_norm_tmp = norm_codigo_valvula(codigo),
+            np_tmp = coalesce(as.integer(Num_Pasada), 1L)
+          )
+        
+        grupos_reaj <- split(registros_todos, paste(registros_todos$Clave_MTV_Tmp, registros_todos$np_tmp, sep = "|||"))
+        lista_reubicados <- lapply(grupos_reaj, function(grp) {
+          clv <- grp$Clave_MTV_Tmp[1]
+          np  <- grp$np_tmp[1]
+          info <- ruta_reajuste_info[[clv]]
+          if (is.null(info)) return(grp)
+          
+          target_dias  <- if (np == 2L) info$dias_2da else info$dias_1ra
+          target_pesos <- if (np == 2L) info$pesos_2da else info$pesos_1ra
+          if (length(target_dias) == 0) return(grp)
+          
+          if (length(target_dias) == 1L) {
+            grp$Dia_Asignado <- target_dias[1]
+            return(grp)
+          }
+          
+          # Múltiples días en la ruta previa: intentar conservar asignación válvula->día de rv_ajuste_valvulas
+          usar_mapa_valvs <- FALSE
+          if (nrow(valvs_ruta_ant) > 0) {
+            sub_va <- valvs_ruta_ant %>%
+              filter(Clave_MTV == clv, Num_Pasada == np, Dia_Asignado %in% target_dias)
+            if (nrow(sub_va) > 0) {
+              sub_va_dedup <- sub_va %>%
+                group_by(codigo_norm) %>%
+                slice_max(order_by = coalesce(as.numeric(Ha_Asignada), 0), n = 1, with_ties = FALSE) %>%
+                ungroup()
+              idx_m <- match(grp$codigo_norm_tmp, sub_va_dedup$codigo_norm)
+              dias_m <- sub_va_dedup$Dia_Asignado[idx_m]
+              if (all(target_dias %in% unique(na.omit(dias_m)))) {
+                # Completar válvulas no presentes acercándolas al día más próximo de target_dias
+                idx_targets <- match(target_dias, dias_nombres)
+                for (r_i in which(is.na(dias_m))) {
+                  idx_orig <- match(grp$Dia_Asignado[r_i], dias_nombres)
+                  if (is.na(idx_orig)) {
+                    dias_m[r_i] <- target_dias[which.max(target_pesos)]
+                  } else {
+                    dias_m[r_i] <- target_dias[which.min(abs(idx_targets - idx_orig))]
+                  }
+                }
+                grp$Dia_Asignado <- dias_m
+                usar_mapa_valvs <- TRUE
+              }
+            }
+          }
+          
+          if (usar_mapa_valvs) {
+            return(grp)
+          } else {
+            # Distribución proporcional según pesos de la ruta previa (ej. ediciones manuales en 2+ días)
+            partes <- lapply(seq_along(target_dias), function(k) {
+              p_k <- grp
+              p_k$Dia_Asignado <- target_dias[k]
+              p_k$Ha_Asignada  <- round(p_k$Ha_Asignada * target_pesos[k], 4)
+              p_k$Kg_Asignado  <- round(p_k$Kg_Asignado * target_pesos[k], 2)
+              p_k
+            })
+            bind_rows(partes) %>% filter(Kg_Asignado > 0, Ha_Asignada > 0)
+          }
+        })
+        
+        registros_todos <- bind_rows(lista_reubicados) %>%
+          select(-Clave_MTV_Tmp, -codigo_norm_tmp, -np_tmp)
+      }
+
       # Guardar el detalle de válvulas asignadas para la vista de mapa de ruta proyectada
       df_valvs_ajuste_nueva <- registros_todos %>%
         filter(Kg_Asignado > 0, Es_Ruta_Sin_Kg | Dia_Asignado %in% dias_ajustables_nom) %>%
@@ -15865,7 +18907,19 @@ server <- function(input, output, session) {
 
       valvs_anteriores <- rv_ajuste_valvulas()
       valvs_filtradas <- if (!is.null(valvs_anteriores) && is.data.frame(valvs_anteriores) && nrow(valvs_anteriores) > 0) {
-        if (solo_filtrado) {
+        if (modo_reajuste) {
+          claves_valvs_ant <- paste(
+            trimws(as.character(valvs_anteriores$Módulo)),
+            trimws(as.character(valvs_anteriores$Turno)),
+            limpiar_variedad(valvs_anteriores$Variedad),
+            sep = "___"
+          )
+          valvs_anteriores %>%
+            filter(!(as.character(Campaña) == as.character(input$filtro_campana) &
+                     as.numeric(Semana)    == as.numeric(sem_sel) &
+                     claves_valvs_ant %in% claves_turnos_reajuste &
+                     trimws(as.character(Dia_Asignado)) %in% dias_ajustables_nom))
+        } else if (solo_filtrado) {
           claves_valvs_ant <- paste(
             trimws(as.character(valvs_anteriores$Módulo)),
             trimws(as.character(valvs_anteriores$Turno)),
@@ -15933,6 +18987,10 @@ server <- function(input, output, session) {
           as.numeric(Semana)    == sem_sel,
           Tipo_Edicion          == "manual"
         )
+      if (modo_reajuste && nrow(ed_manuales_existentes) > 0) {
+        clv_m_ex <- paste(trimws(as.character(ed_manuales_existentes$Módulo)), trimws(as.character(ed_manuales_existentes$Turno)), limpiar_variedad(ed_manuales_existentes$Variedad), sep = "___")
+        ed_manuales_existentes <- ed_manuales_existentes[!(clv_m_ex %in% claves_turnos_reajuste & trimws(as.character(ed_manuales_existentes$Campo)) %in% dias_ajustables_nom), , drop = FALSE]
+      }
       
       claves_manuales <- paste(
         trimws(as.character(ed_manuales_existentes$Sector)),
@@ -16012,13 +19070,27 @@ server <- function(input, output, session) {
           claves_auto_mtv %in% claves_sap_bloqueadas_mtv
       ), ]
       
-      if (nrow(auto_validas) == 0) {
+      if (nrow(auto_validas) == 0 && !modo_reajuste) {
         msg_v <- if (solo_filtrado) "No hay válvulas o días pendientes para autocompletar en la selección filtrada." else "No hay válvulas o días pendientes para autocompletar en esta semana."
         showNotification(msg_v, type = "warning", duration = 4)
         return()
       }
       
-      if (solo_filtrado) {
+      if (modo_reajuste) {
+        claves_ed_act <- paste(
+          trimws(as.character(ed_actuales$Módulo)),
+          trimws(as.character(ed_actuales$Turno)),
+          limpiar_variedad(ed_actuales$Variedad),
+          sep = "___"
+        )
+        ed_conservar <- ed_actuales %>%
+          filter(!(
+            as.character(Campaña) == as.character(input$filtro_campana) &
+              as.numeric(Semana)    == sem_sel &
+              (claves_ed_act %in% claves_turnos_reajuste) &
+              (trimws(as.character(Campo)) %in% dias_ajustables_nom)
+          ))
+      } else if (solo_filtrado) {
         claves_ed_act <- paste(
           trimws(as.character(ed_actuales$Módulo)),
           trimws(as.character(ed_actuales$Turno)),
@@ -16066,12 +19138,33 @@ server <- function(input, output, session) {
       txt_frec_info <- if (n_frec_2sem > 0) sprintf(" • %d válvulas con frecuencia real 2S (S-2/S-1)", n_frec_2sem) else ""
       
       txt_alcance <- if (solo_filtrado) "en la selección filtrada" else "en toda la semana"
-      showNotification(
-        sprintf("Se completaron automáticamente %d turnos proyectados %s de %s a %s (%s Kg)%s%s.", 
-                nrow(auto_validas), txt_alcance, dia_inicio_nom, dia_fin_nom, format(round(sum(auto_validas$Valor), 1), big.mark = ","), txt_floral_info, txt_frec_info),
-        type = "message",
-        duration = 6
-      )
+      if (modo_reajuste) {
+        if (nrow(auto_validas) == 0) {
+          showNotification(
+            sprintf("Reajuste completado %s (%s a %s): todos los turnos ya completaron su área pendiente; se limpiaron %d ajustes previos.",
+                    txt_alcance, dia_inicio_nom, dia_fin_nom, n_registros_previos_reajuste),
+            type = "message",
+            duration = 6
+          )
+        } else {
+          n_turnos_reaj_nuevos <- n_distinct(paste(trimws(auto_validas$Módulo), trimws(auto_validas$Turno), limpiar_variedad(auto_validas$Variedad), sep = "___"))
+          n_turnos_cerrados <- max(0L, length(claves_turnos_reajuste) - n_turnos_reaj_nuevos)
+          txt_cerr <- if (n_turnos_cerrados > 0) sprintf(" • %d turno(s) ya cerrados al 100%% limpiados", n_turnos_cerrados) else ""
+          showNotification(
+            sprintf("Reajuste automático completado: %d celdas actualizadas (%s Kg) %s de %s a %s manteniendo la ruta de días%s%s%s.",
+                    nrow(auto_validas), format(round(sum(auto_validas$Valor), 1), big.mark = ","), txt_alcance, dia_inicio_nom, dia_fin_nom, txt_cerr, txt_floral_info, txt_frec_info),
+            type = "message",
+            duration = 6
+          )
+        }
+      } else {
+        showNotification(
+          sprintf("Se completaron automáticamente %d turnos proyectados %s de %s a %s (%s Kg)%s%s.", 
+                  nrow(auto_validas), txt_alcance, dia_inicio_nom, dia_fin_nom, format(round(sum(auto_validas$Valor), 1), big.mark = ","), txt_floral_info, txt_frec_info),
+          type = "message",
+          duration = 6
+        )
+      }
       updateRadioButtons(session, "filtro_modo_detalle", selected = "ajustado")
     })
   }
@@ -16131,8 +19224,117 @@ server <- function(input, output, session) {
   })
 
   observeEvent(input$btn_confirmar_ajustar_todo, {
+    registrar_historial_edicion("Ajuste automático semanal")
     removeModal()
     ejecutar_ajuste_semana(solo_filtrado = FALSE)
+  })
+
+  # ============================================================================== =
+  # BOTÓN REAJUSTE (RE-EJECUTA AJUSTE AUTOMÁTICO CONSERVANDO LOS DÍAS CON AJUSTE)
+  # ============================================================================== =
+  observeEvent(input$btn_reajustar_semana, {
+    permitir_cualquier_sem <- is.null(input$switch_ajuste_cualquier_semana) || isTRUE(input$switch_ajuste_cualquier_semana)
+    es_campana_act <- grepl("2026|^26", as.character(input$filtro_campana))
+    sem_actual_num <- lubridate::isoweek(Sys.Date())
+    es_semana_act  <- (as.numeric(input$filtro_semana) == sem_actual_num) || permitir_cualquier_sem
+    
+    if (!es_campana_act) {
+      showNotification("El reajuste automático solo está habilitado para la campaña 2026.", type = "warning", duration = 4)
+      return()
+    }
+    
+    if (!es_semana_act) {
+      showNotification("El reajuste automático está restringido a la semana actual en curso. Activa 'Ajustar cualquier semana' en el menú (⋮) para habilitarlo.", type = "warning", duration = 5)
+      return()
+    }
+    
+    dias_nombres <- c("Lunes", "Martes", "Miércoles", "Jueves", "Viernes", "Sábado")
+    dia_inicio_nom <- if (!is.null(input$ajustar_desde_dia) && input$ajustar_desde_dia %in% dias_nombres) input$ajustar_desde_dia else "Lunes"
+    dia_fin_nom    <- if (!is.null(input$ajustar_hasta_dia) && input$ajustar_hasta_dia %in% dias_nombres) input$ajustar_hasta_dia else "Sábado"
+    dia_inicio_idx <- which(dias_nombres == dia_inicio_nom)[1]
+    dia_fin_idx    <- which(dias_nombres == dia_fin_nom)[1]
+    if (is.na(dia_inicio_idx)) dia_inicio_idx <- 1
+    if (is.na(dia_fin_idx) || dia_fin_idx < dia_inicio_idx) dia_fin_idx <- dia_inicio_idx
+    dias_rango <- dias_nombres[dia_inicio_idx:dia_fin_idx]
+    
+    sem_sel  <- as.numeric(input$filtro_semana)
+    camp_sel <- as.character(input$filtro_campana)
+    ed_act   <- ediciones_manuales()
+    
+    if (hay_filtro_tabla_activo()) {
+      registrar_historial_edicion(sprintf("Reajuste automático (%s a %s, filtrado)", dia_inicio_nom, dia_fin_nom))
+      ejecutar_ajuste_semana(solo_filtrado = TRUE, modo_reajuste = TRUE)
+    } else {
+      n_celdas_rango <- 0L
+      n_turnos_rango <- 0L
+      n_man_rango    <- 0L
+      if (!is.null(ed_act) && nrow(ed_act) > 0) {
+        sub_r <- ed_act %>%
+          filter(
+            as.character(Campaña) == camp_sel,
+            as.numeric(Semana)    == sem_sel,
+            trimws(as.character(Campo)) %in% dias_rango,
+            coalesce(as.numeric(Valor), 0) > 0
+          )
+        n_celdas_rango <- nrow(sub_r)
+        n_man_rango    <- sum(coalesce(sub_r$Tipo_Edicion, "") == "manual", na.rm = TRUE)
+        n_turnos_rango <- if (nrow(sub_r) > 0) {
+          n_distinct(paste(trimws(as.character(sub_r$Módulo)), trimws(as.character(sub_r$Turno)), limpiar_variedad(sub_r$Variedad), sep = "___"))
+        } else 0L
+      }
+      
+      if (n_celdas_rango == 0L) {
+        showNotification(sprintf("No se encontraron días con ajuste (automático o manual) entre %s y %s para reajustar.", dia_inicio_nom, dia_fin_nom), type = "warning", duration = 4)
+        return()
+      }
+      
+      showModal(modalDialog(
+        title = div(
+          style = "display: flex; align-items: center; gap: 10px;",
+          div(
+            style = "width: 36px; height: 36px; border-radius: 10px; background: rgba(0, 122, 255, 0.14); color: #007AFF; display: flex; align-items: center; justify-content: center; font-size: 16px;",
+            icon("arrows-rotate")
+          ),
+          div(
+            div(style = "font-size: 15px; font-weight: 600; color: #18181b;", "Reajustar Ruta de la Semana"),
+            div(style = "font-size: 12px; color: #71717a;", sprintf("Semana %s • Campaña %s • %s a %s", sem_sel, camp_sel, dia_inicio_nom, dia_fin_nom))
+          )
+        ),
+        div(
+          style = "font-size: 13px; color: #3f3f46; line-height: 1.55; padding: 10px 0;",
+          tags$p(
+            tags$b("No tienes ningún filtro aplicado."),
+            sprintf(" Se re-ejecutará el ajuste automático sobre los %d turnos (%d celdas: %d auto, %d manual) que tienen ajuste entre ",
+                    n_turnos_rango, n_celdas_rango, n_celdas_rango - n_man_rango, n_man_rango),
+            tags$strong(sprintf("%s y %s", dia_inicio_nom, dia_fin_nom)), "."
+          ),
+          tags$p(
+            style = "color: #52525b; font-size: 12px; margin-bottom: 6px;",
+            "• Se mantendrán exactamente los días donde cada turno ya tiene ajuste (automático o manual)."
+          ),
+          tags$p(
+            style = "color: #52525b; font-size: 12px; margin-bottom: 6px;",
+            "• Se respetarán las hectáreas pendientes reales según lo cosechado en SAP antes del ", tags$b(dia_inicio_nom), "."
+          ),
+          tags$p(
+            style = "color: #71717a; font-size: 12px; margin-bottom: 0;",
+            "• Los valores manuales y automáticos dentro de ese rango serán reemplazados por el nuevo cálculo automático (los días previos se mantienen intactos)."
+          )
+        ),
+        footer = tagList(
+          modalButton("Cancelar"),
+          actionButton("btn_confirmar_reajustar_todo", "Sí, reajustar", class = "ek-btn-primary")
+        ),
+        size = "m",
+        easyClose = TRUE
+      ))
+    }
+  })
+
+  observeEvent(input$btn_confirmar_reajustar_todo, {
+    registrar_historial_edicion("Reajuste automático semanal")
+    removeModal()
+    ejecutar_ajuste_semana(solo_filtrado = FALSE, modo_reajuste = TRUE)
   })
 
   # ============================================================================== =
@@ -16261,6 +19463,21 @@ server <- function(input, output, session) {
         easyClose = TRUE
       ))
     }
+  })
+
+  observeEvent(input$btn_confirmar_deshacer_ultimo, {
+    removeModal()
+    hist <- rv_historial_ediciones()
+    if (length(hist) == 0) return()
+    
+    ultimo <- hist[[1]]
+    rv_historial_ediciones(hist[-1])
+    
+    ediciones_manuales(ultimo$datos)
+    guardar_ediciones_disco(ultimo$datos)
+    trigger_refresh(trigger_refresh() + 1)
+    
+    showNotification(sprintf("↺ Revertido con éxito: %s", ultimo$desc), type = "message", duration = 3)
   })
 
   observeEvent(input$btn_confirmar_deshacer_todo, {
@@ -16444,6 +19661,221 @@ server <- function(input, output, session) {
     removeModal()
     ejecutar_borrado_manuales(solo_filtrado = FALSE)
   })
+
+  # ============================================================================== =
+  # BOTÓN 🗓️ ELIMINAR DÍA (BORRA TODOS LOS AJUSTES AUTO Y MANUALES DE UN DÍA)
+  # ============================================================================== =
+  observeEvent(input$btn_eliminar_dia, {
+    sem_sel  <- as.numeric(input$filtro_semana)
+    camp_sel <- as.character(input$filtro_campana)
+    solo_filt <- isTRUE(hay_filtro_tabla_activo())
+    
+    ed_actuales <- ediciones_manuales()
+    if (is.null(ed_actuales) || nrow(ed_actuales) == 0) {
+      showNotification("No hay ajustes registrados para eliminar en esta semana.", type = "message", duration = 3)
+      return()
+    }
+    
+    ed_sem <- ed_actuales %>%
+      filter(
+        as.character(Campaña) == camp_sel,
+        as.numeric(Semana)    == sem_sel
+      )
+    
+    if (solo_filt) {
+      turnos_filtro <- turnos_activos_filtrados()
+      if (is.null(turnos_filtro) || nrow(turnos_filtro) == 0) {
+        showNotification("No hay turnos visibles en el filtro actual.", type = "warning", duration = 3)
+        return()
+      }
+      claves_filtro <- paste(
+        trimws(as.character(turnos_filtro$Módulo)),
+        trimws(as.character(turnos_filtro$Turno)),
+        limpiar_variedad(turnos_filtro$Variedad),
+        sep = "___"
+      )
+      claves_ed_sem <- paste(
+        trimws(as.character(ed_sem$Módulo)),
+        trimws(as.character(ed_sem$Turno)),
+        limpiar_variedad(ed_sem$Variedad),
+        sep = "___"
+      )
+      ed_sem <- ed_sem[claves_ed_sem %in% claves_filtro, , drop = FALSE]
+    }
+    
+    if (nrow(ed_sem) == 0) {
+      showNotification(
+        sprintf("No hay ajustes registrados%s para eliminar.",
+                if (solo_filt) " en la selección filtrada" else " en esta semana"),
+        type = "message", duration = 3
+      )
+      return()
+    }
+    
+    dias_nombres <- c("Lunes", "Martes", "Miércoles", "Jueves", "Viernes", "Sábado")
+    conteos_dia <- vapply(dias_nombres, function(d) {
+      sum(trimws(as.character(ed_sem$Campo)) == d, na.rm = TRUE)
+    }, integer(1))
+    conteos_man <- vapply(dias_nombres, function(d) {
+      sum(trimws(as.character(ed_sem$Campo)) == d & coalesce(ed_sem$Tipo_Edicion, "") == "manual", na.rm = TRUE)
+    }, integer(1))
+    
+    dias_con_datos <- dias_nombres[conteos_dia > 0]
+    if (length(dias_con_datos) == 0) {
+      showNotification("No se encontraron días con ajustes para eliminar.", type = "message", duration = 3)
+      return()
+    }
+    
+    etiquetas_dias <- vapply(dias_con_datos, function(d) {
+      idx_d <- which(dias_nombres == d)[1]
+      tot_d <- conteos_dia[idx_d]
+      man_d <- conteos_man[idx_d]
+      aut_d <- tot_d - man_d
+      sprintf("%s — %d ajuste%s (%d auto, %d manual)", d, tot_d, if (tot_d == 1L) "" else "s", aut_d, man_d)
+    }, character(1))
+    choices_dias <- setNames(dias_con_datos, etiquetas_dias)
+    
+    # Seleccionar por defecto el primer día con ajustes (ej. Miércoles al llegar el Jueves)
+    dia_default <- dias_con_datos[1]
+    
+    showModal(modalDialog(
+      title = div(
+        style = "display: flex; align-items: center; gap: 10px;",
+        div(
+          style = "width: 36px; height: 36px; border-radius: 10px; background: rgba(225, 29, 72, 0.12); color: #e11d48; display: flex; align-items: center; justify-content: center; font-size: 16px;",
+          icon("calendar-xmark")
+        ),
+        div(
+          div(style = "font-size: 15px; font-weight: 600; color: #18181b;", "Eliminar Ajustes de un Día"),
+          div(style = "font-size: 12px; color: #71717a;", sprintf("Semana %s • Campaña %s", sem_sel, camp_sel))
+        )
+      ),
+      div(
+        style = "font-size: 13px; color: #3f3f46; line-height: 1.5; padding: 6px 0;",
+        div(
+          style = if (solo_filt) {
+            "background: #EFF6FF; border: 1px solid #BFDBFE; color: #1D4ED8; border-radius: 8px; padding: 8px 11px; font-size: 12px; margin-bottom: 12px;"
+          } else {
+            "background: #FFF7ED; border: 1px solid #FED7AA; color: #C2410C; border-radius: 8px; padding: 8px 11px; font-size: 12px; margin-bottom: 12px;"
+          },
+          icon(if (solo_filt) "filter" else "triangle-exclamation"),
+          if (solo_filt) {
+            " Alcance: Solo se eliminarán los ajustes de los turnos visibles según los filtros aplicados."
+          } else {
+            " Alcance: Sin filtros aplicados — se eliminarán los ajustes del día elegido para toda la semana."
+          }
+        ),
+        selectInput(
+          inputId   = "sel_dia_eliminar_ajuste",
+          label     = "Selecciona el día a eliminar:",
+          choices   = choices_dias,
+          selected  = dia_default,
+          selectize = FALSE,
+          width     = "100%"
+        ),
+        tags$p(
+          style = "color: #71717a; font-size: 12px; margin-bottom: 0; margin-top: 6px;",
+          "Se borrarán tanto los ajustes automáticos como los manuales de ese día para que se muestren los datos reales de SAP, conservando intactos los demás días de la ruta."
+        )
+      ),
+      footer = tagList(
+        modalButton("Cancelar"),
+        actionButton("btn_confirmar_eliminar_dia", "Eliminar día seleccionado", class = "ek-btn-danger", icon = icon("trash-can"))
+      ),
+      size = "m",
+      easyClose = TRUE
+    ))
+  })
+
+  observeEvent(input$btn_confirmar_eliminar_dia, {
+    dia_sel <- input$sel_dia_eliminar_ajuste
+    if (is.null(dia_sel) || !nzchar(dia_sel)) return()
+    
+    sem_sel   <- as.numeric(input$filtro_semana)
+    camp_sel  <- as.character(input$filtro_campana)
+    solo_filt <- isTRUE(hay_filtro_tabla_activo())
+    
+    ed_actuales <- ediciones_manuales()
+    if (is.null(ed_actuales) || nrow(ed_actuales) == 0) {
+      removeModal()
+      return()
+    }
+    
+    es_dia_sem <- as.character(ed_actuales$Campaña) == camp_sel &
+                  as.numeric(ed_actuales$Semana)    == sem_sel &
+                  trimws(as.character(ed_actuales$Campo)) == dia_sel
+    
+    claves_filtro <- character(0)
+    if (solo_filt) {
+      turnos_filtro <- turnos_activos_filtrados()
+      if (is.null(turnos_filtro) || nrow(turnos_filtro) == 0) {
+        removeModal()
+        showNotification("No hay turnos visibles en el filtro actual.", type = "warning", duration = 3)
+        return()
+      }
+      claves_filtro <- paste(
+        trimws(as.character(turnos_filtro$Módulo)),
+        trimws(as.character(turnos_filtro$Turno)),
+        limpiar_variedad(turnos_filtro$Variedad),
+        sep = "___"
+      )
+      claves_ed <- paste(
+        trimws(as.character(ed_actuales$Módulo)),
+        trimws(as.character(ed_actuales$Turno)),
+        limpiar_variedad(ed_actuales$Variedad),
+        sep = "___"
+      )
+      a_borrar <- es_dia_sem & (claves_ed %in% claves_filtro)
+    } else {
+      a_borrar <- es_dia_sem
+    }
+    
+    n_borrar <- sum(a_borrar, na.rm = TRUE)
+    if (n_borrar == 0L) {
+      removeModal()
+      showNotification(sprintf("No se encontraron ajustes en %s para eliminar.", dia_sel), type = "message", duration = 3)
+      return()
+    }
+    
+    n_man_borr <- sum(a_borrar & coalesce(ed_actuales$Tipo_Edicion, "") == "manual", na.rm = TRUE)
+    n_aut_borr <- n_borrar - n_man_borr
+    
+    registrar_historial_edicion(sprintf("Eliminar ajustes de %s%s", dia_sel, if (solo_filt) " (filtrado)" else ""))
+    
+    ed_conservar <- ed_actuales[!a_borrar, , drop = FALSE]
+    ediciones_manuales(ed_conservar)
+    guardar_ediciones_disco(ed_conservar)
+    
+    # Eliminar también las válvulas proyectadas de ese día en rv_ajuste_valvulas
+    valvs_act <- rv_ajuste_valvulas()
+    if (!is.null(valvs_act) && is.data.frame(valvs_act) && nrow(valvs_act) > 0) {
+      es_valv_dia <- as.character(valvs_act$Campaña) == camp_sel &
+                     as.numeric(valvs_act$Semana)    == sem_sel &
+                     trimws(as.character(valvs_act$Dia_Asignado)) == dia_sel
+      if (solo_filt) {
+        claves_valvs <- paste(
+          trimws(as.character(valvs_act$Módulo)),
+          trimws(as.character(valvs_act$Turno)),
+          limpiar_variedad(valvs_act$Variedad),
+          sep = "___"
+        )
+        valvs_conservar <- valvs_act[!(es_valv_dia & (claves_valvs %in% claves_filtro)), , drop = FALSE]
+      } else {
+        valvs_conservar <- valvs_act[!es_valv_dia, , drop = FALSE]
+      }
+      rv_ajuste_valvulas(valvs_conservar)
+      guardar_ajuste_valvulas_disco(valvs_conservar)
+    }
+    
+    removeModal()
+    showNotification(
+      sprintf("🗑️ Se eliminaron %d ajustes de %s (%d auto, %d manual)%s.",
+              n_borrar, dia_sel, n_aut_borr, n_man_borr,
+              if (solo_filt) " en la selección filtrada" else " en toda la semana"),
+      type = "message",
+      duration = 4
+    )
+  })
   
   # ==============================================================================
   # DATOS HISTÓRICOS + ÁREA CONSOLIDADA POR TURNO (PARA KG Y KG/HA)
@@ -16495,18 +19927,30 @@ server <- function(input, output, session) {
     
     hist_pasado <- if (nrow(df_hist) > 0) {
       df_hist %>%
+        mutate(
+          Dia_Num_h = lubridate::wday(Fecha, week_start = 1),
+          Valv_h    = coalesce(as.character(Válvula), "__all__")
+        ) %>%
+        group_by(Módulo, Turno, Variedad, Semana, Valv_h) %>%
+        mutate(
+          d1_h       = suppressWarnings(min(Dia_Num_h, na.rm = TRUE)),
+          es_1ra_pas = (Variedad != "ROCIO") | is.na(Dia_Num_h) | !is.finite(d1_h) | (Dia_Num_h <= d1_h + 1L)
+        ) %>%
+        ungroup() %>%
         group_by(Módulo, Turno, Variedad, Semana) %>%
         summarise(
-          Sector_Hist  = first(na.omit(Sector)),
-          Kg_Real      = sum(`Kg Total`, na.rm = TRUE),
-          Kg_Ajustado  = sum(`Kg Total`, na.rm = TRUE),
-          Kg_Proy      = NA_real_,
-          Área_Sem     = NA_real_,
-          Ha_Recorrida = NA_real_,
-          .groups      = "drop"
+          Sector_Hist     = first(na.omit(Sector)),
+          Kg_Real         = sum(`Kg Total`, na.rm = TRUE),
+          Kg_Ajustado     = sum(`Kg Total`, na.rm = TRUE),
+          Kg_Real_1ra     = sum(ifelse(es_1ra_pas, `Kg Total`, 0), na.rm = TRUE),
+          Kg_Ajustado_1ra = Kg_Real_1ra,
+          Kg_Proy         = NA_real_,
+          Área_Sem        = NA_real_,
+          Ha_Recorrida    = NA_real_,
+          .groups         = "drop"
         )
     } else {
-      tibble(Módulo = character(), Turno = character(), Variedad = character(), Semana = numeric(), Sector_Hist = character(), Kg_Real = numeric(), Kg_Ajustado = numeric(), Kg_Proy = numeric(), Área_Sem = numeric(), Ha_Recorrida = numeric())
+      tibble(Módulo = character(), Turno = character(), Variedad = character(), Semana = numeric(), Sector_Hist = character(), Kg_Real = numeric(), Kg_Ajustado = numeric(), Kg_Real_1ra = numeric(), Kg_Ajustado_1ra = numeric(), Kg_Proy = numeric(), Área_Sem = numeric(), Ha_Recorrida = numeric())
     }
     
     # Universo de la semana actual filtrado por los filtros globales (a nivel de turno, antes de agrupar)
@@ -16585,9 +20029,20 @@ server <- function(input, output, session) {
           Turno    = trimws(as.character(Turno)),
           Variedad = limpiar_variedad(Variedad)
         ) %>%
-        summarise(Kg_Ed_Sem = sum(as.numeric(Valor), na.rm = TRUE), .groups = "drop")
+        summarise(
+          Kg_Ed_Sem = sum(as.numeric(Valor), na.rm = TRUE),
+          Kg_Ed_1ra = sum(
+            if ("Kg_Asignado_1ra" %in% names(.)) {
+              ifelse(Variedad == "ROCIO", coalesce(as.numeric(Kg_Asignado_1ra), 0), as.numeric(Valor))
+            } else {
+              as.numeric(Valor)
+            },
+            na.rm = TRUE
+          ),
+          .groups = "drop"
+        )
     } else {
-      tibble(Módulo = character(), Turno = character(), Variedad = character(), Kg_Ed_Sem = numeric())
+      tibble(Módulo = character(), Turno = character(), Variedad = character(), Kg_Ed_Sem = numeric(), Kg_Ed_1ra = numeric())
     }
     
     act_sem <- if (!is.null(df_act) && nrow(df_act) > 0) {
@@ -16598,23 +20053,30 @@ server <- function(input, output, session) {
           Variedad = limpiar_variedad(Variedad)
         ) %>%
         summarise(
-          Sector_Act   = first(trimws(as.character(Sector))),
-          Semana       = sem_sel,
-          Kg_Ajustado  = sum(Ajuste, na.rm = TRUE),
-          Kg_Proy      = sum(Proyección, na.rm = TRUE),
-          Área_Sem     = sum(Área, na.rm = TRUE),
-          Ha_Recorrida = sum(`Ha Recorrida`, na.rm = TRUE),
-          .groups      = "drop"
+          Sector_Act      = first(trimws(as.character(Sector))),
+          Semana          = sem_sel,
+          Kg_Ajustado     = sum(Ajuste, na.rm = TRUE),
+          Kg_Real_1ra_u   = sum(coalesce(Kg_Real_1ra, Kg_SAP_Real, 0), na.rm = TRUE),
+          Kg_Proy         = sum(Proyección, na.rm = TRUE),
+          Área_Sem        = sum(Área, na.rm = TRUE),
+          Ha_Recorrida    = sum(`Ha Recorrida`, na.rm = TRUE),
+          .groups         = "drop"
         ) %>%
         left_join(df_sap_actual_turno, by = c("Módulo", "Turno", "Variedad")) %>%
         left_join(df_ed_hist_turno, by = c("Módulo", "Turno", "Variedad")) %>%
         mutate(
-          Kg_Real     = coalesce(Kg_Real_SAP, 0),
-          Kg_Ajustado = ifelse(Kg_Ajustado <= Kg_Real & coalesce(Kg_Ed_Sem, 0) > 0, Kg_Real + coalesce(Kg_Ed_Sem, 0), Kg_Ajustado)
+          Kg_Real         = coalesce(Kg_Real_SAP, 0),
+          Kg_Real_1ra     = ifelse(Variedad == "ROCIO", coalesce(Kg_Real_1ra_u, Kg_Real), Kg_Real),
+          Kg_Ajustado     = ifelse(Kg_Ajustado <= Kg_Real & coalesce(Kg_Ed_Sem, 0) > 0, Kg_Real + coalesce(Kg_Ed_Sem, 0), Kg_Ajustado),
+          Kg_Ajustado_1ra = ifelse(
+            Variedad == "ROCIO",
+            ifelse(coalesce(Kg_Ed_1ra, 0) > 0, Kg_Real_1ra + coalesce(Kg_Ed_1ra, 0), Kg_Real_1ra),
+            Kg_Ajustado
+          )
         ) %>%
-        select(-any_of("Kg_Ed_Sem"))
+        select(-any_of(c("Kg_Ed_Sem", "Kg_Ed_1ra", "Kg_Real_1ra_u")))
     } else {
-      tibble(Módulo = character(), Turno = character(), Variedad = character(), Sector_Act = character(), Semana = numeric(), Kg_Real = numeric(), Kg_Ajustado = numeric(), Kg_Proy = numeric(), Área_Sem = numeric(), Ha_Recorrida = numeric())
+      tibble(Módulo = character(), Turno = character(), Variedad = character(), Sector_Act = character(), Semana = numeric(), Kg_Real = numeric(), Kg_Ajustado = numeric(), Kg_Real_1ra = numeric(), Kg_Ajustado_1ra = numeric(), Kg_Proy = numeric(), Área_Sem = numeric(), Ha_Recorrida = numeric())
     }
     
     # 3. Proyección de la semana siguiente (para evaluar avance vs proyección futura)
@@ -16728,6 +20190,7 @@ server <- function(input, output, session) {
           "-"
         ),
         Tipo = coalesce(Tipo_Cat, "Convencional"),
+        Breeder = mapply(clasificar_programa_comercial, Variedad, Tipo, Módulo, USE.NAMES = FALSE),
         Área = coalesce(
           ifelse(!is.na(Área_Cat) & Área_Cat > 0, Área_Cat, NA_real_),
           ifelse(!is.na(Área_Sem) & Área_Sem > 0, Área_Sem, NA_real_),
@@ -16751,7 +20214,7 @@ server <- function(input, output, session) {
   
   output$ui_badge_agrupacion_hist <- renderUI({
     dims <- cols_agrupar()
-    if (length(dims) < 5) {
+    if (!all(c("Sector", "Módulo", "Turno", "Variedad", "Tipo") %in% dims)) {
       span(
         style = "font-size: 11px; font-weight: 600; padding: 3px 9px; border-radius: 10px; background: rgba(0, 122, 255, 0.10); color: #007AFF; border: 1px solid rgba(0, 122, 255, 0.25);",
         icon("layer-group"),
@@ -16776,7 +20239,7 @@ server <- function(input, output, session) {
     unidad_txt   <- if (es_kgha) "Kg/ha" else "Kg"
     dims_activas <- intersect(dims_tabla_agrupar, cols_agrupar())
     if (length(dims_activas) == 0) dims_activas <- dims_tabla_agrupar
-    esta_agrup   <- (length(dims_activas) < 5)
+    esta_agrup   <- !all(c("Sector", "Módulo", "Turno", "Variedad", "Tipo") %in% dims_activas)
     
     es_campana_act <- grepl("2026|^26", as.character(input$filtro_campana))
     sem_actual_num <- lubridate::isoweek(Sys.Date())
@@ -16813,22 +20276,28 @@ server <- function(input, output, session) {
     
     # 1. Completar malla semanal a nivel de Turno para mantener el área consolidada constante por grupo
     df_turnos_complete <- df_sub %>%
+      mutate(
+        Kg_Real_1ra     = if ("Kg_Real_1ra" %in% names(.)) coalesce(Kg_Real_1ra, Kg_Real) else Kg_Real,
+        Kg_Ajustado_1ra = if ("Kg_Ajustado_1ra" %in% names(.)) coalesce(Kg_Ajustado_1ra, Kg_Ajustado) else Kg_Ajustado
+      ) %>%
       complete(
-        nesting(Sector, Módulo, Turno, Variedad, Tipo, Área),
+        nesting(Sector, Módulo, Turno, Variedad, Tipo, Breeder, Área),
         Semana = semanas_rango,
-        fill = list(Kg_Real = 0, Kg_Ajustado = 0, Kg_Proy = 0, Ha_Recorrida = 0)
+        fill = list(Kg_Real = 0, Kg_Ajustado = 0, Kg_Real_1ra = 0, Kg_Ajustado_1ra = 0, Kg_Proy = 0, Ha_Recorrida = 0)
       )
     
     # 2. Agrupar según las dimensiones activas en 'Agrupar por'
     df_grouped <- df_turnos_complete %>%
       group_by(across(all_of(c(dims_activas, "Semana")))) %>%
       summarise(
-        Kg_Real      = sum(Kg_Real, na.rm = TRUE),
-        Kg_Ajustado  = sum(Kg_Ajustado, na.rm = TRUE),
-        Kg_Proy      = sum(Kg_Proy, na.rm = TRUE),
-        Área         = sum(Área, na.rm = TRUE),
-        Ha_Recorrida = sum(coalesce(Ha_Recorrida, 0), na.rm = TRUE),
-        .groups      = "drop"
+        Kg_Real         = sum(Kg_Real, na.rm = TRUE),
+        Kg_Ajustado     = sum(Kg_Ajustado, na.rm = TRUE),
+        Kg_Real_1ra     = sum(Kg_Real_1ra, na.rm = TRUE),
+        Kg_Ajustado_1ra = sum(Kg_Ajustado_1ra, na.rm = TRUE),
+        Kg_Proy         = sum(Kg_Proy, na.rm = TRUE),
+        Área            = sum(Área, na.rm = TRUE),
+        Ha_Recorrida    = sum(coalesce(Ha_Recorrida, 0), na.rm = TRUE),
+        .groups         = "drop"
       )
     
     # Construir etiqueta de serie según las dimensiones chequeadas
@@ -16841,6 +20310,7 @@ server <- function(input, output, session) {
         if (d == "Sector") paste0("S", val)
         else if (d == "Módulo") paste0("M", val)
         else if (d == "Turno") paste0("T", val)
+        else if (d == "Breeder") val
         else val
       })
       do.call(paste, c(partes, list(sep = " - ")))
@@ -16851,14 +20321,15 @@ server <- function(input, output, session) {
     df_complete <- df_grouped %>%
       mutate(
         Orden_Sem = orden_semana_campana(Semana),
+        # En modo Rendimiento (Kg/ha), para ROCIO se grafica exclusivamente 1ª Pasada (coherente con el cálculo de rendimiento base/aplicado)
         Val_Real  = if (es_kgha) {
           case_when(
-            Semana == sem_sel & coalesce(Ha_Recorrida, 0) > 0 ~ coalesce(Kg_Real, 0) / Ha_Recorrida,
-            Área > 0                                          ~ coalesce(Kg_Real, 0) / Área,
+            Semana == sem_sel & coalesce(Ha_Recorrida, 0) > 0 ~ coalesce(Kg_Real_1ra, 0) / Ha_Recorrida,
+            Área > 0                                          ~ coalesce(Kg_Real_1ra, 0) / Área,
             TRUE                                              ~ 0
           )
         } else coalesce(Kg_Real, 0),
-        Val_Ajus  = if (es_kgha) ifelse(Área > 0, coalesce(Kg_Ajustado, 0) / Área, 0) else coalesce(Kg_Ajustado, 0),
+        Val_Ajus  = if (es_kgha) ifelse(Área > 0, coalesce(Kg_Ajustado_1ra, 0) / Área, 0) else coalesce(Kg_Ajustado, 0),
         Val_Proy  = if (es_kgha) ifelse(Área > 0 & !is.na(Kg_Proy), Kg_Proy / Área, 0) else coalesce(Kg_Proy, 0),
         # Cosecha real únicamente hasta donde haya cosecha física en SAP (en semanas futuras o <= 0 es NA)
         Val_Real_Plot = case_when(
@@ -17660,15 +21131,39 @@ server <- function(input, output, session) {
       "Jueves" = "#FFCC00", "Viernes" = "#34C759", "Sábado" = "#AF52DE", "Domingo" = "#8E8E93"
     )
     
-    df_dias <- df_ant %>%
-      mutate(Dia = factor(dias_nom[wday(Fecha, week_start = 1)], levels = dias_nom)) %>%
+    # Clasificar cada registro de S-1 en 1ª Pasada vs 2ª Pasada (para ROCIO)
+    df_ant_pas <- df_ant %>%
+      mutate(
+        Dia_Num = wday(Fecha, week_start = 1),
+        Dia     = factor(dias_nom[Dia_Num], levels = dias_nom),
+        Valv_d  = coalesce(as.character(Válvula), "__all__")
+      ) %>%
+      group_by(Módulo, Turno, Variedad, Valv_d) %>%
+      mutate(
+        d1_valv    = suppressWarnings(min(Dia_Num, na.rm = TRUE)),
+        Num_Pasada = ifelse(Variedad == "ROCIO" & is.finite(d1_valv) & Dia_Num > d1_valv + 1L, 2L, 1L)
+      ) %>%
+      ungroup()
+
+    df_dias_p1 <- df_ant_pas %>%
+      filter(Num_Pasada == 1L) %>%
       group_by(Dia) %>%
       summarise(Kg = sum(`Kg Total`, na.rm = TRUE), .groups = "drop") %>%
       filter(Kg > 0) %>%
       mutate(Valor_Dia = if (es_kgha && area_sel_dona > 0) Kg / area_sel_dona else Kg) %>%
       arrange(Dia)
-    
-    if (nrow(df_dias) == 0 || sum(df_dias$Valor_Dia) == 0) {
+
+    df_dias_p2 <- df_ant_pas %>%
+      filter(Num_Pasada == 2L) %>%
+      group_by(Dia) %>%
+      summarise(Kg = sum(`Kg Total`, na.rm = TRUE), .groups = "drop") %>%
+      filter(Kg > 0) %>%
+      mutate(Valor_Dia = if (es_kgha && area_sel_dona > 0) Kg / area_sel_dona else Kg) %>%
+      arrange(Dia)
+
+    tiene_2da_dona <- nrow(df_dias_p2) > 0 && sum(df_dias_p2$Valor_Dia, na.rm = TRUE) > 0
+
+    if (nrow(df_dias_p1) == 0 && !tiene_2da_dona) {
       return(
         plot_ly() %>%
           layout(
@@ -17678,50 +21173,134 @@ server <- function(input, output, session) {
           )
       )
     }
-    
-    tot_val <- sum(df_dias$Valor_Dia)
-    colores_usados <- unname(colores_dias[as.character(df_dias$Dia)])
-    colores_texto  <- ifelse(as.character(df_dias$Dia) == "Jueves", "#1C1C1E", "#FFFFFF")
+
     etiqueta_hover <- if (es_kgha) "Rendimiento" else "Cosecha"
-    
-    plot_ly(
-      df_dias,
-      labels = ~Dia,
-      values = ~round(Valor_Dia, 1),
-      type = "pie",
-      hole = 0.64,
-      sort = FALSE,
-      marker = list(colors = colores_usados, line = list(color = "#FFFFFF", width = 1.5)),
-      textinfo = "percent",
-      textposition = "inside",
-      insidetextorientation = "horizontal",
-      insidetextfont = list(color = colores_texto, size = 9.5, family = "-apple-system, BlinkMacSystemFont, 'Inter', sans-serif"),
-      hovertemplate = sprintf("<b>%%{label} (S%%{customdata})</b><br>%s: %%{value:,.1f} %s<br>Participación: %%{percent}<extra></extra>", etiqueta_hover, unidad_txt),
-      customdata = rep(sem_ant, nrow(df_dias))
-    ) %>%
-      layout(
-        showlegend = TRUE,
-        legend = list(
-          orientation = "h",
-          x = 0.5,
-          xanchor = "center",
-          y = -0.15,
-          font = list(size = 9, color = "#636366", family = "-apple-system, BlinkMacSystemFont, 'Inter', sans-serif")
-        ),
-        margin = list(l = 5, r = 5, t = 5, b = 20),
-        annotations = list(
-          list(
-            text = sprintf("<b style='font-size:12.5px;font-variant-numeric:tabular-nums;'>%s</b><br><span style='font-size:9px;color:#8E8E93;'>%s S%d</span>",
-                           format(round(tot_val, if (es_kgha) 1 else 0), big.mark = ","), unidad_txt, sem_ant),
-            x = 0.5, y = 0.5,
-            font = list(family = "-apple-system, BlinkMacSystemFont, 'Inter', sans-serif", color = "#1C1C1E"),
-            showarrow = FALSE
-          )
-        ),
-        paper_bgcolor = "transparent",
-        plot_bgcolor = "transparent"
+
+    if (tiene_2da_dona) {
+      tot_p1 <- sum(df_dias_p1$Valor_Dia, na.rm = TRUE)
+      tot_p2 <- sum(df_dias_p2$Valor_Dia, na.rm = TRUE)
+      col_p1 <- unname(colores_dias[as.character(df_dias_p1$Dia)])
+      txt_p1 <- ifelse(as.character(df_dias_p1$Dia) == "Jueves", "#1C1C1E", "#FFFFFF")
+      col_p2 <- unname(colores_dias[as.character(df_dias_p2$Dia)])
+      txt_p2 <- ifelse(as.character(df_dias_p2$Dia) == "Jueves", "#1C1C1E", "#FFFFFF")
+
+      plot_ly() %>%
+        add_pie(
+          data = df_dias_p1,
+          labels = ~Dia,
+          values = ~round(Valor_Dia, 1),
+          name = "1ª Pasada",
+          domain = list(x = c(0.00, 0.47), y = c(0.04, 0.88)),
+          hole = 0.64,
+          sort = FALSE,
+          marker = list(colors = col_p1, line = list(color = "#FFFFFF", width = 1.5)),
+          textinfo = "percent",
+          textposition = "inside",
+          insidetextorientation = "horizontal",
+          insidetextfont = list(color = txt_p1, size = 8.5, family = "-apple-system, BlinkMacSystemFont, 'Inter', sans-serif"),
+          hovertemplate = sprintf("<b>1ª Pasada • %%{label} (S%d)</b><br>%s: %%{value:,.1f} %s<br>Participación: %%{percent}<extra></extra>", sem_ant, etiqueta_hover, unidad_txt)
+        ) %>%
+        add_pie(
+          data = df_dias_p2,
+          labels = ~Dia,
+          values = ~round(Valor_Dia, 1),
+          name = "2ª Pasada",
+          domain = list(x = c(0.53, 1.00), y = c(0.04, 0.88)),
+          hole = 0.64,
+          sort = FALSE,
+          marker = list(colors = col_p2, line = list(color = "#FFFFFF", width = 1.5)),
+          textinfo = "percent",
+          textposition = "inside",
+          insidetextorientation = "horizontal",
+          insidetextfont = list(color = txt_p2, size = 8.5, family = "-apple-system, BlinkMacSystemFont, 'Inter', sans-serif"),
+          hovertemplate = sprintf("<b>2ª Pasada • %%{label} (S%d)</b><br>%s: %%{value:,.1f} %s<br>Participación: %%{percent}<extra></extra>", sem_ant, etiqueta_hover, unidad_txt)
+        ) %>%
+        layout(
+          showlegend = TRUE,
+          legend = list(
+            orientation = "h",
+            x = 0.5,
+            xanchor = "center",
+            y = -0.14,
+            font = list(size = 8.5, color = "#636366", family = "-apple-system, BlinkMacSystemFont, 'Inter', sans-serif")
+          ),
+          margin = list(l = 2, r = 2, t = 18, b = 18),
+          annotations = list(
+            list(
+              text = "<b style='font-size:10px;color:#15803D;'>1ª Pasada</b>",
+              x = 0.235, y = 1.02, xref = "paper", yref = "paper", xanchor = "center",
+              showarrow = FALSE,
+              font = list(family = "-apple-system, BlinkMacSystemFont, 'Inter', sans-serif")
+            ),
+            list(
+              text = sprintf("<b style='font-size:11.5px;font-variant-numeric:tabular-nums;'>%s</b><br><span style='font-size:8.5px;color:#8E8E93;'>%s</span>",
+                             format(round(tot_p1, if (es_kgha) 1 else 0), big.mark = ","), unidad_txt),
+              x = 0.235, y = 0.46, xref = "paper", yref = "paper", xanchor = "center", yanchor = "middle",
+              showarrow = FALSE,
+              font = list(family = "-apple-system, BlinkMacSystemFont, 'Inter', sans-serif", color = "#1C1C1E")
+            ),
+            list(
+              text = "<b style='font-size:10px;color:#D97706;'>2ª Pasada</b>",
+              x = 0.765, y = 1.02, xref = "paper", yref = "paper", xanchor = "center",
+              showarrow = FALSE,
+              font = list(family = "-apple-system, BlinkMacSystemFont, 'Inter', sans-serif")
+            ),
+            list(
+              text = sprintf("<b style='font-size:11.5px;font-variant-numeric:tabular-nums;'>%s</b><br><span style='font-size:8.5px;color:#8E8E93;'>%s</span>",
+                             format(round(tot_p2, if (es_kgha) 1 else 0), big.mark = ","), unidad_txt),
+              x = 0.765, y = 0.46, xref = "paper", yref = "paper", xanchor = "center", yanchor = "middle",
+              showarrow = FALSE,
+              font = list(family = "-apple-system, BlinkMacSystemFont, 'Inter', sans-serif", color = "#1C1C1E")
+            )
+          ),
+          paper_bgcolor = "transparent",
+          plot_bgcolor = "transparent"
+        ) %>%
+        plotly::config(displayModeBar = FALSE)
+    } else {
+      tot_val <- sum(df_dias_p1$Valor_Dia)
+      colores_usados <- unname(colores_dias[as.character(df_dias_p1$Dia)])
+      colores_texto  <- ifelse(as.character(df_dias_p1$Dia) == "Jueves", "#1C1C1E", "#FFFFFF")
+
+      plot_ly(
+        df_dias_p1,
+        labels = ~Dia,
+        values = ~round(Valor_Dia, 1),
+        type = "pie",
+        hole = 0.64,
+        sort = FALSE,
+        marker = list(colors = colores_usados, line = list(color = "#FFFFFF", width = 1.5)),
+        textinfo = "percent",
+        textposition = "inside",
+        insidetextorientation = "horizontal",
+        insidetextfont = list(color = colores_texto, size = 9.5, family = "-apple-system, BlinkMacSystemFont, 'Inter', sans-serif"),
+        hovertemplate = sprintf("<b>%%{label} (S%%{customdata})</b><br>%s: %%{value:,.1f} %s<br>Participación: %%{percent}<extra></extra>", etiqueta_hover, unidad_txt),
+        customdata = rep(sem_ant, nrow(df_dias_p1))
       ) %>%
-      plotly::config(displayModeBar = FALSE)
+        layout(
+          showlegend = TRUE,
+          legend = list(
+            orientation = "h",
+            x = 0.5,
+            xanchor = "center",
+            y = -0.15,
+            font = list(size = 9, color = "#636366", family = "-apple-system, BlinkMacSystemFont, 'Inter', sans-serif")
+          ),
+          margin = list(l = 5, r = 5, t = 5, b = 20),
+          annotations = list(
+            list(
+              text = sprintf("<b style='font-size:12.5px;font-variant-numeric:tabular-nums;'>%s</b><br><span style='font-size:9px;color:#8E8E93;'>%s S%d</span>",
+                             format(round(tot_val, if (es_kgha) 1 else 0), big.mark = ","), unidad_txt, sem_ant),
+              x = 0.5, y = 0.5,
+              font = list(family = "-apple-system, BlinkMacSystemFont, 'Inter', sans-serif", color = "#1C1C1E"),
+              showarrow = FALSE
+            )
+          ),
+          paper_bgcolor = "transparent",
+          plot_bgcolor = "transparent"
+        ) %>%
+        plotly::config(displayModeBar = FALSE)
+    }
   })
   
   # ==============================================================================
@@ -17904,15 +21483,41 @@ server <- function(input, output, session) {
     }
     
     rend_s1 <- if (nrow(sub_s1) > 0) {
-      res_v_s1 <- sub_s1 %>%
+      cols_kg_s1 <- intersect(paste0("Kg_", dias_cols), names(sub_s1))
+      mat_kg_s1  <- if (length(cols_kg_s1) > 0) as.matrix(sub_s1[, cols_kg_s1, drop = FALSE]) else NULL
+      res_t_s1 <- sub_s1 %>%
         group_by(Módulo_c, Turno_c, Var_c, cod_norm) %>%
         summarise(
-          kg_v = sum(Kg_Total_Sem, na.rm = TRUE),
+          kg_v = {
+            if (!is.null(mat_kg_s1) && first(Var_c) == "ROCIO") {
+              sub_m <- mat_kg_s1[cur_group_rows(), , drop = FALSE]
+              c_s   <- colSums(sub_m, na.rm = TRUE)
+              p_i   <- which(c_s > 0)
+              if (length(p_i) > 0) {
+                d1 <- p_i[1]
+                sum(c_s[p_i[p_i <= d1 + 1L]], na.rm = TRUE)
+              } else 0
+            } else {
+              sum(Kg_Total_Sem, na.rm = TRUE)
+            }
+          },
           ha_v = max(coalesce(Ha_Total_Sem, Area_Ha), na.rm = TRUE),
           .groups = "drop"
-        )
-      tot_k <- sum(res_v_s1$kg_v, na.rm = TRUE)
-      tot_h <- sum(res_v_s1$ha_v, na.rm = TRUE)
+        ) %>%
+        group_by(Módulo_c, Turno_c, Var_c) %>%
+        summarise(
+          kg_t     = sum(kg_v, na.rm = TRUE),
+          ha_obs_t = sum(ha_v, na.rm = TRUE),
+          .groups  = "drop"
+        ) %>%
+        # Usar el área oficial total del turno (válvulas del mapa) igual que la Dona S-1, Gráfico Histórico y Motor de Ajuste
+        left_join(
+          areas_por_turno() %>% rename(Módulo_c = Módulo, Turno_c = Turno, Var_c = Var_join),
+          by = c("Módulo_c", "Turno_c", "Var_c")
+        ) %>%
+        mutate(ha_t = ifelse(!is.na(Área_Cat) & Área_Cat > 0, Área_Cat, ha_obs_t))
+      tot_k <- sum(res_t_s1$kg_t, na.rm = TRUE)
+      tot_h <- sum(res_t_s1$ha_t, na.rm = TRUE)
       if (tot_h > 0 && tot_k > 0) round(tot_k / tot_h, 1) else 0
     } else 0
     
@@ -17999,51 +21604,82 @@ server <- function(input, output, session) {
     factor_frec_val <- info_frec_kpi$factor
     delta_frec_pct  <- info_frec_kpi$delta_pct
     
-    # 4. Rendimiento Aplicado Resultante (toma el rendimiento ajustado real activo en tabla/ediciones si existe ajuste/edición)
+    # 4. Rendimiento Aplicado al Ajuste vs Cierre Semanal Consolidado (SAP Previo + Ajuste)
+    ed_k <- ediciones_manuales()
+    ed_sub_k <- tibble()
+    if (!is.null(ed_k) && is.data.frame(ed_k) && nrow(ed_k) > 0) {
+      ed_sub_k <- ed_k %>%
+        filter(
+          as.character(Campaña) == camp_sel,
+          as.numeric(Semana)    == sem_sel,
+          Campo %in% dias_cols,
+          coalesce(Valor, 0) > 0,
+          coalesce(Tipo_Edicion, "") != "ruta_sin_kg"
+        )
+      if (!is.null(input$filtro_grupo) && length(input$filtro_grupo) > 0) {
+        mods_g <- as.character(unlist(grupos_modulos[input$filtro_grupo], use.names = FALSE))
+        ed_sub_k <- ed_sub_k %>% filter(trimws(as.character(Módulo)) %in% mods_g | sub("\\..*", "", trimws(as.character(Módulo))) %in% mods_g)
+      }
+      if (!is.null(input$filtro_modulo) && length(input$filtro_modulo) > 0) {
+        ed_sub_k <- ed_sub_k %>% filter(trimws(as.character(Módulo)) %in% trimws(as.character(input$filtro_modulo)))
+      }
+      if (!is.null(input$filtro_turno) && length(input$filtro_turno) > 0) {
+        ed_sub_k <- ed_sub_k %>% filter(trimws(as.character(Turno)) %in% trimws(as.character(input$filtro_turno)))
+      }
+      if (!is.null(input$filtro_variedad) && length(input$filtro_variedad) > 0) {
+        ed_sub_k <- ed_sub_k %>% filter(limpiar_variedad(Variedad) %in% limpiar_variedad(input$filtro_variedad))
+      }
+    }
+
+    # Si existen ediciones activas con motivo de frecuencia guardado por el motor, extraer la frecuencia real del ajuste
+    if (nrow(ed_sub_k) > 0 && "Motivo_Ajuste" %in% names(ed_sub_k)) {
+      mots <- na.omit(as.character(ed_sub_k$Motivo_Ajuste))
+      mots <- mots[grepl("Frec:\\s*[0-9.]+d", mots)]
+      if (length(mots) > 0) {
+        m_frec <- regmatches(mots[1], regexec("Frec:\\s*([0-9.]+)d\\s*\\(S-1\\)\\s*➔\\s*([0-9.]+)d", mots[1]))[[1]]
+        if (length(m_frec) >= 3) {
+          f1_p <- suppressWarnings(as.numeric(m_frec[2]))
+          f2_p <- suppressWarnings(as.numeric(m_frec[3]))
+          if (!is.na(f1_p) && !is.na(f2_p) && f1_p > 0) {
+            frec_s1_val     <- f1_p
+            frec_dias_val   <- f2_p
+            diff_dias_val   <- round(frec_dias_val - frec_s1_val, 1)
+            info_frec_kpi   <- calcular_factor_frecuencia(diff_dias_val, frec_s1_val, elast_val)
+            factor_frec_val <- info_frec_kpi$factor
+            delta_frec_pct  <- info_frec_kpi$delta_pct
+          }
+        }
+      }
+    }
+
     rend_teorico <- if (rend_s1 > 0) round(rend_s1 * factor_flor_val * factor_frec_val, 1) else 0
     rend_aplicado <- rend_teorico
+    rend_cierre_sem <- NA_real_
+    kg_sap_u <- 0
+
+    if (nrow(ed_sub_k) > 0) {
+      kg_ed_puro <- sum(as.numeric(ed_sub_k$Valor), na.rm = TRUE)
+      ha_ed_puro <- if ("Ha_Asignada" %in% names(ed_sub_k)) sum(as.numeric(ed_sub_k$Ha_Asignada), na.rm = TRUE) else 0
+      tiene_manual <- any(coalesce(ed_sub_k$Tipo_Edicion, "") == "manual")
+      if (tiene_manual && ha_ed_puro > 0 && kg_ed_puro > 0) {
+        rend_aplicado <- round(kg_ed_puro / ha_ed_puro, 1)
+      } else if (rend_teorico > 0) {
+        rend_aplicado <- rend_teorico
+      } else if (ha_ed_puro > 0 && kg_ed_puro > 0) {
+        rend_aplicado <- round(kg_ed_puro / ha_ed_puro, 1)
+      }
+    }
+
     if (!is.null(df_act_u) && nrow(df_act_u) > 0) {
       kg_sap_u <- sum(coalesce(df_act_u$Kg_SAP_Real, 0), na.rm = TRUE)
       kg_aj_u  <- sum(coalesce(df_act_u$Ajuste, 0), na.rm = TRUE)
       ha_aj_u  <- sum(coalesce(df_act_u$Área, 0), na.rm = TRUE)
-      if (kg_aj_u <= kg_sap_u) {
-        ed_k <- ediciones_manuales()
-        if (!is.null(ed_k) && is.data.frame(ed_k) && nrow(ed_k) > 0) {
-          ed_sub_k <- ed_k %>%
-            filter(
-              as.character(Campaña) == camp_sel,
-              as.numeric(Semana)    == sem_sel,
-              Campo %in% dias_cols,
-              coalesce(Valor, 0) > 0,
-              coalesce(Tipo_Edicion, "") != "ruta_sin_kg"
-            )
-          if (!is.null(input$filtro_grupo) && length(input$filtro_grupo) > 0) {
-            mods_g <- as.character(unlist(grupos_modulos[input$filtro_grupo], use.names = FALSE))
-            ed_sub_k <- ed_sub_k %>% filter(trimws(as.character(Módulo)) %in% mods_g | sub("\\..*", "", trimws(as.character(Módulo))) %in% mods_g)
-          }
-          if (!is.null(input$filtro_modulo) && length(input$filtro_modulo) > 0) {
-            ed_sub_k <- ed_sub_k %>% filter(trimws(as.character(Módulo)) %in% trimws(as.character(input$filtro_modulo)))
-          }
-          if (!is.null(input$filtro_turno) && length(input$filtro_turno) > 0) {
-            ed_sub_k <- ed_sub_k %>% filter(trimws(as.character(Turno)) %in% trimws(as.character(input$filtro_turno)))
-          }
-          if (!is.null(input$filtro_variedad) && length(input$filtro_variedad) > 0) {
-            ed_sub_k <- ed_sub_k %>% filter(limpiar_variedad(Variedad) %in% limpiar_variedad(input$filtro_variedad))
-          }
-          if (nrow(ed_sub_k) > 0) {
-            kg_aj_u <- kg_sap_u + sum(as.numeric(ed_sub_k$Valor), na.rm = TRUE)
-          }
-        }
+      if (kg_aj_u <= kg_sap_u && nrow(ed_sub_k) > 0) {
+        kg_aj_u <- kg_sap_u + sum(as.numeric(ed_sub_k$Valor), na.rm = TRUE)
       }
       if (kg_aj_u > 0 && ha_aj_u > 0) {
-        rend_aplicado <- round(kg_aj_u / ha_aj_u, 1)
-        # Si el usuario editó/movió manualmente cambiando el rendimiento, reflejar el factor frecuencia implícito
-        if (rend_s1 > 0 && factor_flor_val > 0) {
-          factor_frec_impl <- rend_aplicado / (rend_s1 * factor_flor_val)
-          if (abs(factor_frec_impl - factor_frec_val) > 0.005) {
-            delta_frec_pct <- round((factor_frec_impl - 1) * 100, 1)
-          }
-        }
+        rend_cierre_sem <- round(kg_aj_u / ha_aj_u, 1)
+        if (rend_aplicado <= 0) rend_aplicado <- rend_cierre_sem
       }
     }
     
@@ -18053,14 +21689,21 @@ server <- function(input, output, session) {
     str_delta_tot <- sprintf("%s%.1f%%", signo_tot, delta_total_pct)
     color_num_tot <- if (delta_total_pct > 0) "#248A3D" else if (delta_total_pct < 0) "#D32F2F" else "#1C1C1E"
     
+    mostrar_cierre_mixto <- !is.na(rend_cierre_sem) && kg_sap_u > 0 && abs(rend_cierre_sem - rend_aplicado) >= 0.5
+    delta_cierre_pct <- if (mostrar_cierre_mixto && rend_s1 > 0) round((rend_cierre_sem / rend_s1 - 1) * 100, 1) else 0
+    
     tur_txt <- if (!is.null(input$filtro_turno) && length(input$filtro_turno) > 0) {
       sprintf("Turno %s", paste(input$filtro_turno, collapse = ", "))
     } else if (!is.null(input$filtro_modulo) && length(input$filtro_modulo) > 0) {
       sprintf("Módulo %s", paste(input$filtro_modulo, collapse = ", "))
     } else "Global"
     
+    es_solo_rocio <- nrow(sub_s1) > 0 && all(sub_s1$Var_c == "ROCIO")
+    lbl_base_s1   <- if (es_solo_rocio) "Base (1ª Pas): " else "Base: "
+    lbl_vs_s1     <- if (es_solo_rocio) sprintf("%s vs S%d 1ª Pas (%.1f)", str_delta_tot, sem_ant, rend_s1) else sprintf("%s vs S%d (%.1f)", str_delta_tot, sem_ant, rend_s1)
+
     div(
-      style = "display: flex; flex-direction: column; gap: 8px;",
+      style = "display: flex; flex-direction: column; gap: 7px;",
       div(
         style = "display: flex; justify-content: space-between; align-items: center;",
         div(
@@ -18078,17 +21721,17 @@ server <- function(input, output, session) {
         div(
           span(style = sprintf("font-size: 23px; font-weight: 700; color: %s; letter-spacing: -0.02em; font-variant-numeric: tabular-nums;", color_num_tot),
                if (rend_aplicado > 0) sprintf("%.1f", rend_aplicado) else "-"),
-          span(style = "font-size: 10.5px; color: #8E8E93; margin-left: 4px;", "kg/ha aj.")
+          span(style = "font-size: 10.5px; color: #8E8E93; margin-left: 4px;", if (es_solo_rocio) "kg/ha (1ª pas)" else "kg/ha aj.")
         ),
         div(
           style = sprintf("font-size: 11px; font-weight: 600; color: %s; font-variant-numeric: tabular-nums;", color_num_tot),
-          if (rend_s1 > 0) sprintf("%s vs S%d (%.1f)", str_delta_tot, sem_ant, rend_s1) else "Sin base S-1"
+          if (rend_s1 > 0) lbl_vs_s1 else "Sin base S-1"
         )
       ),
       div(
         style = "background: #F9F9FB; border-radius: 8px; padding: 6px 10px; border: 1px solid rgba(0,0,0,0.04); display: flex; justify-content: space-between; align-items: center; font-size: 10px; color: #636366; font-variant-numeric: tabular-nums; flex-wrap: wrap; gap: 4px;",
         div(
-          span(style = "color: #8E8E93;", "Base: "),
+          span(style = "color: #8E8E93;", lbl_base_s1),
           strong(style = "color: #1C1C1E;", sprintf("%.1f", rend_s1))
         ),
         div(
@@ -18100,7 +21743,14 @@ server <- function(input, output, session) {
           strong(style = if (delta_frec_pct > 0) "color: #5856D6;" else if (delta_frec_pct < 0) "color: #D32F2F;" else "color: #636366;",
                  sprintf("%+.1f%% (%.1fd ➔ %.1fd)", delta_frec_pct, frec_s1_val, frec_dias_val))
         )
-      )
+      ),
+      if (mostrar_cierre_mixto) {
+        div(
+          style = "background: rgba(52, 199, 89, 0.08); border: 1px solid rgba(52, 199, 89, 0.22); border-radius: 7px; padding: 4px 9px; display: flex; justify-content: space-between; align-items: center; font-size: 10px; font-variant-numeric: tabular-nums;",
+          span(style = "color: #3A3A3C; font-weight: 500;", "Cierre Sem. (SAP previo + Ajuste):"),
+          strong(style = "color: #15803D; font-weight: 700;", sprintf("%.1f kg/ha (%+.1f%%)", rend_cierre_sem, delta_cierre_pct))
+        )
+      }
     )
   })
   # ============================================================================
@@ -18217,8 +21867,8 @@ server <- function(input, output, session) {
       readRDS("historico_conteo.rds")
     } else if (file.exists("D:/ACP/Actualizacion Semanal/historico_conteo.rds")) {
       readRDS("D:/ACP/Actualizacion Semanal/historico_conteo.rds")
-    } else if (file.exists(file.path(ruta_raiz_arandano, "historico_conteo.rds"))) {
-      readRDS(file.path(ruta_raiz_arandano, "historico_conteo.rds"))
+    } else if (file.exists(file.path(ruta_proyectos_r, "MASTER_historico_conteo.rds"))) {
+      readRDS(file.path(ruta_proyectos_r, "MASTER_historico_conteo.rds"))
     } else {
       tibble()
     }
@@ -18943,12 +22593,39 @@ server <- function(input, output, session) {
         events_list[["__ajustado_sem__"]] <- bind_rows(ev_valvs, ev_man_extra)
       }
       
-      all_ev <- bind_rows(events_list) %>% arrange(Codigo_Valv, Dia_Abs)
-      all_ev <- all_ev %>%
-        group_by(Codigo_Valv) %>%
-        mutate(diff_days = Dia_Abs - lag(Dia_Abs)) %>%
+      all_ev <- bind_rows(events_list) %>%
+        mutate(
+          Módulo      = trimws(as.character(Módulo)),
+          Turno       = trimws(as.character(Turno)),
+          Variedad    = limpiar_variedad(Variedad),
+          Codigo_Valv = norm_codigo_valvula(Codigo_Valv)
+        ) %>%
+        group_by(Módulo, Turno, Variedad, Codigo_Valv, Semana, Dia_Num, Dia_Abs) %>%
+        summarise(Kg = sum(Kg, na.rm = TRUE), .groups = "drop") %>%
+        arrange(Codigo_Valv, Dia_Abs) %>%
+        group_by(Codigo_Valv, Variedad) %>%
+        # Colapsar días consecutivos de la misma pasada (ej. Martes+Miércoles) para no generar falsas frecuencias de 1 día
+        mutate(
+          nueva_pasada = is.na(lag(Dia_Abs)) | (Dia_Abs - lag(Dia_Abs)) > 1,
+          pasada_id    = cumsum(nueva_pasada)
+        ) %>%
+        group_by(Módulo, Turno, Variedad, Codigo_Valv, pasada_id) %>%
+        summarise(
+          Semana      = first(Semana),
+          Dia_Ini_Abs = min(Dia_Abs),
+          Dia_Fin_Abs = max(Dia_Abs),
+          Kg          = sum(Kg, na.rm = TRUE),
+          .groups     = "drop"
+        ) %>%
+        arrange(Codigo_Valv, Dia_Ini_Abs) %>%
+        group_by(Codigo_Valv, Variedad) %>%
+        mutate(diff_days = Dia_Ini_Abs - lag(Dia_Fin_Abs)) %>%
+        group_by(Codigo_Valv, Variedad, Semana) %>%
+        mutate(num_pasada_sem = row_number()) %>%
         ungroup() %>%
-        filter(!is.na(diff_days), diff_days >= 1, diff_days <= 35)
+        filter(!is.na(diff_days), diff_days >= 2, diff_days <= 35) %>%
+        # Para ROCIO, mostrar exclusivamente la frecuencia de la 1ª Pasada (la 2ª es derivación de la 1ª)
+        filter(Variedad != "ROCIO" | num_pasada_sem == 1L)
       
       if (es_nivel_valvula) {
         all_ev <- all_ev %>%
@@ -19368,7 +23045,12 @@ server <- function(input, output, session) {
       ) %>%
       ungroup()
     
-    # Filtros globales superiores (Grupo, Módulo, Turno, Variedad)
+    # Filtros globales superiores (Breeder, Grupo, Módulo, Turno, Variedad)
+    if (!is.null(input$filtro_breeder) && length(input$filtro_breeder) > 0) {
+      tipo_c <- if ("Tipo" %in% names(df_res)) df_res$Tipo else ""
+      progs_c <- mapply(clasificar_programa_comercial, df_res$Variedad, tipo_c, df_res$Módulo)
+      df_res <- df_res[cumple_filtro_breeder(progs_c, input$filtro_breeder), , drop = FALSE]
+    }
     if (!is.null(input$filtro_grupo) && length(input$filtro_grupo) > 0) {
       mods_grupo <- as.character(unlist(grupos_modulos[input$filtro_grupo], use.names = FALSE))
       df_res <- df_res %>% filter(as.character(Módulo) %in% mods_grupo | sub("\\..*", "", as.character(Módulo)) %in% mods_grupo)
@@ -19477,6 +23159,143 @@ server <- function(input, output, session) {
     sprintf("%s ha en proceso", ha_tot)
   })
   
+  # Datos reactivos de Válvulas Homologadas (SAP -> Mapa) con estado resultante en Conciliación
+  datos_homologados_reactivo <- reactive({
+    req(input$filtro_campana, input$filtro_semana)
+    trigger_refresh()
+    
+    sem_sel  <- as.numeric(input$filtro_semana)
+    camp_sel <- as.character(input$filtro_campana)
+    
+    df_hom_src <- if (exists("df_sap_homologados", inherits = TRUE) && is.data.frame(df_sap_homologados)) {
+      df_sap_homologados
+    } else if (exists("metadata_actualizacion", inherits = TRUE) && is.list(metadata_actualizacion) &&
+               !is.null(metadata_actualizacion$Auditoria_Valvulas_Homologadas)) {
+      metadata_actualizacion$Auditoria_Valvulas_Homologadas
+    } else {
+      tibble()
+    }
+    
+    if (is.null(df_hom_src) || nrow(df_hom_src) == 0) return(tibble())
+    
+    df_h <- df_hom_src %>%
+      filter(as.character(Campaña) == camp_sel, as.numeric(Semana) == sem_sel)
+    
+    if (nrow(df_h) == 0) return(tibble())
+    
+    # Aplicar los mismos filtros globales superiores (Breeder, Grupo, Módulo, Turno, Variedad)
+    if (!is.null(input$filtro_breeder) && length(input$filtro_breeder) > 0) {
+      progs_h <- mapply(clasificar_programa_comercial, df_h$Variedad, rep("", nrow(df_h)), df_h$Módulo)
+      df_h <- df_h[cumple_filtro_breeder(progs_h, input$filtro_breeder), , drop = FALSE]
+    }
+    if (!is.null(input$filtro_grupo) && length(input$filtro_grupo) > 0) {
+      mods_grupo <- as.character(unlist(grupos_modulos[input$filtro_grupo], use.names = FALSE))
+      df_h <- df_h %>% filter(as.character(Módulo) %in% mods_grupo | sub("\\..*", "", as.character(Módulo)) %in% mods_grupo)
+    }
+    if (!is.null(input$filtro_modulo) && length(input$filtro_modulo) > 0) {
+      df_h <- df_h %>% filter(as.character(Módulo) %in% as.character(input$filtro_modulo) | sub("\\..*", "", as.character(Módulo)) %in% as.character(input$filtro_modulo))
+    }
+    if (!is.null(input$filtro_turno) && length(input$filtro_turno) > 0) {
+      df_h <- df_h %>% filter(as.character(Turno_Mapa) %in% as.character(input$filtro_turno) | as.character(Turno_SAP) %in% as.character(input$filtro_turno))
+    }
+    if (!is.null(input$filtro_variedad) && length(input$filtro_variedad) > 0) {
+      df_h <- df_h %>% filter(limpiar_variedad(Variedad) %in% limpiar_variedad(input$filtro_variedad))
+    }
+    
+    if (nrow(df_h) == 0) return(tibble())
+    
+    # Cruzar con el resultado actual de Conciliación Campo vs SAP para mostrar el estado real tras homologación
+    df_c <- datos_conciliacion_reactivo()
+    if (!is.null(df_c) && nrow(df_c) > 0 && "codigo_norm" %in% names(df_c)) {
+      est_map <- df_c %>%
+        group_by(codigo_norm) %>%
+        summarise(Estado_Conciliacion = paste(unique(na.omit(Estado)), collapse = " / "), .groups = "drop")
+      df_h <- df_h %>%
+        left_join(est_map, by = c("Codigo_Mapa" = "codigo_norm")) %>%
+        mutate(Estado_Conciliacion = coalesce(Estado_Conciliacion, "Sin cruce en semana"))
+    } else {
+      df_h$Estado_Conciliacion <- "Sin cruce en semana"
+    }
+    
+    df_h
+  })
+  
+  output$kpi_concil_homologados <- renderText({
+    df_h <- datos_homologados_reactivo()
+    if (is.null(df_h) || nrow(df_h) == 0) return("0")
+    as.character(nrow(df_h))
+  })
+  output$kpi_concil_homologados_sub <- renderText({
+    df_h <- datos_homologados_reactivo()
+    if (is.null(df_h) || nrow(df_h) == 0) return("0 kg homologados")
+    kg_tot <- round(sum(df_h$Kg_Homologados, na.rm = TRUE), 1)
+    sprintf("%s kg homologados", format(kg_tot, big.mark = ","))
+  })
+  
+  output$ui_badge_homologados <- renderUI({
+    df_h <- datos_homologados_reactivo()
+    if (is.null(df_h) || nrow(df_h) == 0) {
+      return(tags$span(class = "badge-concil-pill pill-ok", "✓ 0 válvulas homologadas"))
+    }
+    kg_tot <- round(sum(df_h$Kg_Homologados, na.rm = TRUE), 2)
+    tags$span(
+      class = "badge-concil-pill pill-homologado",
+      sprintf("%d códigos SAP homologados • %s kg", nrow(df_h), format(kg_tot, big.mark = ",", nsmall = 2))
+    )
+  })
+  
+  output$tabla_sap_homologados <- renderDT({
+    df_h <- datos_homologados_reactivo()
+    if (is.null(df_h) || nrow(df_h) == 0) {
+      return(datatable(
+        tibble(Mensaje = "No se registraron válvulas SAP homologadas para la semana y filtros seleccionados."),
+        options = list(dom = "t"), rownames = FALSE
+      ))
+    }
+    
+    df_tbl <- df_h %>%
+      mutate(
+        Cambio_Turno = sprintf("T%s → T%s", Turno_SAP, Turno_Mapa),
+        Estado_Pill  = case_when(
+          grepl("Conciliado OK", Estado_Conciliacion)      ~ sprintf('<span class="badge-concil-pill pill-ok">● %s</span>', Estado_Conciliacion),
+          grepl("Kilos SAP sin Ruta", Estado_Conciliacion) ~ sprintf('<span class="badge-concil-pill pill-sin-ruta">⚠️ %s</span>', Estado_Conciliacion),
+          grepl("Desfase", Estado_Conciliacion)            ~ sprintf('<span class="badge-concil-pill pill-desfase">🔄 %s</span>', Estado_Conciliacion),
+          grepl("Ruta sin Kilos", Estado_Conciliacion)     ~ sprintf('<span class="badge-concil-pill pill-sin-sap">⚠️ %s</span>', Estado_Conciliacion),
+          grepl("Cosecha Hoy", Estado_Conciliacion)        ~ sprintf('<span class="badge-concil-pill pill-proceso">⏳ %s</span>', Estado_Conciliacion),
+          TRUE                                             ~ sprintf('<span class="badge-concil-pill pill-homologado">%s</span>', Estado_Conciliacion)
+        ),
+        Kg_Txt = format(round(Kg_Homologados, 2), big.mark = ",", nsmall = 2)
+      ) %>%
+      select(
+        Sector,
+        Módulo,
+        `Código SAP Original`     = Codigo_SAP_Original,
+        `Código Mapa (Homologado)` = Codigo_Mapa,
+        `Turno SAP → Mapa`        = Cambio_Turno,
+        Variedad,
+        `Reg. SAP`                = Registros,
+        `Kilos Homologados (kg)`  = Kg_Txt,
+        `Días SAP`                = Dias_SAP,
+        `Estado en Conciliación`  = Estado_Pill
+      )
+    
+    datatable(
+      df_tbl,
+      escape   = FALSE,
+      rownames = FALSE,
+      options  = list(
+        pageLength = 15,
+        scrollX    = TRUE,
+        dom        = "frtip",
+        language   = list(
+          url = "//cdn.datatables.net/plug-ins/1.10.11/i18n/Spanish.json",
+          search = "Buscar homologado:",
+          paginate = list(previous = "‹", `next` = "›")
+        )
+      )
+    )
+  })
+  
   # Texto de resumen del filtro
   output$txt_conteo_filtro_conciliacion <- renderText({
     df <- datos_conciliacion_reactivo()
@@ -19568,11 +23387,23 @@ server <- function(input, output, session) {
       
       hoja_inconsistencias <- df_exp %>% filter(Tipo_Alerta == "inconsistencia")
       hoja_todas           <- df_exp
+      df_hom_exp           <- datos_homologados_reactivo()
+      hoja_homologados     <- if (!is.null(df_hom_exp) && nrow(df_hom_exp) > 0) {
+        df_hom_exp %>%
+          select(
+            Campaña, Semana, Sector, Módulo, Codigo_SAP_Original, Codigo_Mapa,
+            Turno_SAP, Turno_Mapa, Valvula, Variedad, Registros, Kg_Homologados,
+            Dias_SAP, Estado_Conciliacion, Motivo
+          )
+      } else {
+        tibble(Aviso = "Sin válvulas homologadas en esta semana")
+      }
       
       writexl::write_xlsx(
         list(
           "Inconsistencias a Corregir" = hoja_inconsistencias,
-          "Universo Completo Semana"   = hoja_todas
+          "Universo Completo Semana"   = hoja_todas,
+          "Homologados SAP a Mapa"     = hoja_homologados
         ),
         file
       )
@@ -19637,8 +23468,44 @@ server <- function(input, output, session) {
   rv_escenarios          <- reactiveVal(cargar_escenarios_disco())
   rv_escenario_activo_id <- reactiveVal("__actual__")
 
+  # Badge dinámico Emil Kowalski de estado del escenario (Guardado vs Modificado)
+  output$ui_badge_escenario_estado <- renderUI({
+    esc_id <- tryCatch(rv_escenario_activo_id(), error = function(e) "__actual__")
+    if (is.null(esc_id) || esc_id == "__actual__") return(NULL)
+    
+    df_esc <- tryCatch(rv_escenarios(), error = function(e) tibble())
+    if (nrow(df_esc) == 0) return(NULL)
+    
+    f_esc <- df_esc %>% filter(Id_Escenario == esc_id)
+    if (nrow(f_esc) == 0) return(NULL)
+    
+    sem_sel <- as.numeric(input$filtro_semana)
+    camp_sel <- as.character(input$filtro_campana)
+    ed_act <- ediciones_manuales()
+    k_act <- if (!is.null(ed_act) && nrow(ed_act) > 0) {
+      ed_sem <- ed_act %>%
+        filter(as.character(Campaña) == camp_sel, as.numeric(Semana) == sem_sel, Campo %in% c('Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes', 'Sábado'))
+      round(sum(coalesce(as.numeric(ed_sem$Valor), 0)), 1)
+    } else 0
+    
+    k_guardado <- round(coalesce(as.numeric(f_esc$Total_Kg_Ajustados[1]), 0), 1)
+    es_modificado <- abs(k_act - k_guardado) > 0.5
+    
+    if (es_modificado) {
+      span(class = "legend-pill",
+           style = "background: rgba(245, 158, 11, 0.12); color: #D97706; font-size: 11px; padding: 3px 8px; border-radius: 6px; font-weight: 600; border: 1px solid rgba(245, 158, 11, 0.25); display: inline-flex; align-items: center; gap: 4px; vertical-align: middle;",
+           span(style = "width: 5px; height: 5px; border-radius: 50%; background: #D97706; display: inline-block;"),
+           "Modificado")
+    } else {
+      span(class = "legend-pill",
+           style = "background: rgba(16, 185, 129, 0.10); color: #10B981; font-size: 11px; padding: 3px 8px; border-radius: 6px; font-weight: 600; border: 1px solid rgba(16, 185, 129, 0.22); display: inline-flex; align-items: center; gap: 4px; vertical-align: middle;",
+           span(style = "width: 5px; height: 5px; border-radius: 50%; background: #10B981; display: inline-block;"),
+           "Sincronizado")
+    }
+  })
+
   # 1. Sincronizar listas desplegables de escenarios según Campaña y Semana seleccionada
-  observe({
+  observeEvent(list(input$filtro_campana, input$filtro_semana, rv_escenarios()), {
     req(input$filtro_campana, input$filtro_semana)
     camp_sel <- as.character(input$filtro_campana)
     sem_sel  <- as.numeric(input$filtro_semana)
@@ -19659,27 +23526,54 @@ server <- function(input, output, session) {
       }
     }
     
-    sel_act <- if (!is.null(input$selector_escenario_activo) && input$selector_escenario_activo %in% choices_act) {
-      input$selector_escenario_activo
-    } else {
-      "__actual__"
+    sel_act <- isolate(input$selector_escenario_activo)
+    if (is.null(sel_act) || !(sel_act %in% choices_act)) {
+      sel_act <- "__actual__"
     }
+    cur_res <- isolate(input$selector_escenario_resumen)
+    sel_res <- if (!is.null(cur_res) && cur_res %in% choices_act) cur_res else "__actual__"
+    
     updateSelectInput(session, "selector_escenario_activo", choices = choices_act, selected = sel_act)
+    updateSelectInput(session, "selector_escenario_resumen", choices = choices_act, selected = sel_res)
     
     # Selectores en Tab Comparativo
-    choices_comp_a <- c("Ajuste en Curso" = "__actual__")
-    choices_comp_b <- c("Seleccionar Escenario..." = "")
+    kg_proy_sem <- tryCatch({
+      if (exists("df_proyecciones") && !is.null(df_proyecciones) && nrow(df_proyecciones) > 0) {
+        df_p <- df_proyecciones %>% filter(as.numeric(Semana) == sem_sel)
+        if ("Campaña" %in% names(df_p)) {
+          df_p_c <- df_p %>% filter(as.character(`Campaña`) == camp_sel)
+          if (nrow(df_p_c) > 0) df_p <- df_p_c
+        }
+        tot_p <- round(sum(df_p$Proyección, na.rm = TRUE), 0)
+        if (is.finite(tot_p) && tot_p > 0) tot_p else NULL
+      } else NULL
+    }, error = function(e) NULL)
+    lbl_proy <- if (!is.null(kg_proy_sem)) {
+      sprintf("Proyección Oficial • %s kg", format(kg_proy_sem, big.mark = ","))
+    } else {
+      "Proyección Oficial"
+    }
+    choices_comp_a <- list("Ajuste en Curso" = "__actual__")
+    choices_comp_a[[lbl_proy]] <- "__proyeccion__"
+    choices_comp_b <- list("Seleccionar Escenario..." = "")
+    choices_comp_b[[lbl_proy]] <- "__proyeccion__"
+    choices_multi  <- list("Ajuste en Curso" = "__actual__")
+    choices_multi[[lbl_proy]]  <- "__proyeccion__"
     if (nrow(esc_sem) > 0) {
       for (i in seq_len(nrow(esc_sem))) {
         lbl <- sprintf("%s • %s kg", esc_sem$Nombre[i], format(round(esc_sem$Total_Kg_Ajustados[i], 0), big.mark = ","))
         choices_comp_a[[lbl]] <- esc_sem$Id_Escenario[i]
         choices_comp_b[[lbl]] <- esc_sem$Id_Escenario[i]
+        choices_multi[[lbl]]  <- esc_sem$Id_Escenario[i]
       }
     }
     
-    sel_ca <- if (!is.null(input$filtro_escenario_comp_a) && input$filtro_escenario_comp_a %in% choices_comp_a) input$filtro_escenario_comp_a else "__actual__"
-    sel_cb <- if (!is.null(input$filtro_escenario_comp_b) && input$filtro_escenario_comp_b %in% choices_comp_b) {
-      input$filtro_escenario_comp_b
+    cur_ca <- isolate(input$filtro_escenario_comp_a)
+    sel_ca <- if (!is.null(cur_ca) && cur_ca %in% choices_comp_a) cur_ca else "__actual__"
+    
+    cur_cb <- isolate(input$filtro_escenario_comp_b)
+    sel_cb <- if (!is.null(cur_cb) && cur_cb %in% choices_comp_b) {
+      cur_cb
     } else if (nrow(esc_sem) >= 2) {
       esc_sem$Id_Escenario[2]
     } else if (nrow(esc_sem) == 1) {
@@ -19688,8 +23582,27 @@ server <- function(input, output, session) {
       ""
     }
     
+    # Preservar o inicializar selección multiescenario
+    valid_ids <- unname(unlist(choices_multi))
+    cur_sel <- isolate(input$filtro_escenarios_multi)
+    sel_multi <- if (!is.null(cur_sel) && length(cur_sel) > 0) {
+      intersect(cur_sel, valid_ids)
+    } else {
+      NULL
+    }
+    if (is.null(sel_multi) || length(sel_multi) == 0) {
+      if (nrow(esc_sem) >= 2) {
+        sel_multi <- c(esc_sem$Id_Escenario[1], esc_sem$Id_Escenario[2])
+      } else if (nrow(esc_sem) == 1) {
+        sel_multi <- c("__actual__", esc_sem$Id_Escenario[1])
+      } else {
+        sel_multi <- c("__actual__")
+      }
+    }
+    
     updateSelectInput(session, "filtro_escenario_comp_a", choices = choices_comp_a, selected = sel_ca)
     updateSelectInput(session, "filtro_escenario_comp_b", choices = choices_comp_b, selected = sel_cb)
+    updateSelectizeInput(session, "filtro_escenarios_multi", choices = choices_multi, selected = sel_multi)
   })
 
   # 2. Cargar Escenario Seleccionado al espacio de trabajo reactivo
@@ -19741,6 +23654,7 @@ server <- function(input, output, session) {
     if (!is.na(d_hasta) && nzchar(d_hasta)) updateSelectInput(session, "ajustar_hasta_dia", selected = d_hasta)
     updateRadioButtons(session, "filtro_modo_detalle", selected = "ajustado")
     rv_escenario_activo_id(esc_id)
+    # El selector de escenario en Resumen se mantiene independiente y no se sobreescribe
     
     showNotification(
       sprintf("Escenario '%s' cargado exitosamente (%s). Se actualizó la vista y los KPIs al rango %s.", 
@@ -19749,6 +23663,8 @@ server <- function(input, output, session) {
       duration = 4
     )
   }, ignoreInit = TRUE)
+
+  # Selector de escenario en Resumen es independiente: no altera Detalle Semanal ni sobrescribe ediciones activas
 
   # 3. Modal para Guardar Proyección / Escenario
   observeEvent(input$btn_abrir_modal_guardar_escenario, {
@@ -19989,6 +23905,115 @@ server <- function(input, output, session) {
     showNotification("🗑️ Escenario eliminado.", type = "message", duration = 3)
   })
 
+  # --- Acciones y Pills Emil Kowalski para Tab Comparativo Multiescenarios ---
+  output$ui_badge_conteo_escenarios <- renderUI({
+    n <- length(input$filtro_escenarios_multi)
+    span(class = "ek-badge-counter",
+         style = "background: rgba(79, 70, 229, 0.10); color: #4F46E5; padding: 1px 7px; border-radius: 9999px; font-size: 10px; font-weight: 700; text-transform: none; letter-spacing: 0;",
+         sprintf("%d sel.", n))
+  })
+
+  observeEvent(input$btn_sel_todos_esc, {
+    camp_sel <- as.character(input$filtro_campana)
+    sem_sel  <- as.numeric(input$filtro_semana)
+    df_esc   <- rv_escenarios()
+    esc_sem  <- if (!is.null(df_esc) && nrow(df_esc) > 0) df_esc %>% filter(as.character(`Campaña`) == camp_sel, as.numeric(Semana) == sem_sel) else tibble()
+    all_ids <- c("__actual__", "__proyeccion__", esc_sem$Id_Escenario)
+    updateSelectizeInput(session, "filtro_escenarios_multi", selected = all_ids)
+  })
+
+  observeEvent(input$btn_limpiar_esc, {
+    updateSelectizeInput(session, "filtro_escenarios_multi", selected = character(0))
+  })
+
+  observeEvent(input$toggle_escenario_chip, {
+    cur <- input$filtro_escenarios_multi
+    if (is.null(cur)) cur <- character(0)
+    chip_id <- as.character(input$toggle_escenario_chip)
+    if (chip_id %in% cur) {
+      nuevo <- setdiff(cur, chip_id)
+    } else {
+      nuevo <- c(cur, chip_id)
+    }
+    updateSelectizeInput(session, "filtro_escenarios_multi", selected = nuevo)
+  })
+
+  output$ui_pills_escenarios_rapidos <- renderUI({
+    camp_sel <- as.character(input$filtro_campana)
+    sem_sel  <- as.numeric(input$filtro_semana)
+    df_esc   <- rv_escenarios()
+    
+    esc_sem <- if (!is.null(df_esc) && nrow(df_esc) > 0) {
+      df_esc %>% filter(as.character(`Campaña`) == camp_sel, as.numeric(Semana) == sem_sel)
+    } else {
+      tibble()
+    }
+    
+    sel_ids <- input$filtro_escenarios_multi
+    if (is.null(sel_ids)) sel_ids <- character(0)
+    
+    kg_proy_sem <- tryCatch({
+      if (exists("df_proyecciones") && !is.null(df_proyecciones) && nrow(df_proyecciones) > 0) {
+        df_p <- df_proyecciones %>% filter(as.numeric(Semana) == sem_sel)
+        if ("Campaña" %in% names(df_p)) {
+          df_p_c <- df_p %>% filter(as.character(`Campaña`) == camp_sel)
+          if (nrow(df_p_c) > 0) df_p <- df_p_c
+        }
+        tot_p <- round(sum(df_p$Proyección, na.rm = TRUE), 0)
+        if (is.finite(tot_p) && tot_p > 0) tot_p else NULL
+      } else NULL
+    }, error = function(e) NULL)
+    
+    chips_data <- list()
+    chips_data[[1]] <- list(id = "__actual__", nombre = "Ajuste en Curso", kg = NULL)
+    chips_data[[2]] <- list(id = "__proyeccion__", nombre = "Proyección Oficial", kg = kg_proy_sem, color = "#D97706")
+    if (nrow(esc_sem) > 0) {
+      for (i in seq_len(nrow(esc_sem))) {
+        chips_data[[length(chips_data) + 1]] <- list(
+          id = esc_sem$Id_Escenario[i],
+          nombre = esc_sem$Nombre[i],
+          kg = round(esc_sem$Total_Kg_Ajustados[i], 0)
+        )
+      }
+    }
+    
+    palette_chips <- c("#4F46E5", "#D97706", "#8B5CF6", "#0284C7", "#EC4899", "#0D9488", "#EA580C", "#6366F1")
+    
+    pill_tags <- lapply(seq_along(chips_data), function(idx) {
+      item <- chips_data[[idx]]
+      is_sel <- item$id %in% sel_ids
+      color_item <- if (!is.null(item$color)) item$color else palette_chips[((idx - 1) %% length(palette_chips)) + 1]
+      kg_txt <- if (!is.null(item$kg)) paste0(" • ", format(item$kg, big.mark = ","), " kg") else ""
+      
+      if (is_sel) {
+        tags$button(
+          type = "button",
+          class = "ek-pill-chip active",
+          onclick = sprintf("Shiny.setInputValue('toggle_escenario_chip', '%s', {priority: 'event'});", item$id),
+          style = paste0("background: ", color_item, "14; color: ", color_item, "; border: 1px solid ", color_item, "55;"),
+          tags$span(style = paste0("display: inline-flex; align-items: center; justify-content: center; width: 14px; height: 14px; border-radius: 50%; background: ", color_item, "; color: #FFF; font-size: 8.5px; font-weight: 800; margin-right: 4px;"), "✓"),
+          tags$span(style = "font-weight: 600;", item$nombre),
+          tags$span(style = "font-size: 10px; opacity: 0.85; margin-left: 2px;", kg_txt)
+        )
+      } else {
+        tags$button(
+          type = "button",
+          class = "ek-pill-chip",
+          onclick = sprintf("Shiny.setInputValue('toggle_escenario_chip', '%s', {priority: 'event'});", item$id),
+          style = "background: #FFFFFF; color: #52525B; border: 1px solid rgba(0,0,0,0.10);",
+          tags$span(style = "color: #9CA3AF; font-size: 11px; font-weight: 700; margin-right: 4px;", "+"),
+          tags$span(style = "font-weight: 500;", item$nombre),
+          tags$span(style = "font-size: 10px; color: #9CA3AF; margin-left: 2px;", kg_txt)
+        )
+      }
+    })
+    
+    div(style = "display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-top: 6px;",
+        span(style = "font-size: 10.5px; font-weight: 600; color: #9CA3AF; text-transform: uppercase; letter-spacing: 0.04em; margin-right: 2px;", "Atajos:"),
+        pill_tags
+    )
+  })
+
   # ============================================================================== 
   # ============================================================================== 
   # DATASET REACTIVO PARA LA PESTAÑA COMPARATIVO (3 ENFOQUES AUDITORÍA)
@@ -19997,6 +24022,249 @@ server <- function(input, output, session) {
   # DATASET REACTIVO PARA LA PESTAÑA COMPARATIVO (3 ENFOQUES AUDITORÍA)
   # CON DESAGREGACIÓN DE SUBMÓDULOS Y SEPARACIÓN DE 1ª Y 2ª PASADA
   # ==============================================================================
+  # ==============================================================================
+  # HELPER AGRUPAR COMPARATIVO (CONSOLIDAR SEGÚN DIMENSIONES ACTIVAS)
+  # ==============================================================================
+  agrupar_comparativo <- function(df_filtrado, enfoque_modo, meta_esc_list = list(), f_pasada = "todas") {
+    dims_posibles <- c("Sector", "Módulo", "Turno", "Variedad", "Tipo", "Breeder")
+    dims_activas  <- intersect(dims_posibles, cols_agrupar())
+    if (length(dims_activas) == 0) dims_activas <- c("Sector", "Módulo", "Turno", "Variedad", "Tipo")
+    esta_agrupado <- !all(c("Sector", "Módulo", "Turno", "Variedad", "Tipo") %in% dims_activas)
+    
+    if (!esta_agrupado) {
+      attr(df_filtrado, "dims_activas") <- dims_posibles
+      attr(df_filtrado, "esta_agrupado") <- FALSE
+      if (length(meta_esc_list) > 0) attr(df_filtrado, "meta_escenarios") <- meta_esc_list
+      return(df_filtrado)
+    }
+    
+    if (is.null(df_filtrado) || nrow(df_filtrado) == 0) {
+      attr(df_filtrado, "dims_activas") <- dims_activas
+      attr(df_filtrado, "esta_agrupado") <- TRUE
+      if (length(meta_esc_list) > 0) attr(df_filtrado, "meta_escenarios") <- meta_esc_list
+      return(df_filtrado)
+    }
+    
+    grp_cols <- intersect(dims_activas, names(df_filtrado))
+    
+    # Si "Pasada" no es una dimensión de agrupación activa y existen múltiples pasadas (ej. Rocío),
+    # consolidar primero a nivel de turno físico individual para evitar duplicar el Área física
+    # de los turnos al consolidar grupos (evita que el término se reduzca al 50% en turnos 100% cosechados).
+    df_prep <- df_filtrado
+    if (!"Pasada" %in% grp_cols && "Pasada" %in% names(df_prep) && any(df_prep$Pasada == "2ª Pasada")) {
+      turn_id_cols <- intersect(c("Sector", "Módulo", "Turno", "Variedad", "Tipo", "Breeder"), names(df_prep))
+      cols_num_sum <- intersect(
+        c("Kg_Real_SAP", "Kg_Real_Semana", "Kg_Real_Prev", "Kg_Proy_Oficial", 
+          "Kg_Ajustado_Semana", "Kg_Ajustado_Esc", "Ha_Ajustada_Esc",
+          grep("^Kg_Esc_", names(df_prep), value = TRUE)),
+        names(df_prep)
+      )
+      
+      df_prep <- df_prep %>%
+        group_by(across(all_of(turn_id_cols))) %>%
+        summarise(
+          Área     = if ("Área" %in% names(.)) max(coalesce(Área, 0), na.rm = TRUE) else 0,
+          Ha_Campo = if ("Ha_Campo" %in% names(.)) {
+            pmin(
+              if ("Área" %in% names(.)) max(coalesce(Área, 0), na.rm = TRUE) else Inf,
+              if (any(Pasada == "1ª Pasada")) max(coalesce(Ha_Campo[Pasada == "1ª Pasada"], 0), na.rm = TRUE) else max(coalesce(Ha_Campo, 0), na.rm = TRUE)
+            )
+          } else 0,
+          Ha_Rend_Aj = if ("Ha_Rend_Aj" %in% names(.)) {
+            pmin(if ("Área" %in% names(.)) max(coalesce(Área, 0), na.rm = TRUE) else Inf, sum(coalesce(Ha_Rend_Aj, 0), na.rm = TRUE))
+          } else 0,
+          across(all_of(cols_num_sum), ~ sum(coalesce(.x, 0), na.rm = TRUE)),
+          Motivo_Ajuste = {
+            m <- if ("Motivo_Ajuste" %in% names(.)) na.omit(unique(as.character(Motivo_Ajuste)[nzchar(as.character(Motivo_Ajuste)) & as.character(Motivo_Ajuste) != "Sin ajuste programado"])) else character(0)
+            if (length(m) > 0) paste(m, collapse = " | ") else "Sin ajuste programado"
+          },
+          Pasada = "Todas",
+          .groups = "drop"
+        )
+    }
+    
+    formatear_etiqueta_comparativo <- function(df_in, dims) {
+      partes <- list()
+      if ("Sector" %in% dims && "Sector" %in% names(df_in)) partes[[length(partes) + 1]] <- paste0("S", df_in$Sector)
+      if ("Módulo" %in% dims && "Módulo" %in% names(df_in)) partes[[length(partes) + 1]] <- paste0("M", df_in$Módulo)
+      if ("Turno" %in% dims && "Turno" %in% names(df_in)) partes[[length(partes) + 1]] <- paste0("T", df_in$Turno)
+      if ("Variedad" %in% dims && "Variedad" %in% names(df_in)) partes[[length(partes) + 1]] <- as.character(df_in$Variedad)
+      if ("Tipo" %in% dims && "Tipo" %in% names(df_in)) partes[[length(partes) + 1]] <- as.character(df_in$Tipo)
+      if ("Breeder" %in% dims && "Breeder" %in% names(df_in)) partes[[length(partes) + 1]] <- as.character(df_in$Breeder)
+      lbl <- if (length(partes) > 0) do.call(paste, c(partes, list(sep = " - "))) else "Total"
+      if ("Pasada" %in% names(df_in)) {
+        es_p2 <- df_in$Pasada == "2ª Pasada"
+        lbl <- ifelse(es_p2, paste0(lbl, " (2ª Pas)"), lbl)
+      }
+      lbl
+    }
+    
+    if (enfoque_modo == "vs_escenarios") {
+      cols_all_esc <- sapply(meta_esc_list, function(m) m$col_kg)
+      cols_all_esc <- intersect(cols_all_esc, names(df_prep))
+      
+      df_grp <- df_prep %>%
+        group_by(across(all_of(grp_cols))) %>%
+        summarise(
+          Kg_Real_SAP = sum(coalesce(Kg_Real_SAP, 0), na.rm = TRUE),
+          across(all_of(cols_all_esc), ~ sum(coalesce(.x, 0), na.rm = TRUE)),
+          Área     = if ("Área" %in% names(.)) sum(coalesce(Área, 0), na.rm = TRUE) else 0,
+          Ha_Campo = if ("Ha_Campo" %in% names(.)) sum(coalesce(Ha_Campo, 0), na.rm = TRUE) else 0,
+          Ha_Ajustada_Esc = if ("Ha_Ajustada_Esc" %in% names(.)) sum(coalesce(Ha_Ajustada_Esc, 0), na.rm = TRUE) else 0,
+          Kg_Ajustado_Esc = if ("Kg_Ajustado_Esc" %in% names(.)) sum(coalesce(Kg_Ajustado_Esc, 0), na.rm = TRUE) else 0,
+          Motivo_Ajuste = {
+            m <- if ("Motivo_Ajuste" %in% names(.)) na.omit(unique(as.character(Motivo_Ajuste)[nzchar(as.character(Motivo_Ajuste)) & as.character(Motivo_Ajuste) != "Sin ajuste programado"])) else character(0)
+            if (length(m) > 0) paste(m, collapse = " | ") else "Sin ajuste programado"
+          },
+          .groups = "drop"
+        ) %>%
+        mutate(
+          Pct_Termino = case_when(
+            coalesce(Kg_Real_SAP, 0) <= 0 ~ 0,
+            Área > 0 & (Ha_Campo >= (Área - 0.05) | (Ha_Campo / Área) >= 0.98) ~ 100,
+            Área > 0 & Ha_Campo > 0 ~ round(pmin(99, (Ha_Campo / Área) * 100), 1),
+            TRUE ~ 0
+          ),
+          Rend_Real = ifelse(Ha_Campo > 0 & Kg_Real_SAP > 0, round(Kg_Real_SAP / Ha_Campo, 1), NA_real_)
+        )
+      
+      for (d_col in setdiff(dims_posibles, dims_activas)) {
+        df_grp[[d_col]] <- "Todos"
+      }
+      if (!"Pasada" %in% names(df_grp)) df_grp$Pasada <- "Todas"
+      
+      for (k in seq_along(meta_esc_list)) {
+        col_kg        <- meta_esc_list[[k]]$col_kg
+        col_dif       <- paste0("Dif_Real_vs_Esc_", k)
+        col_pct       <- paste0("Pct_Real_vs_Esc_", k)
+        col_pct_real  <- paste0("Pct_Real_vs_Real_", k)
+        kg_vals       <- df_grp[[col_kg]]
+        dif_vals      <- round(df_grp$Kg_Real_SAP - kg_vals, 1)
+        pct_vals      <- ifelse(kg_vals > 0, round((dif_vals / kg_vals) * 100, 1), ifelse(df_grp$Kg_Real_SAP > 0, 100, NA_real_))
+        pct_real_vals <- ifelse(df_grp$Kg_Real_SAP > 0, round((dif_vals / df_grp$Kg_Real_SAP) * 100, 1), ifelse(kg_vals > 0, -100, NA_real_))
+        df_grp[[col_dif]]      <- dif_vals
+        df_grp[[col_pct]]      <- pct_vals
+        df_grp[[col_pct_real]] <- pct_real_vals
+      }
+      
+      df_grp$Kg_Esc_A      <- df_grp$Kg_Esc_1
+      df_grp$Dif_A_vs_Real <- df_grp$Dif_Real_vs_Esc_1
+      df_grp$Pct_A_vs_Real <- df_grp$Pct_Real_vs_Esc_1
+      if (length(meta_esc_list) >= 2) {
+        df_grp$Kg_Esc_B      <- df_grp$Kg_Esc_2
+        df_grp$Dif_B_vs_Real <- df_grp$Dif_Real_vs_Esc_2
+        df_grp$Pct_B_vs_Real <- df_grp$Pct_Real_vs_Esc_2
+      } else {
+        df_grp$Kg_Esc_B      <- df_grp$Kg_Esc_1
+        df_grp$Dif_B_vs_Real <- df_grp$Dif_Real_vs_Esc_1
+        df_grp$Pct_B_vs_Real <- df_grp$Pct_Real_vs_Esc_1
+      }
+      
+      if (length(meta_esc_list) == 1) {
+        df_grp$Diferencia_Kg <- df_grp$Dif_Real_vs_Esc_1
+        df_grp$Pct_Desvio    <- df_grp$Pct_Real_vs_Esc_1
+      } else if (length(meta_esc_list) == 2) {
+        df_grp$Diferencia_Kg <- round(df_grp$Kg_Esc_2 - df_grp$Kg_Esc_1, 1)
+        df_grp$Pct_Desvio    <- ifelse(df_grp$Kg_Esc_1 > 0, round(((df_grp$Kg_Esc_2 - df_grp$Kg_Esc_1) / df_grp$Kg_Esc_1) * 100, 1), NA_real_)
+      } else {
+        mat_vals <- as.matrix(df_grp[, cols_all_esc])
+        max_v <- apply(mat_vals, 1, max, na.rm = TRUE)
+        min_v <- apply(mat_vals, 1, min, na.rm = TRUE)
+        df_grp$Max_Esc       <- round(max_v, 1)
+        df_grp$Min_Esc       <- round(min_v, 1)
+        df_grp$Diferencia_Kg <- round(max_v - min_v, 1)
+        df_grp$Pct_Desvio    <- ifelse(min_v > 0, round(((max_v - min_v) / min_v) * 100, 1), NA_real_)
+      }
+      df_grp$Tipo_Enfoque <- "vs_escenarios"
+      df_grp$Turno_Label  <- formatear_etiqueta_comparativo(df_grp, dims_activas)
+      
+      res <- df_grp %>% arrange(desc(abs(Diferencia_Kg)))
+      attr(res, "meta_escenarios") <- meta_esc_list
+      attr(res, "dims_activas")    <- dims_activas
+      attr(res, "esta_agrupado")   <- TRUE
+      return(res)
+    }
+    
+    if (enfoque_modo == "semana_completa") {
+      df_grp <- df_prep %>%
+        group_by(across(all_of(grp_cols))) %>%
+        summarise(
+          Kg_Proy_Oficial    = sum(coalesce(Kg_Proy_Oficial, 0), na.rm = TRUE),
+          Kg_Ajustado_Semana = sum(coalesce(Kg_Ajustado_Semana, 0), na.rm = TRUE),
+          Kg_Real_Semana     = sum(coalesce(Kg_Real_Semana, 0), na.rm = TRUE),
+          Área               = if ("Área" %in% names(.)) sum(coalesce(Área, 0), na.rm = TRUE) else 0,
+          Ha_Campo           = if ("Ha_Campo" %in% names(.)) sum(coalesce(Ha_Campo, 0), na.rm = TRUE) else 0,
+          .groups            = "drop"
+        ) %>%
+        mutate(
+          Pct_Termino = case_when(
+            coalesce(Kg_Real_Semana, 0) <= 0 ~ 0,
+            Área > 0 & (Ha_Campo >= (Área - 0.05) | (Ha_Campo / Área) >= 0.98) ~ 100,
+            Área > 0 & Ha_Campo > 0 ~ round(pmin(99, (Ha_Campo / Área) * 100), 1),
+            TRUE ~ 0
+          ),
+          Dif_Aj_vs_Proy = round(Kg_Ajustado_Semana - Kg_Proy_Oficial, 1),
+          Pct_Aj_vs_Proy = ifelse(Kg_Proy_Oficial > 0, round((Dif_Aj_vs_Proy / Kg_Proy_Oficial) * 100, 1), NA_real_),
+          Dif_Aj_vs_Real = round(Kg_Real_Semana - Kg_Ajustado_Semana, 1),
+          Pct_Aj_vs_Real = ifelse(Kg_Ajustado_Semana > 0, round((Dif_Aj_vs_Real / Kg_Ajustado_Semana) * 100, 1), ifelse(Kg_Real_Semana > 0, 100, NA_real_)),
+          Tipo_Enfoque   = "semana_completa"
+        )
+      
+      for (d_col in setdiff(dims_posibles, dims_activas)) {
+        df_grp[[d_col]] <- "Todos"
+      }
+      if (!"Pasada" %in% names(df_grp)) df_grp$Pasada <- "Todas"
+      df_grp$Turno_Label <- formatear_etiqueta_comparativo(df_grp, dims_activas)
+      
+      res <- df_grp %>% arrange(desc(abs(Dif_Aj_vs_Proy)))
+      attr(res, "dims_activas")  <- dims_activas
+      attr(res, "esta_agrupado") <- TRUE
+      return(res)
+    }
+    
+    # escenario_vs_real
+    df_grp <- df_prep %>%
+      group_by(across(all_of(grp_cols))) %>%
+      summarise(
+        Kg_Real_Prev       = sum(coalesce(Kg_Real_Prev, 0), na.rm = TRUE),
+        Kg_Ajustado_Esc    = sum(coalesce(Kg_Ajustado_Esc, 0), na.rm = TRUE),
+        Kg_Real_Semana     = sum(coalesce(Kg_Real_Semana, 0), na.rm = TRUE),
+        Área               = if ("Área" %in% names(.)) sum(coalesce(Área, 0), na.rm = TRUE) else 0,
+        Ha_Campo           = if ("Ha_Campo" %in% names(.)) sum(coalesce(Ha_Campo, 0), na.rm = TRUE) else 0,
+        Ha_Rend_Aj         = if ("Ha_Rend_Aj" %in% names(.)) sum(coalesce(Ha_Rend_Aj, 0), na.rm = TRUE) else 0,
+        Motivo_Ajuste      = {
+          m <- if ("Motivo_Ajuste" %in% names(.)) na.omit(unique(as.character(Motivo_Ajuste)[nzchar(as.character(Motivo_Ajuste)) & as.character(Motivo_Ajuste) != "Sin ajuste programado"])) else character(0)
+          if (length(m) > 0) paste(m, collapse = " | ") else "Sin ajuste programado"
+        },
+        .groups            = "drop"
+      ) %>%
+      mutate(
+        Kg_Ajustado_Semana = round(Kg_Real_Prev + Kg_Ajustado_Esc, 1),
+        Diferencia_Kg      = round(Kg_Real_Semana - Kg_Ajustado_Semana, 1),
+        Pct_Desvio         = ifelse(Kg_Ajustado_Semana > 0, round((Diferencia_Kg / Kg_Ajustado_Semana) * 100, 1), ifelse(Kg_Real_Semana > 0, 100, NA_real_)),
+        Pct_Termino        = case_when(
+          coalesce(Kg_Real_Semana, 0) <= 0 ~ 0,
+          Área > 0 & (Ha_Campo >= (Área - 0.05) | (Ha_Campo / Área) >= 0.98) ~ 100,
+          Área > 0 & Ha_Campo > 0 ~ round(pmin(99, (Ha_Campo / Área) * 100), 1),
+          TRUE ~ 0
+        ),
+        Rend_Ajustado      = ifelse(Ha_Rend_Aj > 0 & Kg_Ajustado_Semana > 0, round(Kg_Ajustado_Semana / Ha_Rend_Aj, 1), NA_real_),
+        Rend_Real          = ifelse(Ha_Campo > 0 & Kg_Real_Semana > 0, round(Kg_Real_Semana / Ha_Campo, 1), NA_real_),
+        Tipo_Enfoque       = "escenario_vs_real"
+      )
+    
+    for (d_col in setdiff(dims_posibles, dims_activas)) {
+      df_grp[[d_col]] <- "Todos"
+    }
+    if (!"Pasada" %in% names(df_grp)) df_grp$Pasada <- "Todas"
+    df_grp$Turno_Label <- formatear_etiqueta_comparativo(df_grp, dims_activas)
+    
+    res <- df_grp %>% arrange(desc(abs(Diferencia_Kg)))
+    attr(res, "dims_activas")  <- dims_activas
+    attr(res, "esta_agrupado") <- TRUE
+    return(res)
+  }
+  
   datos_comparativo_reactivo <- reactive({
     req(input$filtro_campana, input$filtro_semana)
     
@@ -20021,13 +24289,25 @@ server <- function(input, output, session) {
       df_base_p %>%
         mutate(
           Sector   = Sector_clean,
+          Tipo     = if ("Tipo" %in% names(df_base_p)) coalesce(as.character(df_base_p$Tipo), "-") else "-",
+          Breeder  = if ("Breeder" %in% names(df_base_p)) as.character(df_base_p$Breeder) else mapply(clasificar_programa_comercial, Var_clean, Tipo, Módulo_clean, USE.NAMES = FALSE),
+          Área     = if ("Área" %in% names(df_base_p)) coalesce(df_base_p$Área, 0) else 0,
+          # Regla ACP: Las ha de 2ª pasada no deben considerarse en el cálculo de avance (solo 1ª pasada)
           Ha_Campo = case_when(
+            es_segunda                       ~ 0,
+            coalesce(Kg_Real_Semana, 0) <= 0 ~ 0,
+            Ha_Real_Prev_U > 0               ~ round(pmin(Área, Ha_Real_Prev_U), 2),
+            Área > 0                         ~ Área,
+            TRUE                             ~ 0
+          ),
+          Ha_Real_Pasada = case_when(
             coalesce(Kg_Real_Semana, 0) <= 0 ~ 0,
             Ha_Real_Prev_U > 0               ~ round(pmin(Área, Ha_Real_Prev_U), 2),
             Área > 0                         ~ Área,
             TRUE                             ~ 0
           ),
           Pct_Termino = case_when(
+            es_segunda                       ~ NA_real_, # En 2ª pasada no se calcula avance, solo 1ª pasada
             # Regla Operativa ACP: Avance 100% exige tanto área reportada en campo como kilos pesados en SAP
             coalesce(Kg_Real_Semana, 0) <= 0 ~ 0,
             Área > 0 & (Ha_Campo >= (Área - 0.05) | (Ha_Campo / Área) >= 0.98) ~ 100,
@@ -20042,17 +24322,15 @@ server <- function(input, output, session) {
           Kg_Ajustado_Semana = round(Kg_Real_Prev + Kg_Ajustado_Esc, 1),
           Diferencia_Kg      = round(Kg_Real_Semana - Kg_Ajustado_Semana, 1),
           Pct_Desvio         = ifelse(Kg_Ajustado_Semana > 0, round((Diferencia_Kg / Kg_Ajustado_Semana) * 100, 1), ifelse(Kg_Real_Semana > 0, 100, NA_real_)),
-          # Si el turno tiene cosecha previa (Kg_Real_Prev > 0) + ajuste (Ha_Ajustada_Esc > 0),
-          # el denominador de Kg_Ajustado_Semana es la suma de hectáreas previas + ajustadas (topada al Área del turno)
           Ha_Rend_Aj         = case_when(
-            Kg_Real_Prev > 0 & Ha_Campo > 0 & Ha_Ajustada_Esc > 0 ~ round(pmin(Área, Ha_Campo + Ha_Ajustada_Esc), 2),
-            Ha_Ajustada_Esc > 0                                   ~ Ha_Ajustada_Esc,
-            Ha_Campo > 0                                          ~ Ha_Campo,
-            Área > 0                                              ~ Área,
-            TRUE                                                  ~ 0
+            Kg_Real_Prev > 0 & Ha_Real_Pasada > 0 & Ha_Ajustada_Esc > 0 ~ round(pmin(Área, Ha_Real_Pasada + Ha_Ajustada_Esc), 2),
+            Ha_Ajustada_Esc > 0                                         ~ Ha_Ajustada_Esc,
+            Ha_Real_Pasada > 0                                          ~ Ha_Real_Pasada,
+            Área > 0                                                    ~ Área,
+            TRUE                                                        ~ 0
           ),
           Rend_Ajustado      = ifelse(Ha_Rend_Aj > 0 & Kg_Ajustado_Semana > 0, round(Kg_Ajustado_Semana / Ha_Rend_Aj, 1), NA_real_),
-          Rend_Real          = ifelse(Ha_Campo > 0 & Kg_Real_Semana > 0, round(Kg_Real_Semana / Ha_Campo, 1), NA_real_),
+          Rend_Real          = ifelse(Ha_Real_Pasada > 0 & Kg_Real_Semana > 0, round(Kg_Real_Semana / Ha_Real_Pasada, 1), NA_real_),
           Delta_Rend         = ifelse(!is.na(Rend_Ajustado) & !is.na(Rend_Real), round(Rend_Ajustado - Rend_Real, 1), NA_real_),
           Turno_Label        = if (es_segunda) sprintf("M%s-T%s (%s) 2ª Pas", Módulo_clean, Turno_clean, Var_clean) else sprintf("M%s-T%s (%s)", Módulo_clean, Turno_clean, Var_clean),
           Motivo_Ajuste      = coalesce(Motivo_Ajuste, if (es_segunda) "Sin ajuste 2ª pasada" else "Sin ajuste programado"),
@@ -20140,7 +24418,7 @@ server <- function(input, output, session) {
             
             tiene_desglose_k = (k_1ra > 0 | k_2da > 0),
             tiene_desglose_h = (h_1ra > 0 | h_2da > 0),
-            es_2da_texto     = es_rocio & grepl("2da pasada|2ª pasada", coalesce(Motivo_Ajuste, ""), ignore.case = TRUE),
+            es_2da_texto     = es_rocio & (k_2da > 0 | h_2da > 0 | grepl("2da pasada|2ª pasada", coalesce(Motivo_Ajuste, ""), ignore.case = TRUE)),
             
             kg_p1 = case_when(
               tiene_desglose_k ~ k_1ra,
@@ -20255,9 +24533,117 @@ server <- function(input, output, session) {
       return(res)
     }
     
+    # Helper: Construir filas de Testblock y Kilos SAP sin Ruta para reflejar el 100% de la Cosecha Real SAP
+    construir_filas_extra_real_comp <- function() {
+      filas_out <- list()
+      
+      # 1. Testblock de la semana seleccionada
+      df_tb_raw <- tryCatch(rv_cosecha_testblock(), error = function(e) NULL)
+      if (!is.null(df_tb_raw) && is.data.frame(df_tb_raw) && nrow(df_tb_raw) > 0) {
+        df_tb_sub <- df_tb_raw %>%
+          filter(
+            as.character(Campaña) == as.character(input$filtro_campana),
+            as.numeric(Semana)    == as.numeric(input$filtro_semana)
+          ) %>%
+          mutate(
+            Variedad_c = toupper(trimws(limpiar_variedad(Variedad))),
+            Kg_Val     = coalesce(as.numeric(`Kg Total`), 0)
+          ) %>%
+          filter(Kg_Val > 0)
+        
+        if (nrow(df_tb_sub) > 0) {
+          filas_out$tb <- df_tb_sub %>%
+            group_by(Variedad = Variedad_c) %>%
+            summarise(Kg_Real_Semana = round(sum(Kg_Val, na.rm = TRUE), 1), .groups = "drop") %>%
+            mutate(
+              Sector             = "4",
+              Módulo             = "Test Block",
+              Turno              = "0",
+              Tipo               = "Testblock",
+              Breeder            = mapply(clasificar_programa_comercial, Variedad, "Testblock", "Test Block", USE.NAMES = FALSE),
+              Área               = 0,
+              Ha_Campo           = 0,
+              Ha_Real_Pasada     = 0,
+              Ha_Rend_Aj         = 0,
+              Ha_Ajustada_Esc    = 0,
+              Pasada             = "1ª Pasada",
+              Pct_Termino        = NA_real_,
+              Kg_Real_Prev       = 0,
+              Kg_Ajustado_Esc    = 0,
+              Kg_Ajustado_Semana = 0,
+              Kg_Proy_Oficial    = 0,
+              Diferencia_Kg      = Kg_Real_Semana,
+              Pct_Desvio         = 100,
+              Rend_Ajustado      = NA_real_,
+              Rend_Real          = NA_real_,
+              Delta_Rend         = NA_real_,
+              Motivo_Ajuste      = "Testblock (sin ajuste)",
+              Turno_Label        = sprintf("Test Block (%s)", Variedad)
+            )
+        }
+      }
+      
+      # 2. Kilos SAP sin Ruta de la semana seleccionada (desde conciliación oficial)
+      df_concil <- tryCatch(obtener_cosecha_conciliada_semana(input$filtro_semana, input$filtro_campana), error = function(e) NULL)
+      if (!is.null(df_concil) && is.data.frame(df_concil) && nrow(df_concil) > 0) {
+        sr_mask <- coalesce(df_concil$Estado_Concil, "") == "Kilos SAP sin Ruta" |
+                   coalesce(df_concil$Kg_Sin_Ruta, 0) > 0
+        if (any(sr_mask)) {
+          df_sr_sub <- df_concil[sr_mask, , drop = FALSE] %>%
+            mutate(
+              Kg_SR = if ("Kg_Sin_Ruta" %in% names(.)) coalesce(as.numeric(Kg_Sin_Ruta), as.numeric(Kg_Total_sap), 0) else coalesce(as.numeric(Kg_Total_sap), 0),
+              Sector_c   = coalesce(as.character(Sector), "Sin Ruta"),
+              Modulo_c   = coalesce(as.character(Módulo), "Sin Ruta"),
+              Turno_num  = suppressWarnings(as.numeric(Turno)),
+              Turno_c    = ifelse(!is.na(Turno_num), as.character(Turno_num), coalesce(as.character(Turno), "0")),
+              Variedad_c = toupper(trimws(limpiar_variedad(Variedad)))
+            ) %>%
+            filter(Kg_SR > 0)
+          
+          if (nrow(df_sr_sub) > 0) {
+            filas_out$sr <- df_sr_sub %>%
+              group_by(Sector = Sector_c, Módulo = Modulo_c, Turno = Turno_c, Variedad = Variedad_c) %>%
+              summarise(Kg_Real_Semana = round(sum(Kg_SR, na.rm = TRUE), 1), .groups = "drop") %>%
+              mutate(
+                Tipo               = "SAP sin Ruta",
+                Breeder            = mapply(clasificar_programa_comercial, Variedad, "SAP sin Ruta", Módulo, USE.NAMES = FALSE),
+                Área               = 0,
+                Ha_Campo           = 0,
+                Ha_Real_Pasada     = 0,
+                Ha_Rend_Aj         = 0,
+                Ha_Ajustada_Esc    = 0,
+                Pasada             = "1ª Pasada",
+                Pct_Termino        = NA_real_,
+                Kg_Real_Prev       = 0,
+                Kg_Ajustado_Esc    = 0,
+                Kg_Ajustado_Semana = 0,
+                Kg_Proy_Oficial    = 0,
+                Diferencia_Kg      = Kg_Real_Semana,
+                Pct_Desvio         = 100,
+                Rend_Ajustado      = NA_real_,
+                Rend_Real          = NA_real_,
+                Delta_Rend         = NA_real_,
+                Motivo_Ajuste      = "SAP sin Ruta (sin ajuste)",
+                Turno_Label        = sprintf("M%s-T%s (%s) • Sin Ruta", Módulo, Turno, Variedad)
+              )
+          }
+        }
+      }
+      
+      if (length(filas_out) == 0) return(tibble())
+      bind_rows(filas_out)
+    }
+    
+    filas_extra_real <- construir_filas_extra_real_comp()
+    
     # Helper: Filtros contextuales y globales comunes
     aplicar_filtros <- function(df_in) {
       res_df <- df_in
+      if (!is.null(input$filtro_breeder) && length(input$filtro_breeder) > 0) {
+        tipo_c <- if ("Tipo" %in% names(res_df)) res_df$Tipo else ""
+        progs_c <- mapply(clasificar_programa_comercial, res_df$Variedad, tipo_c, res_df$Módulo)
+        res_df <- res_df[cumple_filtro_breeder(progs_c, input$filtro_breeder), , drop = FALSE]
+      }
       if (!is.null(input$filtro_grupo) && length(input$filtro_grupo) > 0) {
         mods_permitidos <- unlist(grupos_modulos[input$filtro_grupo], use.names = FALSE)
         mods_num <- suppressWarnings(as.numeric(sub("\\..*", "", as.character(res_df$Módulo))))
@@ -20287,16 +24673,25 @@ server <- function(input, output, session) {
       } else if (f_pasada == "2") {
         res_df <- res_df %>% filter(Pasada == "2ª Pasada")
       }
+      has_aj_cols <- all(c("Kg_Ajustado_Esc", "Ha_Ajustada_Esc") %in% names(res_df))
       if (f_crit == "con_ajuste") {
-        res_df <- res_df %>% filter(
-          coalesce(Motivo_Ajuste, "") != "Sin ajuste programado" &
-          (coalesce(Kg_Ajustado_Esc, 0) > 0 | coalesce(Ha_Ajustada_Esc, 0) > 0)
-        )
+        res_df <- if (has_aj_cols) {
+          res_df %>% filter(
+            coalesce(Motivo_Ajuste, "") != "Sin ajuste programado" &
+            (coalesce(Kg_Ajustado_Esc, 0) > 0 | coalesce(Ha_Ajustada_Esc, 0) > 0)
+          )
+        } else {
+          res_df %>% filter(coalesce(Motivo_Ajuste, "") != "Sin ajuste programado")
+        }
       } else if (f_crit == "sin_ajuste") {
-        res_df <- res_df %>% filter(
-          coalesce(Motivo_Ajuste, "") == "Sin ajuste programado" |
-          (coalesce(Kg_Ajustado_Esc, 0) == 0 & coalesce(Ha_Ajustada_Esc, 0) == 0)
-        )
+        res_df <- if (has_aj_cols) {
+          res_df %>% filter(
+            coalesce(Motivo_Ajuste, "") == "Sin ajuste programado" |
+            (coalesce(Kg_Ajustado_Esc, 0) == 0 & coalesce(Ha_Ajustada_Esc, 0) == 0)
+          )
+        } else {
+          res_df %>% filter(coalesce(Motivo_Ajuste, "") == "Sin ajuste programado")
+        }
       } else if (f_crit == "manual") {
         res_df <- res_df %>% filter(grepl("manual", coalesce(Motivo_Ajuste, ""), ignore.case = TRUE))
       } else if (f_crit == "avance") {
@@ -20314,60 +24709,216 @@ server <- function(input, output, session) {
       return(res_df)
     }
     
-    # PERSPECTIVA 1: COMPARAR 2 ESCENARIOS VS REAL
+    # PERSPECTIVA 1: COMPARAR ESCENARIOS VS REAL (MULTIESCENARIOS)
     if (enfoque == "vs_escenarios") {
-      id_a <- if (!is.null(input$filtro_escenario_comp_a)) input$filtro_escenario_comp_a else "__actual__"
-      id_b <- if (!is.null(input$filtro_escenario_comp_b)) input$filtro_escenario_comp_b else "__actual__"
+      ids_sel <- input$filtro_escenarios_multi
+      if (is.null(ids_sel) || length(ids_sel) == 0) {
+        if (!is.null(input$filtro_escenario_comp_a) && nzchar(input$filtro_escenario_comp_a)) {
+          ids_sel <- c(input$filtro_escenario_comp_a)
+          if (!is.null(input$filtro_escenario_comp_b) && nzchar(input$filtro_escenario_comp_b) && input$filtro_escenario_comp_b != input$filtro_escenario_comp_a) {
+            ids_sel <- c(ids_sel, input$filtro_escenario_comp_b)
+          }
+        } else {
+          ids_sel <- c("__actual__")
+        }
+      }
       
-      esc_a <- if (id_a != "__actual__" && nrow(df_esc) > 0) df_esc %>% filter(Id_Escenario == id_a) else tibble()
-      ed_a  <- if (id_a == "__actual__") {
-        ed_t <- ediciones_manuales()
-        if (!is.null(ed_t) && nrow(ed_t) > 0) ed_t %>% filter(as.character(`Campaña`) == as.character(input$filtro_campana), as.numeric(Semana) == as.numeric(input$filtro_semana), coalesce(Valor, 0) > 0) else tibble()
-      } else if (nrow(esc_a) > 0) esc_a$Ediciones_Data[[1]] else tibble()
+palette_esc <- c("#4338CA", "#B45309", "#6D28D9", "#0369A1", "#BE185D", "#0F766E", "#C2410C", "#3730A3", "#0E7490", "#9F1239")
+      meta_esc <- list()
+      evaluaciones <- list()
       
-      esc_b <- if (id_b != "__actual__" && nrow(df_esc) > 0) df_esc %>% filter(Id_Escenario == id_b) else tibble()
-      ed_b  <- if (id_b == "__actual__") {
-        ed_t <- ediciones_manuales()
-        if (!is.null(ed_t) && nrow(ed_t) > 0) ed_t %>% filter(as.character(`Campaña`) == as.character(input$filtro_campana), as.numeric(Semana) == as.numeric(input$filtro_semana), coalesce(Valor, 0) > 0) else tibble()
-      } else if (nrow(esc_b) > 0) esc_b$Ediciones_Data[[1]] else tibble()
+      for (k in seq_along(ids_sel)) {
+        id_k <- ids_sel[k]
+        if (id_k == "__proyeccion__") {
+          res_k <- evaluar_escenario(tibble(), tibble()) %>%
+            mutate(
+              Kg_Real_Prev       = 0,
+              Kg_Ajustado_Esc    = coalesce(Kg_Proy_Oficial, 0),
+              Kg_Ajustado_Semana = coalesce(Kg_Proy_Oficial, 0),
+              Diferencia_Kg      = round(Kg_Real_Semana - Kg_Ajustado_Semana, 1),
+              Pct_Desvio         = ifelse(Kg_Ajustado_Semana > 0, round((Diferencia_Kg / Kg_Ajustado_Semana) * 100, 1), ifelse(Kg_Real_Semana > 0, 100, NA_real_)),
+              Rend_Ajustado      = ifelse(Área > 0 & Kg_Ajustado_Semana > 0, round(Kg_Ajustado_Semana / Área, 1), NA_real_),
+              Delta_Rend         = ifelse(!is.na(Rend_Ajustado) & !is.na(Rend_Real), round(Rend_Ajustado - Rend_Real, 1), NA_real_),
+              Motivo_Ajuste      = ifelse(Kg_Proy_Oficial > 0, "Proyección Oficial", "Sin proyección")
+            )
+          nombre_k <- "Proyección Oficial"
+          color_k  <- "#F59E0B"
+        } else {
+          esc_info_k <- if (id_k != "__actual__" && nrow(df_esc) > 0) df_esc %>% filter(Id_Escenario == id_k) else tibble()
+          ed_k <- if (id_k == "__actual__") {
+            ed_t <- ediciones_manuales()
+            if (!is.null(ed_t) && nrow(ed_t) > 0) ed_t %>% filter(as.character(`Campaña`) == as.character(input$filtro_campana), as.numeric(Semana) == as.numeric(input$filtro_semana), coalesce(Valor, 0) > 0) else tibble()
+          } else if (nrow(esc_info_k) > 0) {
+            esc_info_k$Ediciones_Data[[1]]
+          } else {
+            tibble()
+          }
+          
+          res_k <- evaluar_escenario(ed_k, esc_info_k)
+          nombre_k <- if (id_k == "__actual__") {
+            "Ajuste en Curso"
+          } else if (nrow(esc_info_k) > 0) {
+            as.character(esc_info_k$Nombre[1])
+          } else {
+            paste0("Escenario ", k)
+          }
+          color_k <- palette_esc[((k - 1) %% length(palette_esc)) + 1]
+        }
+        
+        col_kg_k <- paste0("Kg_Esc_", k)
+        meta_esc[[k]] <- list(
+          index  = k,
+          id     = id_k,
+          nombre = nombre_k,
+          col_kg = col_kg_k,
+          color  = color_k
+        )
+        evaluaciones[[k]] <- res_k
+      }
       
-      res_a <- evaluar_escenario(ed_a, esc_a)
-      res_b <- evaluar_escenario(ed_b, esc_b)
+      if (length(evaluaciones) == 0 || nrow(evaluaciones[[1]]) == 0) {
+        return(tibble())
+      }
       
-      comp_df <- res_a %>%
-        select(Sector, Módulo, Turno, Variedad, Pasada, Pct_Termino, Turno_Label,
-               Kg_Esc_A = Kg_Ajustado_Semana, Kg_Real_SAP = Kg_Real_Semana,
-               Motivo_Ajuste, Kg_Ajustado_Esc, Ha_Ajustada_Esc) %>%
-        left_join(
-          res_b %>% select(Sector, Módulo, Turno, Variedad, Pasada, Kg_Esc_B = Kg_Ajustado_Semana),
-          by = c("Sector", "Módulo", "Turno", "Variedad", "Pasada")
-        ) %>%
+      base_df <- evaluaciones[[1]] %>%
+        select(Sector, Módulo, Turno, Variedad, any_of(c("Tipo", "Breeder", "Área", "Ha_Campo", "Ha_Rend_Aj")), Pasada, Pct_Termino, Turno_Label,
+               Kg_Real_SAP = Kg_Real_Semana, Motivo_Ajuste, Rend_Real,
+               any_of(c("Kg_Ajustado_Esc", "Ha_Ajustada_Esc"))) %>%
         mutate(
-          Kg_Esc_A       = coalesce(Kg_Esc_A, 0),
-          Kg_Esc_B       = coalesce(Kg_Esc_B, 0),
-          Kg_Real_SAP    = coalesce(Kg_Real_SAP, 0),
-          Dif_A_vs_Real  = round(Kg_Real_SAP - Kg_Esc_A, 1),
-          Pct_A_vs_Real  = ifelse(Kg_Esc_A > 0, round((Dif_A_vs_Real / Kg_Esc_A) * 100, 1), ifelse(Kg_Real_SAP > 0, 100, NA_real_)),
-          Dif_B_vs_Real  = round(Kg_Real_SAP - Kg_Esc_B, 1),
-          Pct_B_vs_Real  = ifelse(Kg_Esc_B > 0, round((Dif_B_vs_Real / Kg_Esc_B) * 100, 1), ifelse(Kg_Real_SAP > 0, 100, NA_real_)),
-          Diferencia_Kg  = round(Kg_Esc_B - Kg_Esc_A, 1),
-          Pct_Desvio     = ifelse(Kg_Esc_A > 0, round(((Kg_Esc_B - Kg_Esc_A) / Kg_Esc_A) * 100, 1), NA_real_),
-          Tipo_Enfoque   = "vs_escenarios"
-        ) %>%
-        filter(Kg_Esc_A > 0 | Kg_Esc_B > 0 | Kg_Real_SAP > 0)
+          Kg_Real_SAP     = coalesce(Kg_Real_SAP, 0),
+          Kg_Ajustado_Esc = if ("Kg_Ajustado_Esc" %in% names(.)) coalesce(Kg_Ajustado_Esc, 0) else 0,
+          Ha_Ajustada_Esc = if ("Ha_Ajustada_Esc" %in% names(.)) coalesce(Ha_Ajustada_Esc, 0) else 0,
+          Kg_Esc_1        = coalesce(evaluaciones[[1]]$Kg_Ajustado_Semana, 0)
+        )
+      if (length(evaluaciones) > 1) {
+        for (k in 2:length(evaluaciones)) {
+          col_k <- paste0("Kg_Esc_", k)
+          sub_k <- evaluaciones[[k]] %>%
+            select(Sector, Módulo, Turno, Variedad, any_of(c("Tipo", "Breeder")), Pasada, !!col_k := Kg_Ajustado_Semana)
+          base_df <- base_df %>%
+            left_join(sub_k, by = intersect(c("Sector", "Módulo", "Turno", "Variedad", "Tipo", "Breeder", "Pasada"), names(sub_k)))
+          base_df[[col_k]] <- coalesce(base_df[[col_k]], 0)
+        }
+      }
       
-      return(aplicar_filtros(comp_df) %>% arrange(desc(abs(Diferencia_Kg))))
+      for (k in seq_along(meta_esc)) {
+        col_kg        <- meta_esc[[k]]$col_kg
+        col_dif       <- paste0("Dif_Real_vs_Esc_", k)
+        col_pct       <- paste0("Pct_Real_vs_Esc_", k)
+        col_pct_real  <- paste0("Pct_Real_vs_Real_", k)
+        kg_vals       <- base_df[[col_kg]]
+        dif_vals      <- round(base_df$Kg_Real_SAP - kg_vals, 1)
+        pct_vals      <- ifelse(kg_vals > 0, round((dif_vals / kg_vals) * 100, 1), ifelse(base_df$Kg_Real_SAP > 0, 100, NA_real_))
+        pct_real_vals <- ifelse(base_df$Kg_Real_SAP > 0, round((dif_vals / base_df$Kg_Real_SAP) * 100, 1), ifelse(kg_vals > 0, -100, NA_real_))
+        base_df[[col_dif]]      <- dif_vals
+        base_df[[col_pct]]      <- pct_vals
+        base_df[[col_pct_real]] <- pct_real_vals
+      }
+      
+      # Retrocompatibilidad A y B
+      base_df$Kg_Esc_A      <- base_df$Kg_Esc_1
+      base_df$Dif_A_vs_Real <- base_df$Dif_Real_vs_Esc_1
+      base_df$Pct_A_vs_Real <- base_df$Pct_Real_vs_Esc_1
+      if (length(meta_esc) >= 2) {
+        base_df$Kg_Esc_B      <- base_df$Kg_Esc_2
+        base_df$Dif_B_vs_Real <- base_df$Dif_Real_vs_Esc_2
+        base_df$Pct_B_vs_Real <- base_df$Pct_Real_vs_Esc_2
+      } else {
+        base_df$Kg_Esc_B      <- base_df$Kg_Esc_1
+        base_df$Dif_B_vs_Real <- base_df$Dif_Real_vs_Esc_1
+        base_df$Pct_B_vs_Real <- base_df$Pct_Real_vs_Esc_1
+      }
+      
+      if (length(meta_esc) == 1) {
+        base_df$Diferencia_Kg <- base_df$Dif_Real_vs_Esc_1
+        base_df$Pct_Desvio    <- base_df$Pct_Real_vs_Esc_1
+      } else if (length(meta_esc) == 2) {
+        base_df$Diferencia_Kg <- round(base_df$Kg_Esc_2 - base_df$Kg_Esc_1, 1)
+        base_df$Pct_Desvio    <- ifelse(base_df$Kg_Esc_1 > 0, round(((base_df$Kg_Esc_2 - base_df$Kg_Esc_1) / base_df$Kg_Esc_1) * 100, 1), NA_real_)
+      } else {
+        cols_all_esc <- sapply(meta_esc, function(m) m$col_kg)
+        mat_vals <- as.matrix(base_df[, cols_all_esc])
+        max_v <- apply(mat_vals, 1, max, na.rm = TRUE)
+        min_v <- apply(mat_vals, 1, min, na.rm = TRUE)
+        base_df$Max_Esc       <- round(max_v, 1)
+        base_df$Min_Esc       <- round(min_v, 1)
+        base_df$Diferencia_Kg <- round(max_v - min_v, 1)
+        base_df$Pct_Desvio    <- ifelse(min_v > 0, round(((max_v - min_v) / min_v) * 100, 1), NA_real_)
+      }
+      base_df$Tipo_Enfoque <- "vs_escenarios"
+      
+      # Integrar Testblock y Kilos SAP sin Ruta a la Cosecha Real SAP (con 0 en escenarios)
+      if (!is.null(filas_extra_real) && nrow(filas_extra_real) > 0) {
+        extra_vs <- filas_extra_real %>%
+          mutate(
+            Kg_Real_SAP  = Kg_Real_Semana,
+            Tipo_Enfoque = "vs_escenarios"
+          ) %>%
+          select(Sector, Módulo, Turno, Variedad, Tipo, Breeder, Área, Ha_Campo, Ha_Rend_Aj, Pasada, Pct_Termino, Turno_Label,
+                 Kg_Real_SAP, Motivo_Ajuste, Rend_Real, Kg_Ajustado_Esc, Ha_Ajustada_Esc, Tipo_Enfoque)
+        for (k in seq_along(meta_esc)) {
+          col_kg       <- meta_esc[[k]]$col_kg
+          col_dif      <- paste0("Dif_Real_vs_Esc_", k)
+          col_pct      <- paste0("Pct_Real_vs_Esc_", k)
+          col_pct_real <- paste0("Pct_Real_vs_Real_", k)
+          extra_vs[[col_kg]]       <- 0
+          extra_vs[[col_dif]]      <- extra_vs$Kg_Real_SAP
+          extra_vs[[col_pct]]      <- ifelse(extra_vs$Kg_Real_SAP > 0, 100, NA_real_)
+          extra_vs[[col_pct_real]] <- ifelse(extra_vs$Kg_Real_SAP > 0, 100, NA_real_)
+        }
+        extra_vs$Kg_Esc_A      <- 0
+        extra_vs$Dif_A_vs_Real <- extra_vs$Kg_Real_SAP
+        extra_vs$Pct_A_vs_Real <- 100
+        extra_vs$Kg_Esc_B      <- 0
+        extra_vs$Dif_B_vs_Real <- extra_vs$Kg_Real_SAP
+        extra_vs$Pct_B_vs_Real <- 100
+        if (length(meta_esc) >= 3) {
+          extra_vs$Max_Esc <- 0
+          extra_vs$Min_Esc <- 0
+        }
+        extra_vs$Diferencia_Kg <- if (length(meta_esc) == 1) extra_vs$Kg_Real_SAP else 0
+        extra_vs$Pct_Desvio    <- if (length(meta_esc) == 1) 100 else NA_real_
+        base_df <- bind_rows(base_df, extra_vs)
+      }
+      
+      cols_all_esc <- sapply(meta_esc, function(m) m$col_kg)
+      es_activo <- base_df$Kg_Real_SAP > 0
+      for (c_name in cols_all_esc) {
+        es_activo <- es_activo | (base_df[[c_name]] > 0)
+      }
+      comp_df <- base_df %>% filter(es_activo)
+      
+      res_final <- agrupar_comparativo(aplicar_filtros(comp_df), "vs_escenarios", meta_esc, f_pasada)
+      attr(res_final, "meta_escenarios") <- meta_esc
+      return(res_final)
     }
     
     # PERSPECTIVA 2: PROY. OFICIAL VS ESCENARIO VS REAL (SEMANA COMPLETA)
     id_a <- if (!is.null(input$filtro_escenario_comp_a)) input$filtro_escenario_comp_a else "__actual__"
-    esc_info <- if (id_a != "__actual__" && nrow(df_esc) > 0) df_esc %>% filter(Id_Escenario == id_a) else tibble()
-    ed_eval  <- if (id_a == "__actual__") {
-      ed_t <- ediciones_manuales()
-      if (!is.null(ed_t) && nrow(ed_t) > 0) ed_t %>% filter(as.character(`Campaña`) == as.character(input$filtro_campana), as.numeric(Semana) == as.numeric(input$filtro_semana), coalesce(Valor, 0) > 0) else tibble()
-    } else if (nrow(esc_info) > 0) esc_info$Ediciones_Data[[1]] else tibble()
-    
-    res_esc <- evaluar_escenario(ed_eval, esc_info)
+    if (id_a == "__proyeccion__") {
+      res_esc <- evaluar_escenario(tibble(), tibble()) %>%
+        mutate(
+          Kg_Real_Prev       = 0,
+          Kg_Ajustado_Esc    = coalesce(Kg_Proy_Oficial, 0),
+          Kg_Ajustado_Semana = coalesce(Kg_Proy_Oficial, 0),
+          Diferencia_Kg      = round(Kg_Real_Semana - Kg_Ajustado_Semana, 1),
+          Pct_Desvio         = ifelse(Kg_Ajustado_Semana > 0, round((Diferencia_Kg / Kg_Ajustado_Semana) * 100, 1), ifelse(Kg_Real_Semana > 0, 100, NA_real_)),
+          Rend_Ajustado      = ifelse(Área > 0 & Kg_Ajustado_Semana > 0, round(Kg_Ajustado_Semana / Área, 1), NA_real_),
+          Delta_Rend         = ifelse(!is.na(Rend_Ajustado) & !is.na(Rend_Real), round(Rend_Ajustado - Rend_Real, 1), NA_real_),
+          Motivo_Ajuste      = ifelse(Kg_Proy_Oficial > 0, "Proyección Oficial", "Sin proyección")
+        )
+    } else {
+      esc_info <- if (id_a != "__actual__" && nrow(df_esc) > 0) df_esc %>% filter(Id_Escenario == id_a) else tibble()
+      ed_eval  <- if (id_a == "__actual__") {
+        ed_t <- ediciones_manuales()
+        if (!is.null(ed_t) && nrow(ed_t) > 0) ed_t %>% filter(as.character(`Campaña`) == as.character(input$filtro_campana), as.numeric(Semana) == as.numeric(input$filtro_semana), coalesce(Valor, 0) > 0) else tibble()
+      } else if (nrow(esc_info) > 0) esc_info$Ediciones_Data[[1]] else tibble()
+      
+      res_esc <- evaluar_escenario(ed_eval, esc_info)
+    }
+    if (!is.null(filas_extra_real) && nrow(filas_extra_real) > 0) {
+      res_esc <- bind_rows(res_esc, filas_extra_real)
+    }
     
     if (enfoque == "semana_completa") {
       comp_sem <- res_esc %>%
@@ -20380,7 +24931,7 @@ server <- function(input, output, session) {
         ) %>%
         filter(Kg_Proy_Oficial > 0 | Kg_Ajustado_Semana > 0 | Kg_Real_Semana > 0)
       
-      return(aplicar_filtros(comp_sem) %>% arrange(desc(abs(Dif_Aj_vs_Proy))))
+      return(agrupar_comparativo(aplicar_filtros(comp_sem), "semana_completa", list(), f_pasada))
     }
     
     # PERSPECTIVA 3: AUDITORÍA ESCENARIO VS REAL (MODO PRINCIPAL)
@@ -20388,7 +24939,7 @@ server <- function(input, output, session) {
       mutate(Tipo_Enfoque = "escenario_vs_real") %>%
       filter(Kg_Ajustado_Semana > 0 | Kg_Real_Semana > 0)
     
-    return(aplicar_filtros(comp_df) %>% arrange(desc(abs(Diferencia_Kg))))
+    return(agrupar_comparativo(aplicar_filtros(comp_df), "escenario_vs_real", list(), f_pasada))
   })
   
   # ==============================================================================
@@ -20439,56 +24990,77 @@ server <- function(input, output, session) {
           )
       )
     } else if (enfoque == "vs_escenarios") {
-      tot_a    <- sum(df$Kg_Esc_A, na.rm = TRUE)
-      tot_b    <- sum(df$Kg_Esc_B, na.rm = TRUE)
-      tot_real <- sum(df$Kg_Real_SAP, na.rm = TRUE)
-      dif_ba   <- round(tot_b - tot_a, 0)
-      pct_ba   <- if (tot_a > 0) round((dif_ba / tot_a) * 100, 1) else 0
-      
-      dif_a_real <- round(tot_real - tot_a, 0)
-      pct_a_real <- if (tot_a > 0) round((dif_a_real / tot_a) * 100, 1) else if (tot_real > 0) 100 else 0
-      
-      dif_b_real <- round(tot_real - tot_b, 0)
-      pct_b_real <- if (tot_b > 0) round((dif_b_real / tot_b) * 100, 1) else if (tot_real > 0) 100 else 0
-      
-      # Badge dinámico: qué escenario estuvo más cercano a la Cosecha Real SAP
-      err_a <- abs(tot_a - tot_real)
-      err_b <- abs(tot_b - tot_real)
-      badge_ganador <- if (tot_real > 0) {
-        if (err_a < err_b) {
-          span(class = "kpi-badge", style = "background: rgba(79, 70, 229, 0.12); color: #4F46E5; font-weight: 700;", "● Esc. A más cercano a Real")
-        } else if (err_b < err_a) {
-          span(class = "kpi-badge", style = "background: rgba(217, 119, 6, 0.12); color: #D97706; font-weight: 700;", "● Esc. B más cercano a Real")
-        } else {
-          span(class = "kpi-badge", style = "background: rgba(16, 185, 129, 0.12); color: #10B981; font-weight: 700;", "● Empate vs Real")
-        }
-      } else {
-        span(class = "kpi-badge", sprintf("Variación: %+1.1f%%", pct_ba))
+palette_esc <- c("#4338CA", "#B45309", "#6D28D9", "#0369A1", "#BE185D", "#0F766E", "#C2410C", "#3730A3", "#0E7490", "#9F1239")
+      meta_esc <- attr(df, "meta_escenarios")
+      if (is.null(meta_esc) || length(meta_esc) == 0) {
+        cols_esc <- grep("^Kg_Esc_\\d+$", names(df), value = TRUE)
+        if (length(cols_esc) == 0) cols_esc <- c("Kg_Esc_A", "Kg_Esc_B")
+        meta_esc <- lapply(seq_along(cols_esc), function(idx) {
+          list(index = idx, id = paste0("esc_", idx), nombre = paste0("Escenario ", idx), col_kg = cols_esc[idx], color = palette_esc[((idx - 1) %% length(palette_esc)) + 1])
+        })
       }
       
-      div(class = "kpi-container", style = "grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 14px;",
-          div(class = "kpi-card",
-              div(class = "kpi-label", paste0("Escenario A (Base)", badge_sufijo)),
-              div(class = "kpi-value", format(round(tot_a, 0), big.mark = ",")),
-              span(class = "kpi-badge", style = "background: rgba(79, 70, 229, 0.10); color: #4F46E5;",
-                   sprintf("Δ vs Real: %+s kg (%+1.1f%%)", format(dif_a_real, big.mark = ","), pct_a_real))
+      tot_real <- sum(df$Kg_Real_SAP, na.rm = TRUE)
+      
+      cards_escenarios <- lapply(seq_along(meta_esc), function(idx) {
+        m <- meta_esc[[idx]]
+        tot_k <- sum(df[[m$col_kg]], na.rm = TRUE)
+        dif_k_real <- round(tot_real - tot_k, 0)
+        pct_k_esc  <- if (tot_k > 0) round((dif_k_real / tot_k) * 100, 1) else if (tot_real > 0) 100 else 0
+        pct_k_real <- if (tot_real > 0) round((dif_k_real / tot_real) * 100, 1) else if (tot_k > 0) -100 else 0
+        dif_k_txt  <- ifelse(dif_k_real > 0, paste0("+", format(dif_k_real, big.mark = ",")), format(dif_k_real, big.mark = ","))
+        
+        col_rgb <- tryCatch(col2rgb(m$color), error = function(e) c(79, 70, 229))
+        bg_rgba14 <- sprintf("rgba(%d, %d, %d, 0.14)", col_rgb[1], col_rgb[2], col_rgb[3])
+        bg_rgba12 <- sprintf("rgba(%d, %d, %d, 0.12)", col_rgb[1], col_rgb[2], col_rgb[3])
+        
+        div(class = "kpi-card",
+            div(class = "kpi-label", style = "font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.5px; color: #8E8E93; margin-bottom: 6px; display: flex; align-items: center;",
+                span(style = paste0("display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: ", m$color, "; margin-right: 6px; flex-shrink: 0;")),
+                paste0(m$nombre, badge_sufijo)
+            ),
+            div(class = "kpi-value", style = "font-size: 26px; font-weight: 700; letter-spacing: -0.6px; color: #1C1C1E; font-variant-numeric: tabular-nums;", format(round(tot_k, 0), big.mark = ",")),
+            div(style = "display: flex; flex-direction: column; gap: 4px; margin-top: 4px;",
+                span(class = "kpi-badge",
+                     style = paste0("background: ", bg_rgba14, "; color: ", m$color, "; font-weight: 600; width: fit-content;"),
+                     sprintf("Δ vs Real: %s kg", dif_k_txt)),
+                div(style = "display: flex; align-items: center; gap: 5px; flex-wrap: wrap;",
+                    span(style = paste0("background: ", bg_rgba12, "; color: ", m$color, "; font-size: 10.5px; font-weight: 700; padding: 2px 6px; border-radius: 5px; font-variant-numeric: tabular-nums;"),
+                         title = sprintf("Desvío respecto a este Escenario (%+d / %d kg)", dif_k_real, round(tot_k, 0)),
+                         sprintf("s/ Esc: %+1.1f%%", pct_k_esc)),
+                    span(style = "background: rgba(16, 185, 129, 0.12); color: #059669; font-size: 10.5px; font-weight: 700; padding: 2px 6px; border-radius: 5px; font-variant-numeric: tabular-nums;",
+                         title = sprintf("Desvío respecto a Cosecha Real SAP (%+d / %d kg)", dif_k_real, round(tot_real, 0)),
+                         sprintf("s/ Real: %+1.1f%%", pct_k_real))
+                )
+            )
+        )
+      })
+      
+      kg_tb_comp <- if ("Tipo" %in% names(df)) sum(df$Kg_Real_SAP[df$Tipo == "Testblock"], na.rm = TRUE) else 0
+      kg_sr_comp <- if ("Tipo" %in% names(df)) sum(df$Kg_Real_SAP[df$Tipo == "SAP sin Ruta"], na.rm = TRUE) else 0
+      
+      card_real <- div(class = "kpi-card",
+          div(class = "kpi-label", style = "font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.5px; color: #8E8E93; margin-bottom: 6px; display: flex; align-items: center;",
+              span(style = "display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: #10B981; margin-right: 6px; flex-shrink: 0;"),
+              paste0("Cosecha Real SAP", badge_sufijo)
           ),
-          div(class = "kpi-card",
-              div(class = "kpi-label", paste0("Escenario B (Comparado)", badge_sufijo)),
-              div(class = "kpi-value", format(round(tot_b, 0), big.mark = ",")),
-              span(class = "kpi-badge", style = "background: rgba(245, 158, 11, 0.12); color: #D97706;",
-                   sprintf("Δ vs Real: %+s kg (%+1.1f%%)", format(dif_b_real, big.mark = ","), pct_b_real))
-          ),
-          div(class = "kpi-card",
-              div(class = "kpi-label", paste0("Cosecha Real SAP", badge_sufijo)),
-              div(class = "kpi-value", format(round(tot_real, 0), big.mark = ",")),
-              span(class = "kpi-badge", style = "background: rgba(16, 185, 129, 0.10); color: #059669;", "Báscula Oficial SAP")
-          ),
-          div(class = "kpi-card",
-              div(class = "kpi-label", "Diferencia (B - A)"),
-              div(class = "kpi-value", sprintf("%+s kg", format(dif_ba, big.mark = ","))),
-              badge_ganador
+          div(class = "kpi-value", style = "font-size: 26px; font-weight: 700; letter-spacing: -0.6px; color: #1C1C1E; font-variant-numeric: tabular-nums;", format(round(tot_real, 0), big.mark = ",")),
+          div(style = "display: flex; flex-direction: column; gap: 4px; margin-top: 4px;",
+              span(class = "kpi-badge", style = "background: rgba(16, 185, 129, 0.10); color: #059669; font-weight: 600; width: fit-content;", "Báscula Oficial SAP"),
+              div(style = "display: flex; align-items: center; gap: 5px; flex-wrap: wrap;",
+                  span(style = "background: rgba(16, 185, 129, 0.12); color: #059669; font-size: 10.5px; font-weight: 700; padding: 2px 6px; border-radius: 5px;",
+                       "Cierre Definitivo"),
+                  if (kg_sr_comp > 0) span(style = "background: rgba(0, 122, 255, 0.10); color: #007AFF; font-size: 10px; font-weight: 700; padding: 2px 6px; border-radius: 5px;",
+                                           sprintf("Sin Ruta: %s kg", format(round(kg_sr_comp, 0), big.mark = ","))),
+                  if (kg_tb_comp > 0) span(style = "background: rgba(99, 102, 241, 0.10); color: #4F46E5; font-size: 10px; font-weight: 700; padding: 2px 6px; border-radius: 5px;",
+                                           sprintf("TB: %s kg", format(round(kg_tb_comp, 0), big.mark = ",")))
+              )
           )
+      )
+      
+      div(class = "kpi-container", style = "grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 14px;",
+          cards_escenarios,
+          card_real
       )
     } else {
       tot_aj   <- sum(df$Kg_Ajustado_Semana, na.rm = TRUE)
@@ -20496,11 +25068,12 @@ server <- function(input, output, session) {
       tot_prev <- sum(df$Kg_Real_Prev, na.rm = TRUE)
       tot_esc  <- sum(df$Kg_Ajustado_Esc, na.rm = TRUE)
       dif_neta <- round(tot_real - tot_aj, 0)
-      pct_desvio <- if (tot_aj > 0) round((dif_neta / tot_aj) * 100, 1) else if (tot_real > 0) 100 else 0
+      pct_desvio_aj   <- if (tot_aj > 0) round((dif_neta / tot_aj) * 100, 1) else if (tot_real > 0) 100 else 0
+      pct_desvio_real <- if (tot_real > 0) round((dif_neta / tot_real) * 100, 1) else if (tot_aj > 0) -100 else 0
       err_abs  <- sum(abs(df$Kg_Ajustado_Semana - df$Kg_Real_Semana), na.rm = TRUE)
       precision <- if (tot_real > 0) round(pmax(0, pmin(100, (1 - (err_abs / tot_real)) * 100)), 1) else 0
       
-      div(class = "kpi-container", style = "grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 14px;",
+      div(class = "kpi-container", style = "grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 14px;",
           div(class = "kpi-card",
               div(class = "kpi-label", paste0("Cosecha Ajustada (Semana)", badge_sufijo)),
               div(class = "kpi-value", format(round(tot_aj, 0), big.mark = ",")),
@@ -20515,7 +25088,28 @@ server <- function(input, output, session) {
           div(class = "kpi-card",
               div(class = "kpi-label", "Desviación Real vs Ajuste (Semana)"),
               div(class = "kpi-value", sprintf("%+s kg", format(dif_neta, big.mark = ","))),
-              span(class = "kpi-badge", style = if (abs(pct_desvio) <= 5) "background: rgba(52, 199, 89, 0.12); color: #34C759;" else "background: rgba(245, 158, 11, 0.12); color: #D97706;", sprintf("Δ Real vs Ajuste: %+1.1f%%", pct_desvio))
+              span(class = "kpi-badge", style = if (abs(pct_desvio_aj) <= 5) "background: rgba(52, 199, 89, 0.12); color: #34C759;" else "background: rgba(245, 158, 11, 0.12); color: #D97706;", 
+                   "Diferencia Cierre Báscula")
+          ),
+          div(class = "kpi-card",
+              div(class = "kpi-label", "% Desvío (Ajuste vs Real)"),
+              div(style = "display: flex; align-items: center; justify-content: space-between; margin: 4px 0 6px 0; padding-right: 4px;",
+                  div(
+                      div(style = "font-size: 22px; font-weight: 700; color: #4F46E5; font-variant-numeric: tabular-nums; line-height: 1.1;",
+                          sprintf("%+1.1f%%", pct_desvio_aj)),
+                      div(style = "font-size: 10px; font-weight: 700; color: #64748B; text-transform: uppercase; margin-top: 3px;",
+                          "s/ Ajuste")
+                  ),
+                  div(style = "width: 1px; height: 32px; background: #E2E8F0; margin: 0 4px;"),
+                  div(
+                      div(style = "font-size: 22px; font-weight: 700; color: #059669; font-variant-numeric: tabular-nums; line-height: 1.1;",
+                          sprintf("%+1.1f%%", pct_desvio_real)),
+                      div(style = "font-size: 10px; font-weight: 700; color: #64748B; text-transform: uppercase; margin-top: 3px;",
+                          "s/ Real SAP")
+                  )
+              ),
+              span(class = "kpi-badge", style = "background: rgba(142, 142, 147, 0.08); color: #48484A; font-size: 10.5px;",
+                   "Base Ajustado vs Base Real")
           ),
           div(class = "kpi-card",
               div(class = "kpi-label", "Precisión del Escenario"),
@@ -20537,14 +25131,49 @@ server <- function(input, output, session) {
   
   output$ui_comparativo_chart_badge <- renderUI({
     enfoque <- if (!is.null(input$filtro_enfoque_comp)) as.character(input$filtro_enfoque_comp) else "escenario_vs_real"
-    metrica <- if (!is.null(input$filtro_metrica_comp)) as.character(input$filtro_metrica_comp) else "kilos"
     lbl <- switch(enfoque,
       "escenario_vs_real" = "Cosecha Ajustada vs Real SAP (Cierre Semanal)",
-      "semana_completa" = "Proy. Oficial vs Ajustado vs Real Semanal",
-      "vs_escenarios"   = "Comparación Escenarios A y B vs Real SAP",
+      "semana_completa"   = "Proy. Oficial vs Ajustado vs Real Semanal",
+      "vs_escenarios"     = "Comparación de Escenarios vs Real SAP",
       "Comparativo"
     )
-    span(class = "legend-pill legend-ajuste", style = "font-size: 11px; padding: 2px 8px;", lbl)
+    dims <- intersect(c("Sector", "Módulo", "Turno", "Variedad", "Tipo", "Breeder"), cols_agrupar())
+    esta_agrup <- !all(c("Sector", "Módulo", "Turno", "Variedad", "Tipo") %in% dims)
+    
+    tagList(
+      span(class = "legend-pill legend-ajuste", style = "font-size: 11px; padding: 2px 8px;", lbl),
+      if (esta_agrup) {
+        span(class = "legend-pill", style = "font-size: 11px; padding: 2px 8px; background: rgba(79, 70, 229, 0.10); color: #4F46E5; border: 1px solid rgba(79, 70, 229, 0.22); margin-left: 6px;",
+             icon("layer-group"), paste("Agrupado:", paste(dims, collapse = " • ")))
+      } else NULL
+    )
+  })
+  
+  output$titulo_grafico_comparativo <- renderText({
+    dims <- intersect(c("Sector", "Módulo", "Turno", "Variedad", "Tipo", "Breeder"), cols_agrupar())
+    if (length(dims) == 0 || (length(dims) >= 5 && "Turno" %in% dims)) {
+      "GRÁFICO COMPARATIVO POR TURNO"
+    } else {
+      sprintf("GRÁFICO COMPARATIVO POR %s", toupper(paste(dims, collapse = " • ")))
+    }
+  })
+  
+  output$ui_comparativo_chart_hint <- renderUI({
+    dims <- intersect(c("Sector", "Módulo", "Turno", "Variedad", "Tipo", "Breeder"), cols_agrupar())
+    if (!"Turno" %in% dims && length(dims) < 5) {
+      span(style = "font-size: 11.5px; color: #8E8E93;", "Haz clic o pasa el cursor sobre cada barra para auditar el grupo consolidado")
+    } else {
+      span(style = "font-size: 11.5px; color: #8E8E93;", "Haz clic o pasa el cursor sobre cada barra para auditar el turno")
+    }
+  })
+  
+  output$titulo_tabla_comparativo <- renderText({
+    dims <- intersect(c("Sector", "Módulo", "Turno", "Variedad", "Tipo", "Breeder"), cols_agrupar())
+    if (length(dims) < 5 && !"Turno" %in% dims) {
+      "TABLA DE AUDITORÍA CONSOLIDADA"
+    } else {
+      "TABLA DETALLADA DE AUDITORÍA"
+    }
   })
   
   output$ui_comparativo_tabla_subtitulo <- renderUI({
@@ -20555,49 +25184,59 @@ server <- function(input, output, session) {
     
     txt <- switch(enfoque,
       "escenario_vs_real" = "Auditoría de cierre semanal: Cosecha Ajustada (Real Previo + Ajuste Escenario) vs Cosecha Real SAP recibida en báscula",
-      "semana_completa" = "Contraste de la semana completa: Proyección Oficial, Cosecha Ajustada y Real SAP",
-      "vs_escenarios"   = "Contraste de Escenario A y Escenario B frente a la Cosecha Real SAP",
+      "semana_completa"   = "Contraste de la semana completa: Proyección Oficial, Cosecha Ajustada y Real SAP",
+      "vs_escenarios"     = "Contraste multiescenario: Auditoría simultánea de escenarios frente a la Cosecha Real SAP",
       "Auditoría detallada"
     )
     
+    dims <- intersect(c("Sector", "Módulo", "Turno", "Variedad", "Tipo", "Breeder"), cols_agrupar())
+    esta_agrup <- !all(c("Sector", "Módulo", "Turno", "Variedad", "Tipo") %in% dims)
+    sufijo_reg <- if (esta_agrup) "registros agrupados" else "registros"
+    
     badge_filtro <- if (f_term == "100") {
-      span(style = "margin-left: 8px; background: rgba(52, 199, 89, 0.12); color: #34C759; padding: 2px 8px; border-radius: 6px; font-weight: 600; font-size: 11px;",
-           sprintf("● Cerrados al 100%% (%d registros)", if (!is.null(df)) nrow(df) else 0))
+      span(style = "margin-left: 8px; background: rgba(52, 199, 89, 0.12); color: #16A34A; padding: 3px 10px; border-radius: 7px; font-weight: 700; font-size: 12.5px;",
+           sprintf("● Cerrados al 100%% (%d %s)", if (!is.null(df)) nrow(df) else 0, sufijo_reg))
     } else if (f_term == "en_curso") {
-      span(style = "margin-left: 8px; background: rgba(0, 122, 255, 0.12); color: #007AFF; padding: 2px 8px; border-radius: 6px; font-weight: 600; font-size: 11px;",
-           sprintf("● En Proceso (%d registros)", if (!is.null(df)) nrow(df) else 0))
+      span(style = "margin-left: 8px; background: rgba(0, 122, 255, 0.12); color: #0284C7; padding: 3px 10px; border-radius: 7px; font-weight: 700; font-size: 12.5px;",
+           sprintf("● En Proceso (%d %s)", if (!is.null(df)) nrow(df) else 0, sufijo_reg))
     } else if (f_term == "sin_cosecha") {
-      span(style = "margin-left: 8px; background: rgba(142, 142, 147, 0.12); color: #8E8E93; padding: 2px 8px; border-radius: 6px; font-weight: 600; font-size: 11px;",
-           sprintf("● Sin Cosecha (%d registros)", if (!is.null(df)) nrow(df) else 0))
+      span(style = "margin-left: 8px; background: rgba(142, 142, 147, 0.12); color: #64748B; padding: 3px 10px; border-radius: 7px; font-weight: 700; font-size: 12.5px;",
+           sprintf("● Sin Cosecha (%d %s)", if (!is.null(df)) nrow(df) else 0, sufijo_reg))
     } else {
-      span(style = "margin-left: 8px; background: rgba(0, 0, 0, 0.04); color: #636366; padding: 2px 8px; border-radius: 6px; font-weight: 600; font-size: 11px;",
-           sprintf("Total: %d registros", if (!is.null(df)) nrow(df) else 0))
+      span(style = "margin-left: 8px; background: rgba(0, 0, 0, 0.05); color: #334155; padding: 3px 10px; border-radius: 7px; font-weight: 700; font-size: 12.5px;",
+           sprintf("Total: %d %s", if (!is.null(df)) nrow(df) else 0, sufijo_reg))
     }
     
     badge_pas <- if (f_pasada == "1") {
-      span(style = "margin-left: 6px; background: rgba(0, 122, 255, 0.10); color: #007AFF; padding: 2px 8px; border-radius: 6px; font-weight: 600; font-size: 11px;", "● 1ª Pasada")
+      span(style = "margin-left: 6px; background: rgba(0, 122, 255, 0.10); color: #007AFF; padding: 3px 10px; border-radius: 7px; font-weight: 700; font-size: 12.5px;", "● 1ª Pasada")
     } else if (f_pasada == "2") {
-      span(style = "margin-left: 6px; background: rgba(245, 158, 11, 0.12); color: #D97706; padding: 2px 8px; border-radius: 6px; font-weight: 600; font-size: 11px;", "● 2ª Pasada")
+      span(style = "margin-left: 6px; background: rgba(245, 158, 11, 0.12); color: #D97706; padding: 3px 10px; border-radius: 7px; font-weight: 700; font-size: 12.5px;", "● 2ª Pasada")
     } else NULL
     
     f_crit <- if (!is.null(input$filtro_criterio_comp)) as.character(input$filtro_criterio_comp) else "todos"
     badge_crit <- if (f_crit == "con_ajuste") {
-      span(style = "margin-left: 6px; background: rgba(99, 102, 241, 0.12); color: #4F46E5; padding: 2px 8px; border-radius: 6px; font-weight: 600; font-size: 11px;", "● Con Ajuste")
+      span(style = "margin-left: 6px; background: rgba(99, 102, 241, 0.12); color: #4F46E5; padding: 3px 10px; border-radius: 7px; font-weight: 700; font-size: 12.5px;", "● Con Ajuste")
     } else if (f_crit == "sin_ajuste") {
-      span(style = "margin-left: 6px; background: rgba(142, 142, 147, 0.12); color: #8E8E93; padding: 2px 8px; border-radius: 6px; font-weight: 600; font-size: 11px;", "● Sin Ajuste")
+      span(style = "margin-left: 6px; background: rgba(142, 142, 147, 0.12); color: #64748B; padding: 3px 10px; border-radius: 7px; font-weight: 700; font-size: 12.5px;", "● Sin Ajuste")
     } else if (f_crit == "manual") {
-      span(style = "margin-left: 6px; background: rgba(168, 85, 247, 0.12); color: #9333EA; padding: 2px 8px; border-radius: 6px; font-weight: 600; font-size: 11px;", "● Manual")
+      span(style = "margin-left: 6px; background: rgba(168, 85, 247, 0.12); color: #9333EA; padding: 3px 10px; border-radius: 7px; font-weight: 700; font-size: 12.5px;", "● Manual")
     } else if (f_crit == "avance") {
-      span(style = "margin-left: 6px; background: rgba(16, 185, 129, 0.12); color: #059669; padding: 2px 8px; border-radius: 6px; font-weight: 600; font-size: 11px;", "● Avance > 15%")
+      span(style = "margin-left: 6px; background: rgba(16, 185, 129, 0.12); color: #059669; padding: 3px 10px; border-radius: 7px; font-weight: 700; font-size: 12.5px;", "● Avance > 15%")
     } else if (f_crit == "sin_avance") {
-      span(style = "margin-left: 6px; background: rgba(245, 158, 11, 0.12); color: #D97706; padding: 2px 8px; border-radius: 6px; font-weight: 600; font-size: 11px;", "● Sin Avance Previo")
+      span(style = "margin-left: 6px; background: rgba(245, 158, 11, 0.12); color: #D97706; padding: 3px 10px; border-radius: 7px; font-weight: 700; font-size: 12.5px;", "● Sin Avance Previo")
+    } else NULL
+    
+    badge_agrup <- if (esta_agrup) {
+      span(style = "margin-left: 6px; background: rgba(79, 70, 229, 0.10); color: #4F46E5; padding: 3px 10px; border-radius: 7px; font-weight: 700; font-size: 12.5px;",
+           icon("layer-group"), paste("Agrupado:", paste(dims, collapse = " • ")))
     } else NULL
     
     div(style = "display: flex; align-items: center; flex-wrap: wrap; gap: 4px;",
-        span(style = "font-size: 11.5px; color: #8E8E93;", txt),
+        span(style = "font-size: 13px; color: #64748B; font-weight: 500;", txt),
         badge_filtro,
         badge_pas,
-        badge_crit
+        badge_crit,
+        badge_agrup
     )
   })
   
@@ -20626,33 +25265,71 @@ server <- function(input, output, session) {
                  customdata = ~mapply(list, Dif_Aj_vs_Real, Pct_Aj_vs_Real, SIMPLIFY = FALSE)) %>%
         layout(barmode = "group")
     } else if (enfoque == "vs_escenarios") {
+palette_esc <- c("#4338CA", "#B45309", "#6D28D9", "#0369A1", "#BE185D", "#0F766E", "#C2410C", "#3730A3", "#0E7490", "#9F1239")
+      meta_esc <- attr(df, "meta_escenarios")
+      if (is.null(meta_esc) || length(meta_esc) == 0) {
+        cols_esc <- grep("^Kg_Esc_\\d+$", names(df), value = TRUE)
+        if (length(cols_esc) == 0) cols_esc <- c("Kg_Esc_A", "Kg_Esc_B")
+        meta_esc <- lapply(seq_along(cols_esc), function(idx) {
+          list(index = idx, id = paste0("esc_", idx), nombre = paste0("Escenario ", idx), col_kg = cols_esc[idx], color = palette_esc[((idx - 1) %% length(palette_esc)) + 1])
+        })
+      }
+      
       if (metrica == "kilos") {
-        p <- p %>%
-          add_bars(x = ~Turno_Label, y = ~Kg_Esc_A, name = "Escenario A", marker = list(color = "#4F46E5", opacity = 0.90),
-                   hovertemplate = "<b>%{x}</b><br>Escenario A: %{y:,.1f} kg<br>Δ vs Real: %{customdata[0]:+,.1f} kg (%{customdata[1]:+1.1f}%)<extra></extra>",
-                   customdata = ~mapply(list, Dif_A_vs_Real, Pct_A_vs_Real, SIMPLIFY = FALSE)) %>%
-          add_bars(x = ~Turno_Label, y = ~Kg_Esc_B, name = "Escenario B", marker = list(color = "#F59E0B", opacity = 0.90),
-                   hovertemplate = "<b>%{x}</b><br>Escenario B: %{y:,.1f} kg<br>Δ vs Real: %{customdata[0]:+,.1f} kg (%{customdata[1]:+1.1f}%)<extra></extra>",
-                   customdata = ~mapply(list, Dif_B_vs_Real, Pct_B_vs_Real, SIMPLIFY = FALSE)) %>%
-          add_bars(x = ~Turno_Label, y = ~Kg_Real_SAP, name = "Cosecha Real SAP", marker = list(color = "#10B981", opacity = 0.90),
-                   hovertemplate = "<b>%{x}</b><br>Real SAP: %{y:,.1f} kg<extra></extra>") %>%
-          layout(barmode = "group")
+        for (m in meta_esc) {
+          col_k <- m$col_kg
+          col_dif <- paste0("Dif_Real_vs_Esc_", m$index)
+          col_pct <- paste0("Pct_Real_vs_Esc_", m$index)
+          col_pct_real <- paste0("Pct_Real_vs_Real_", m$index)
+          
+          c_data <- if (col_dif %in% names(df_plot) && col_pct %in% names(df_plot) && col_pct_real %in% names(df_plot)) {
+            mapply(list, df_plot[[col_dif]], df_plot[[col_pct]], df_plot[[col_pct_real]], SIMPLIFY = FALSE)
+          } else if (col_dif %in% names(df_plot) && col_pct %in% names(df_plot)) {
+            mapply(list, df_plot[[col_dif]], df_plot[[col_pct]], 0, SIMPLIFY = FALSE)
+          } else {
+            NULL
+          }
+          
+          p <- p %>% add_bars(
+            x = ~Turno_Label, y = df_plot[[col_k]], name = m$nombre,
+            marker = list(color = m$color, opacity = 0.90),
+            hovertemplate = sprintf("<b>%%{x}</b><br>%s: %%{y:,.1f} kg<br>Δ vs Real: %%{customdata[0]:+,.1f} kg<br>• s/ Esc: %%{customdata[1]:+1.1f}%%<br>• s/ Real: %%{customdata[2]:+1.1f}%%<extra></extra>", m$nombre),
+            customdata = c_data
+          )
+        }
+        
+        p <- p %>% add_bars(
+          x = ~Turno_Label, y = ~Kg_Real_SAP, name = "Cosecha Real SAP",
+          marker = list(color = "#10B981", opacity = 0.90),
+          hovertemplate = "<b>%{x}</b><br>Real SAP: %{y:,.1f} kg<extra></extra>"
+        ) %>%
+        layout(barmode = "group")
+        
       } else if (metrica == "dif_kg") {
-        p <- p %>%
-          add_bars(x = ~Turno_Label, y = ~Dif_A_vs_Real, name = "Δ Esc. A vs Real", marker = list(color = "#4F46E5", opacity = 0.88),
-                   hovertemplate = "<b>%{x}</b><br>Δ Esc. A vs Real: %{y:+,.1f} kg<extra></extra>") %>%
-          add_bars(x = ~Turno_Label, y = ~Dif_B_vs_Real, name = "Δ Esc. B vs Real", marker = list(color = "#F59E0B", opacity = 0.88),
-                   hovertemplate = "<b>%{x}</b><br>Δ Esc. B vs Real: %{y:+,.1f} kg<extra></extra>") %>%
-          layout(barmode = "group")
+        for (m in meta_esc) {
+          col_dif <- paste0("Dif_Real_vs_Esc_", m$index)
+          dif_vals <- if (col_dif %in% names(df_plot)) df_plot[[col_dif]] else (df_plot$Kg_Real_SAP - df_plot[[m$col_kg]])
+          p <- p %>% add_bars(
+            x = ~Turno_Label, y = dif_vals, name = paste0("Δ Real vs ", m$nombre),
+            marker = list(color = m$color, opacity = 0.88),
+            hovertemplate = sprintf("<b>%%{x}</b><br>Δ Real vs %s: %%{y:+,.1f} kg<extra></extra>", m$nombre)
+          )
+        }
+        p <- p %>% layout(barmode = "group")
+        
       } else {
-        pct_a_clip <- pmax(-150, pmin(250, coalesce(df_plot$Pct_A_vs_Real, 0)))
-        pct_b_clip <- pmax(-150, pmin(250, coalesce(df_plot$Pct_B_vs_Real, 0)))
-        p <- p %>%
-          add_bars(x = ~Turno_Label, y = pct_a_clip, name = "% Desvío A vs Real", marker = list(color = "#4F46E5", opacity = 0.88),
-                   hovertemplate = "<b>%{x}</b><br>% Desvío A: %{y:+1.1f}%<extra></extra>") %>%
-          add_bars(x = ~Turno_Label, y = pct_b_clip, name = "% Desvío B vs Real", marker = list(color = "#F59E0B", opacity = 0.88),
-                   hovertemplate = "<b>%{x}</b><br>% Desvío B: %{y:+1.1f}%<extra></extra>") %>%
-          layout(barmode = "group")
+        for (m in meta_esc) {
+          col_pct <- paste0("Pct_Real_vs_Esc_", m$index)
+          pct_vals <- if (col_pct %in% names(df_plot)) df_plot[[col_pct]] else ifelse(df_plot[[m$col_kg]] > 0, round(((df_plot$Kg_Real_SAP - df_plot[[m$col_kg]]) / df_plot[[m$col_kg]]) * 100, 1), NA_real_)
+          pct_clip <- pmax(-150, pmin(250, coalesce(pct_vals, 0)))
+          
+          p <- p %>% add_bars(
+            x = ~Turno_Label, y = pct_clip, name = paste0("% Desvío vs ", m$nombre),
+            marker = list(color = m$color, opacity = 0.88),
+            hovertemplate = sprintf("<b>%%{x}</b><br>%% Desvío vs %s: %%{y:+1.1f}%%<extra></extra>", m$nombre)
+          )
+        }
+        p <- p %>% layout(barmode = "group")
       }
     } else {
       if (metrica == "kilos") {
@@ -20696,97 +25373,189 @@ server <- function(input, output, session) {
     
     enfoque <- if (!is.null(input$filtro_enfoque_comp)) as.character(input$filtro_enfoque_comp) else "escenario_vs_real"
     
+    dims_posibles <- c("Sector", "Módulo", "Turno", "Variedad", "Tipo", "Breeder")
+    dims_activas <- attr(df, "dims_activas")
+    if (is.null(dims_activas)) dims_activas <- intersect(dims_posibles, cols_agrupar())
+    dims_mostrar <- intersect(dims_posibles, dims_activas)
+    if (length(dims_mostrar) == 0) dims_mostrar <- c("Sector", "Módulo", "Turno", "Variedad")
+    
     badge_pasada_dt <- function(p) {
       case_when(
-        p == "2ª Pasada" ~ '<span style="background: rgba(245, 158, 11, 0.12); color: #D97706; padding: 2px 7px; border-radius: 6px; font-weight: 600; font-size: 11px; white-space: nowrap;">2ª Pasada</span>',
-        TRUE                  ~ '<span style="background: rgba(0, 122, 255, 0.10); color: #007AFF; padding: 2px 7px; border-radius: 6px; font-weight: 600; font-size: 11px; white-space: nowrap;">1ª Pasada</span>'
+        p == "2ª Pasada" ~ '<span style="background: rgba(245, 158, 11, 0.12); color: #D97706; padding: 4px 10px; border-radius: 7px; font-weight: 700; font-size: 13.5px; white-space: nowrap;">2ª Pasada</span>',
+        p == "Todas"     ~ '<span style="background: rgba(142, 142, 147, 0.12); color: #475569; padding: 4px 10px; border-radius: 7px; font-weight: 700; font-size: 13.5px; white-space: nowrap;">Todas</span>',
+        TRUE             ~ '<span style="background: rgba(0, 122, 255, 0.10); color: #007AFF; padding: 4px 10px; border-radius: 7px; font-weight: 700; font-size: 13.5px; white-space: nowrap;">1ª Pasada</span>'
+      )
+    }
+    
+    # Columnas base dimensionales activas
+    df_base_tab <- df[, dims_mostrar, drop = FALSE]
+    if ("Pasada" %in% names(df)) df_base_tab$Pasada <- badge_pasada_dt(df$Pasada)
+    df_base_tab$`% Término` <- case_when(
+      is.na(df$Pct_Termino) ~ "-",
+      df$Pct_Termino >= 99.5 ~ '<span style="background: rgba(52, 199, 89, 0.12); color: #16A34A; padding: 4px 11px; border-radius: 7px; font-weight: 800; font-size: 13.5px; white-space: nowrap;">● 100%</span>',
+      df$Pct_Termino > 0 ~ sprintf('<span style="background: rgba(0, 122, 255, 0.12); color: #0284C7; padding: 4px 11px; border-radius: 7px; font-weight: 800; font-size: 13.5px; white-space: nowrap;">● %1.1f%%</span>', df$Pct_Termino),
+      TRUE ~ '<span style="background: rgba(142, 142, 147, 0.12); color: #64748B; padding: 4px 11px; border-radius: 7px; font-weight: 700; font-size: 13.5px; white-space: nowrap;">0.0%</span>'
+    )
+    
+    badge_pct_desvio_real <- function(pct) {
+      case_when(
+        is.na(pct) ~ '<span style="color: #94A3B8; font-size: 14px; font-weight: 700;">-</span>',
+        pct > 0    ~ sprintf('<span style="background: rgba(52, 199, 89, 0.12); color: #16A34A; padding: 4px 11px; border-radius: 7px; font-weight: 800; font-size: 14px; white-space: nowrap; font-variant-numeric: tabular-nums;">● %+1.1f%%</span>', pct),
+        pct < 0    ~ sprintf('<span style="background: rgba(239, 68, 68, 0.12); color: #DC2626; padding: 4px 11px; border-radius: 7px; font-weight: 800; font-size: 14px; white-space: nowrap; font-variant-numeric: tabular-nums;">● %+1.1f%%</span>', pct),
+        TRUE       ~ '<span style="background: rgba(142, 142, 147, 0.12); color: #475569; padding: 4px 11px; border-radius: 7px; font-weight: 700; font-size: 14px; white-space: nowrap;">0.0%</span>'
       )
     }
     
     if (enfoque == "semana_completa") {
-      df_tab <- df %>%
-        transmute(
-          Sector, Módulo, Turno, Variedad,
-          Pasada = badge_pasada_dt(Pasada),
-          `% Término` = case_when(
-            is.na(Pct_Termino) ~ "-",
-            Pct_Termino >= 99.5 ~ '<span style="background: rgba(52, 199, 89, 0.12); color: #34C759; padding: 2px 8px; border-radius: 6px; font-weight: 700; font-size: 11px; white-space: nowrap;">● 100%</span>',
-            Pct_Termino > 0 ~ sprintf('<span style="background: rgba(0, 122, 255, 0.12); color: #007AFF; padding: 2px 8px; border-radius: 6px; font-weight: 600; font-size: 11px; white-space: nowrap;">● %1.1f%%</span>', Pct_Termino),
-            TRUE ~ '<span style="background: rgba(142, 142, 147, 0.12); color: #8E8E93; padding: 2px 8px; border-radius: 6px; font-weight: 500; font-size: 11px; white-space: nowrap;">0.0%</span>'
-          ),
-          `Proy. Oficial (kg)` = format(round(Kg_Proy_Oficial, 1), big.mark = ","),
-          `Cosecha Ajustada (kg)` = format(round(Kg_Ajustado_Semana, 1), big.mark = ","),
-          `Cosecha Real SAP (kg)` = format(round(Kg_Real_Semana, 1), big.mark = ","),
-          `Δ vs Proyección` = sprintf("%+s kg", format(round(Dif_Aj_vs_Proy, 1), big.mark = ",")),
-          `% vs Proy` = case_when(
-            is.na(Pct_Aj_vs_Proy) ~ "-",
-            Pct_Aj_vs_Proy >= 0 ~ sprintf('<span style="background: rgba(52, 199, 89, 0.12); color: #34C759; padding: 2px 7px; border-radius: 6px; font-weight: 600; font-size: 11px;">● %+1.1f%%</span>', Pct_Aj_vs_Proy),
-            TRUE ~ sprintf('<span style="background: rgba(255, 59, 48, 0.12); color: #FF3B30; padding: 2px 7px; border-radius: 6px; font-weight: 600; font-size: 11px;">● %+1.1f%%</span>', Pct_Aj_vs_Proy)
-          ),
-          `Δ vs Real` = sprintf("%+s kg", format(round(Dif_Aj_vs_Real, 1), big.mark = ",")),
-          `% vs Real` = case_when(
-            is.na(Pct_Aj_vs_Real) ~ "-",
-            abs(Pct_Aj_vs_Real) <= 10 ~ sprintf('<span style="background: rgba(52, 199, 89, 0.12); color: #34C759; padding: 2px 7px; border-radius: 6px; font-weight: 600; font-size: 11px;">● %+1.1f%%</span>', Pct_Aj_vs_Real),
-            TRUE ~ sprintf('<span style="background: rgba(245, 158, 11, 0.12); color: #D97706; padding: 2px 7px; border-radius: 6px; font-weight: 600; font-size: 11px;">● %+1.1f%%</span>', Pct_Aj_vs_Real)
-          )
+      pct_real_v <- ifelse(coalesce(df$Kg_Real_Semana, 0) > 0, round((df$Dif_Aj_vs_Real / df$Kg_Real_Semana) * 100, 1), ifelse(coalesce(df$Kg_Ajustado_Semana, 0) > 0, -100, NA_real_))
+      pct_proy_v <- ifelse(coalesce(df$Kg_Proy_Oficial, 0) > 0, round((df$Dif_Aj_vs_Proy / df$Kg_Proy_Oficial) * 100, 1), ifelse(coalesce(df$Kg_Ajustado_Semana, 0) > 0, 100, NA_real_))
+      df_tab <- df_base_tab %>%
+        mutate(
+          `Proy. Oficial (kg)`    = format(round(df$Kg_Proy_Oficial, 1), big.mark = ","),
+          `Cosecha Ajustada (kg)` = format(round(df$Kg_Ajustado_Semana, 1), big.mark = ","),
+          `Cosecha Real SAP (kg)` = format(round(df$Kg_Real_Semana, 1), big.mark = ","),
+          `% vs Proy`             = badge_pct_desvio_real(pct_proy_v),
+          `% Desvío vs Real`      = badge_pct_desvio_real(pct_real_v)
         )
     } else if (enfoque == "vs_escenarios") {
-      df_tab <- df %>%
-        transmute(
-          Sector, Módulo, Turno, Variedad,
-          Pasada = badge_pasada_dt(Pasada),
-          `% Término` = case_when(
-            is.na(Pct_Termino) ~ "-",
-            Pct_Termino >= 99.5 ~ '<span style="background: rgba(52, 199, 89, 0.12); color: #34C759; padding: 2px 8px; border-radius: 6px; font-weight: 700; font-size: 11px; white-space: nowrap;">● 100%</span>',
-            Pct_Termino > 0 ~ sprintf('<span style="background: rgba(0, 122, 255, 0.12); color: #007AFF; padding: 2px 8px; border-radius: 6px; font-weight: 600; font-size: 11px; white-space: nowrap;">● %1.1f%%</span>', Pct_Termino),
-            TRUE ~ '<span style="background: rgba(142, 142, 147, 0.12); color: #8E8E93; padding: 2px 8px; border-radius: 6px; font-weight: 500; font-size: 11px; white-space: nowrap;">0.0%</span>'
-          ),
-          `Kg Esc. A` = format(round(Kg_Esc_A, 1), big.mark = ","),
-          `Kg Esc. B` = format(round(Kg_Esc_B, 1), big.mark = ","),
-          `Cosecha Real SAP (kg)` = format(round(Kg_Real_SAP, 1), big.mark = ","),
-          `Δ Esc. A vs Real` = sprintf("%+s kg", format(round(Dif_A_vs_Real, 1), big.mark = ",")),
-          `Δ Esc. B vs Real` = sprintf("%+s kg", format(round(Dif_B_vs_Real, 1), big.mark = ",")),
-          `Dif. (B - A)`    = sprintf("%+s kg", format(round(Diferencia_Kg, 1), big.mark = ",")),
-          `% Variación (B vs A)` = case_when(
-            is.na(Pct_Desvio) ~ "-",
-            Pct_Desvio >= 0 ~ sprintf('<span style="background: rgba(52, 199, 89, 0.12); color: #34C759; padding: 2px 7px; border-radius: 6px; font-weight: 600; font-size: 11px;">● %+1.1f%%</span>', Pct_Desvio),
-            TRUE ~ sprintf('<span style="background: rgba(255, 59, 48, 0.12); color: #FF3B30; padding: 2px 7px; border-radius: 6px; font-weight: 600; font-size: 11px;">● %+1.1f%%</span>', Pct_Desvio)
-          )
-        )
+palette_esc <- c("#4338CA", "#B45309", "#6D28D9", "#0369A1", "#BE185D", "#0F766E", "#C2410C", "#3730A3", "#0E7490", "#9F1239")
+      meta_esc <- attr(df, "meta_escenarios")
+      if (is.null(meta_esc) || length(meta_esc) == 0) {
+        cols_esc <- grep("^Kg_Esc_\\d+$", names(df), value = TRUE)
+        if (length(cols_esc) == 0) cols_esc <- c("Kg_Esc_A", "Kg_Esc_B")
+        meta_esc <- lapply(seq_along(cols_esc), function(idx) {
+          list(index = idx, id = paste0("esc_", idx), nombre = paste0("Escenario ", idx), col_kg = cols_esc[idx], color = palette_esc[((idx - 1) %% length(palette_esc)) + 1])
+        })
+      }
+      
+      K <- length(meta_esc)
+      df_tab <- df_base_tab
+      
+      for (m in meta_esc) {
+        col_header <- paste0(m$nombre, " (kg)")
+        df_tab[[col_header]] <- format(round(df[[m$col_kg]], 1), big.mark = ",")
+      }
+      
+      df_tab$`Cosecha Real SAP (kg)` <- format(round(df$Kg_Real_SAP, 1), big.mark = ",")
+      
+      # Porcentajes de desviación respecto al real: Verde si es positivo (+), Rojo si es negativo (-)
+      for (m in meta_esc) {
+        col_pct_real_name <- paste0("Pct_Real_vs_Real_", m$index)
+        pct_vals <- if (col_pct_real_name %in% names(df)) {
+          df[[col_pct_real_name]]
+        } else {
+          col_dif_name <- paste0("Dif_Real_vs_Esc_", m$index)
+          dif_k <- if (col_dif_name %in% names(df)) df[[col_dif_name]] else (df$Kg_Real_SAP - df[[m$col_kg]])
+          ifelse(coalesce(df$Kg_Real_SAP, 0) > 0, round((dif_k / df$Kg_Real_SAP) * 100, 1), ifelse(df[[m$col_kg]] > 0, -100, NA_real_))
+        }
+        col_header <- paste0("% ", m$nombre, " vs Real")
+        df_tab[[col_header]] <- badge_pct_desvio_real(pct_vals)
+      }
     } else {
-      df_tab <- df %>%
-        transmute(
-          Sector, Módulo, Turno, Variedad,
-          Pasada = badge_pasada_dt(Pasada),
-          `% Término` = case_when(
-            is.na(Pct_Termino) ~ "-",
-            Pct_Termino >= 99.5 ~ '<span style="background: rgba(52, 199, 89, 0.12); color: #34C759; padding: 2px 8px; border-radius: 6px; font-weight: 700; font-size: 11px; white-space: nowrap;">● 100%</span>',
-            Pct_Termino > 0 ~ sprintf('<span style="background: rgba(0, 122, 255, 0.12); color: #007AFF; padding: 2px 8px; border-radius: 6px; font-weight: 600; font-size: 11px; white-space: nowrap;">● %1.1f%%</span>', Pct_Termino),
-            TRUE ~ '<span style="background: rgba(142, 142, 147, 0.12); color: #8E8E93; padding: 2px 8px; border-radius: 6px; font-weight: 500; font-size: 11px; white-space: nowrap;">0.0%</span>'
-          ),
-          `Real Previo SAP (kg)` = format(round(Kg_Real_Prev, 1), big.mark = ","),
-          `Ajuste Escenario (kg)` = format(round(Kg_Ajustado_Esc, 1), big.mark = ","),
-          `Cosecha Ajustada (kg)` = format(round(Kg_Ajustado_Semana, 1), big.mark = ","),
-          `Cosecha Real SAP (kg)` = format(round(Kg_Real_Semana, 1), big.mark = ","),
-          `Δ Real vs Ajuste` = sprintf("%+s kg", format(round(Diferencia_Kg, 1), big.mark = ",")),
-          `% Desvío`  = case_when(
-            is.na(Pct_Desvio) & Kg_Ajustado_Semana > 0 ~ '<span style="background: rgba(245, 158, 11, 0.12); color: #D97706; padding: 2px 7px; border-radius: 6px; font-weight: 600; font-size: 11px;">● Sin Cosecha SAP</span>',
-            is.na(Pct_Desvio) ~ "-",
-            abs(Pct_Desvio) <= 5 ~ sprintf('<span style="background: rgba(52, 199, 89, 0.12); color: #34C759; padding: 2px 7px; border-radius: 6px; font-weight: 600; font-size: 11px;">● %+1.1f%%</span>', Pct_Desvio),
-            abs(Pct_Desvio) <= 15 ~ sprintf('<span style="background: rgba(245, 158, 11, 0.12); color: #D97706; padding: 2px 7px; border-radius: 6px; font-weight: 600; font-size: 11px;">● %+1.1f%%</span>', Pct_Desvio),
-            TRUE ~ sprintf('<span style="background: rgba(255, 59, 48, 0.12); color: #FF3B30; padding: 2px 7px; border-radius: 6px; font-weight: 600; font-size: 11px;">● %+1.1f%%</span>', Pct_Desvio)
-          ),
-          `Rend. Aj. (kg/ha)` = ifelse(!is.na(Rend_Ajustado), format(round(Rend_Ajustado, 1), big.mark = ","), "-"),
-          `Rend. Real (kg/ha)` = ifelse(!is.na(Rend_Real), format(round(Rend_Real, 1), big.mark = ","), "-"),
-          `Criterio / Motivo` = Motivo_Ajuste
+      pct_real_v <- ifelse(coalesce(df$Kg_Real_Semana, 0) > 0, round((df$Diferencia_Kg / df$Kg_Real_Semana) * 100, 1), ifelse(coalesce(df$Kg_Ajustado_Semana, 0) > 0, -100, NA_real_))
+      df_tab <- df_base_tab %>%
+        mutate(
+          `Real Previo SAP (kg)` = format(round(df$Kg_Real_Prev, 1), big.mark = ","),
+          `Ajuste Escenario (kg)` = format(round(df$Kg_Ajustado_Esc, 1), big.mark = ","),
+          `Cosecha Ajustada (kg)` = format(round(df$Kg_Ajustado_Semana, 1), big.mark = ","),
+          `Cosecha Real SAP (kg)` = format(round(df$Kg_Real_Semana, 1), big.mark = ","),
+          `% Desvío vs Real`     = badge_pct_desvio_real(pct_real_v),
+          `Rend. Aj. (kg/ha)`    = ifelse(!is.na(df$Rend_Ajustado), format(round(df$Rend_Ajustado, 1), big.mark = ","), "-"),
+          `Rend. Real (kg/ha)`   = ifelse(!is.na(df$Rend_Real), format(round(df$Rend_Real, 1), big.mark = ","), "-"),
+          `Criterio / Motivo`    = df$Motivo_Ajuste
         )
     }
     
-    datatable(df_tab, escape = FALSE, rownames = FALSE,
-              options = list(pageLength = 15, autoWidth = FALSE, dom = "ftp",
-                             columnDefs = list(list(className = 'dt-center', targets = c(4, 5))),
-                             language = list(search = "Buscar turno:", paginate = list(previous = "‹", `next` = "›"))))
-  })
+    # Construcción dinámica de la fila TOTAL para tfoot
+    tfoot_cells <- list()
+    for (i in seq_along(dims_mostrar)) {
+      if (i == 1) {
+        tfoot_cells[[length(tfoot_cells) + 1]] <- tags$th("TOTAL", class = "dt-left")
+      } else {
+        tfoot_cells[[length(tfoot_cells) + 1]] <- tags$th("—", class = "dt-center")
+      }
+    }
+    if ("Pasada" %in% names(df_tab)) {
+      tfoot_cells[[length(tfoot_cells) + 1]] <- tags$th("—", class = "dt-center")
+    }
+    if ("% Término" %in% names(df_tab)) {
+      tfoot_cells[[length(tfoot_cells) + 1]] <- tags$th("—", class = "dt-center")
+    }
+
+    if (enfoque == "semana_completa") {
+      tot_proy <- sum(df$Kg_Proy_Oficial, na.rm = TRUE)
+      tot_aj   <- sum(df$Kg_Ajustado_Semana, na.rm = TRUE)
+      tot_real <- sum(df$Kg_Real_Semana, na.rm = TRUE)
+      pct_proy_tot <- if (tot_proy > 0) round(((tot_aj - tot_proy) / tot_proy) * 100, 1) else if (tot_aj > 0) 100 else 0
+      pct_real_tot <- if (tot_real > 0) round(((tot_real - tot_aj) / tot_real) * 100, 1) else if (tot_aj > 0) -100 else 0
+
+      tfoot_cells[[length(tfoot_cells) + 1]] <- tags$th(format(round(tot_proy, 1), big.mark = ","), class = "dt-right")
+      tfoot_cells[[length(tfoot_cells) + 1]] <- tags$th(format(round(tot_aj, 1), big.mark = ","), class = "dt-right")
+      tfoot_cells[[length(tfoot_cells) + 1]] <- tags$th(format(round(tot_real, 1), big.mark = ","), class = "col-real-sap-highlight dt-right")
+      tfoot_cells[[length(tfoot_cells) + 1]] <- tags$th(HTML(badge_pct_desvio_real(pct_proy_tot)), class = "dt-center")
+      tfoot_cells[[length(tfoot_cells) + 1]] <- tags$th(HTML(badge_pct_desvio_real(pct_real_tot)), class = "dt-center")
+    } else if (enfoque == "vs_escenarios") {
+      for (m in meta_esc) {
+        tot_m <- sum(df[[m$col_kg]], na.rm = TRUE)
+        tfoot_cells[[length(tfoot_cells) + 1]] <- tags$th(format(round(tot_m, 1), big.mark = ","), class = "dt-right")
+      }
+      tot_real <- sum(df$Kg_Real_SAP, na.rm = TRUE)
+      tfoot_cells[[length(tfoot_cells) + 1]] <- tags$th(format(round(tot_real, 1), big.mark = ","), class = "col-real-sap-highlight dt-right")
+      for (m in meta_esc) {
+        tot_m <- sum(df[[m$col_kg]], na.rm = TRUE)
+        dif_m <- tot_real - tot_m
+        pct_m <- if (tot_real > 0) round((dif_m / tot_real) * 100, 1) else if (tot_m > 0) -100 else 0
+        tfoot_cells[[length(tfoot_cells) + 1]] <- tags$th(HTML(badge_pct_desvio_real(pct_m)), class = "dt-center")
+      }
+    } else {
+      tot_prev   <- sum(df$Kg_Real_Prev, na.rm = TRUE)
+      tot_aj_esc <- sum(df$Kg_Ajustado_Esc, na.rm = TRUE)
+      tot_aj     <- sum(df$Kg_Ajustado_Semana, na.rm = TRUE)
+      tot_real   <- sum(df$Kg_Real_Semana, na.rm = TRUE)
+      pct_real_tot <- if (tot_real > 0) round(((tot_real - tot_aj) / tot_real) * 100, 1) else if (tot_aj > 0) -100 else 0
+
+      tfoot_cells[[length(tfoot_cells) + 1]] <- tags$th(format(round(tot_prev, 1), big.mark = ","), class = "dt-right")
+      tfoot_cells[[length(tfoot_cells) + 1]] <- tags$th(format(round(tot_aj_esc, 1), big.mark = ","), class = "dt-right")
+      tfoot_cells[[length(tfoot_cells) + 1]] <- tags$th(format(round(tot_aj, 1), big.mark = ","), class = "dt-right")
+      tfoot_cells[[length(tfoot_cells) + 1]] <- tags$th(format(round(tot_real, 1), big.mark = ","), class = "col-real-sap-highlight dt-right")
+      tfoot_cells[[length(tfoot_cells) + 1]] <- tags$th(HTML(badge_pct_desvio_real(pct_real_tot)), class = "dt-center")
+      tfoot_cells[[length(tfoot_cells) + 1]] <- tags$th("—", class = "dt-center")
+      tfoot_cells[[length(tfoot_cells) + 1]] <- tags$th("—", class = "dt-center")
+      tfoot_cells[[length(tfoot_cells) + 1]] <- tags$th("—", class = "dt-center")
+    }
+
+    sketch_comparativo <- htmltools::withTags(table(
+      class = "display",
+      thead(
+        tr(lapply(names(df_tab), th))
+      ),
+      tfoot(
+        tr(tfoot_cells)
+      )
+    ))
+
+    cols_tab_names <- names(df_tab)
+    dims_centrar <- intersect(c("Sector", "Módulo", "Turno"), dims_mostrar)
+    idx_center_targets <- which(cols_tab_names %in% c("Pasada", "% Término") | grepl("^%|vs Real", cols_tab_names) | cols_tab_names %in% dims_centrar) - 1L
+    idx_left_targets   <- which(cols_tab_names %in% c("Variedad", "Breeder", "Tipo") | cols_tab_names == "Criterio / Motivo") - 1L
+    idx_right_targets  <- which(grepl("\\(kg\\)|Rend", cols_tab_names)) - 1L
+    idx_real_sap       <- which(cols_tab_names == "Cosecha Real SAP (kg)") - 1L
+    search_lbl <- if ("Turno" %in% dims_mostrar) "Buscar turno:" else "Buscar:"
+    
+    col_defs <- list(
+      list(className = 'dt-left', targets = idx_left_targets),
+      list(className = 'dt-center', targets = idx_center_targets),
+      list(className = 'dt-right', targets = idx_right_targets)
+    )
+    if (length(idx_real_sap) > 0) {
+      col_defs[[length(col_defs) + 1]] <- list(className = 'col-real-sap-highlight dt-right', targets = idx_real_sap)
+    }
+    
+    datatable(df_tab, container = sketch_comparativo, escape = FALSE, rownames = FALSE, selection = "none",
+              options = list(pageLength = 25, autoWidth = FALSE, scrollX = FALSE, dom = "ftp",
+                             columnDefs = col_defs,
+                             language = list(search = search_lbl, paginate = list(previous = "‹", `next` = "›"))))
+  }, server = FALSE)
   output$btn_descarga_comparativo <- downloadHandler(
     filename = function() {
       enfoque <- if (!is.null(input$filtro_enfoque_comp)) as.character(input$filtro_enfoque_comp) else "escenario_vs_real"
@@ -20794,6 +25563,802 @@ server <- function(input, output, session) {
     },
     content = function(file) {
       df <- datos_comparativo_reactivo()
+      req(!is.null(df) && nrow(df) > 0)
+      writexl::write_xlsx(df, file)
+    }
+  )
+
+  # ==============================================================================
+  # PESTAÑA: ALERTAS DE DESTRABE Y SESGO DE PROYECCIÓN (SINCRONIZADA CON FILTROS GLOBALES)
+  # ==============================================================================
+  # Cálculo maestro de indicadores de destrabe para la semana del filtro global
+  datos_destrabe_reactivo <- reactive({
+    req(input$filtro_semana)
+    sem_sel <- suppressWarnings(as.numeric(input$filtro_semana))
+    req(!is.na(sem_sel))
+
+    df_cos_base <- rv_cosecha() %>%
+      filter(Campaña == 2026) %>%
+      mutate(
+        Mod_Base = as.character(suppressWarnings(as.numeric(sub("\\..*", "", as.character(Módulo))))),
+        Tur_Base = as.character(suppressWarnings(as.numeric(as.character(Turno)))),
+        Var_Base = limpiar_variedad(Variedad)
+      ) %>%
+      filter(!is.na(Mod_Base), !is.na(Tur_Base))
+
+    cos_s  <- df_cos_base %>% filter(Semana == sem_sel)     %>% group_by(Mod_Base, Tur_Base, Var_Base) %>% summarise(Kg_Real_S  = sum(`Kg Total`, na.rm = TRUE), .groups = "drop")
+    cos_s1 <- df_cos_base %>% filter(Semana == sem_sel - 1) %>% group_by(Mod_Base, Tur_Base, Var_Base) %>% summarise(Kg_Real_S1 = sum(`Kg Total`, na.rm = TRUE), .groups = "drop")
+    cos_s2 <- df_cos_base %>% filter(Semana == sem_sel - 2) %>% group_by(Mod_Base, Tur_Base, Var_Base) %>% summarise(Kg_Real_S2 = sum(`Kg Total`, na.rm = TRUE), .groups = "drop")
+
+    # Mapa real de Tipo (Convencional vs Orgánico) desde df_cosecha para que el filtro global de Breeder coincida 100%
+    tipo_map_df <- if ("Tipo" %in% names(df_cos_base)) {
+      df_cos_base %>%
+        filter(!is.na(Tipo), nzchar(trimws(as.character(Tipo)))) %>%
+        group_by(Mod_Base, Var_Base) %>%
+        summarise(Tipo_Base = first(as.character(Tipo)), .groups = "drop")
+    } else tibble(Mod_Base = character(), Var_Base = character(), Tipo_Base = character())
+
+    df_proy_base <- if (exists("df_proyecciones") && nrow(df_proyecciones) > 0) {
+      df_proyecciones %>%
+        filter(Campaña == 2026) %>%
+        mutate(
+          Mod_Base = as.character(suppressWarnings(as.numeric(sub("\\..*", "", as.character(Módulo))))),
+          Tur_Base = as.character(suppressWarnings(as.numeric(as.character(Turno)))),
+          Var_Base = limpiar_variedad(Variedad)
+        ) %>%
+        filter(!is.na(Mod_Base), !is.na(Tur_Base))
+    } else tibble(Semana = numeric(), Mod_Base = character(), Tur_Base = character(), Var_Base = character(), Proyección = numeric())
+
+    proy_s  <- df_proy_base %>% filter(Semana == sem_sel)     %>% group_by(Mod_Base, Tur_Base, Var_Base) %>% summarise(Kg_Proy_S  = sum(Proyección, na.rm = TRUE), .groups = "drop")
+    proy_s1 <- df_proy_base %>% filter(Semana == sem_sel - 1) %>% group_by(Mod_Base, Tur_Base, Var_Base) %>% summarise(Kg_Proy_S1 = sum(Proyección, na.rm = TRUE), .groups = "drop")
+
+    # Conteo de fruta congelado para semana S (Conteo S-2) y conteo más reciente (Conteo S-1, guardado en archivo Semana S+1)
+    has_fruta <- exists("df_conteo_fruta_semanal") && is.data.frame(df_conteo_fruta_semanal) && nrow(df_conteo_fruta_semanal) > 0
+    if (has_fruta) {
+      df_fr_norm <- df_conteo_fruta_semanal %>%
+        mutate(
+          Mod_Base = as.character(suppressWarnings(as.numeric(sub("\\..*", "", as.character(Módulo))))),
+          Tur_Base = as.character(suppressWarnings(as.numeric(as.character(Turno)))),
+          Var_Base = limpiar_variedad(Variedad)
+        ) %>%
+        filter(!is.na(Mod_Base), !is.na(Tur_Base))
+
+      fruta_s <- df_fr_norm %>%
+        filter(Semana == sem_sel) %>%
+        group_by(Mod_Base, Tur_Base, Var_Base) %>%
+        summarise(
+          Verdes_Pl  = round(mean(Verdes_Pl, na.rm = TRUE), 1),
+          Fase1_Pl   = round(mean(Fase1_Pl, na.rm = TRUE), 1),
+          Fase2_Pl   = round(mean(Fase2_Pl, na.rm = TRUE), 1),
+          Cremas_Pl  = round(mean(Cremas_Pl, na.rm = TRUE), 1),
+          Maduras_Pl = round(mean(Maduras_Pl, na.rm = TRUE), 1),
+          F12_Pl     = round(mean(Fase1_Pl + Fase2_Pl, na.rm = TRUE), 1),
+          Avanz_S2   = round(mean(Fase1_Pl + Fase2_Pl + Cremas_Pl + Maduras_Pl, na.rm = TRUE), 1),
+          .groups    = "drop"
+        )
+
+      # El archivo de Semana S+1 contiene Conteo S-1, cuyo Kg_Sem1 corresponde exactamente a Semana S
+      fruta_s_next <- df_fr_norm %>%
+        filter(Semana == sem_sel + 1) %>%
+        group_by(Mod_Base, Tur_Base, Var_Base) %>%
+        summarise(
+          Verdes_S1       = round(mean(Verdes_Pl, na.rm = TRUE), 1),
+          Avanz_S1        = round(mean(Fase1_Pl + Fase2_Pl + Cremas_Pl + Maduras_Pl, na.rm = TRUE), 1),
+          Kg_Reforecast_1 = round(sum(Kg_Sem1, na.rm = TRUE), 1),
+          .groups         = "drop"
+        )
+    } else {
+      fruta_s      <- tibble(Mod_Base = character(), Tur_Base = character(), Var_Base = character(), Verdes_Pl = numeric(), Fase1_Pl = numeric(), Fase2_Pl = numeric(), Cremas_Pl = numeric(), Maduras_Pl = numeric(), F12_Pl = numeric(), Avanz_S2 = numeric())
+      fruta_s_next <- tibble(Mod_Base = character(), Tur_Base = character(), Var_Base = character(), Verdes_S1 = numeric(), Avanz_S1 = numeric(), Kg_Reforecast_1 = numeric())
+    }
+
+    # Sesgo de turnos hermanos en S-1 (excluyendo al propio turno para evitar autocorrelación)
+    err_s1_df <- proy_s1 %>%
+      inner_join(cos_s1, by = c("Mod_Base", "Tur_Base", "Var_Base")) %>%
+      filter(Kg_Proy_S1 > 200, Kg_Real_S1 > 0) %>%
+      mutate(Err_S1_Pct = (Kg_Real_S1 - Kg_Proy_S1) / Kg_Proy_S1 * 100)
+
+    hermanos_df <- err_s1_df %>%
+      group_by(Mod_Base, Var_Base) %>%
+      mutate(
+        n_grp       = n(),
+        sum_err_grp = sum(Err_S1_Pct, na.rm = TRUE),
+        Sesgo_Hermanos_S1 = ifelse(n_grp > 1, round((sum_err_grp - Err_S1_Pct) / (n_grp - 1), 1), NA_real_)
+      ) %>%
+      ungroup() %>%
+      select(Mod_Base, Tur_Base, Var_Base, Err_S1_Pct, Sesgo_Hermanos_S1)
+
+    # Ensamble maestro
+    base_df <- proy_s %>%
+      full_join(cos_s1, by = c("Mod_Base", "Tur_Base", "Var_Base")) %>%
+      left_join(cos_s2, by = c("Mod_Base", "Tur_Base", "Var_Base")) %>%
+      left_join(cos_s,  by = c("Mod_Base", "Tur_Base", "Var_Base")) %>%
+      left_join(tipo_map_df, by = c("Mod_Base", "Var_Base")) %>%
+      left_join(fruta_s, by = c("Mod_Base", "Tur_Base", "Var_Base")) %>%
+      left_join(fruta_s_next, by = c("Mod_Base", "Tur_Base", "Var_Base")) %>%
+      left_join(hermanos_df, by = c("Mod_Base", "Tur_Base", "Var_Base")) %>%
+      mutate(
+        Tipo_Base  = coalesce(Tipo_Base, ifelse(suppressWarnings(as.numeric(Mod_Base)) %in% c(1, 2, 3, 4), "Convencional", "Orgánico")),
+        Kg_Proy_S  = round(coalesce(Kg_Proy_S, 0), 1),
+        Kg_Real_S1 = round(coalesce(Kg_Real_S1, 0), 1),
+        Kg_Real_S2 = round(coalesce(Kg_Real_S2, 0), 1),
+        Kg_Real_S  = round(coalesce(Kg_Real_S, 0), 1)
+      ) %>%
+      filter(Kg_Proy_S > 0 | Kg_Real_S1 > 0) %>%
+      mutate(
+        Turno_Key            = paste0("M", Mod_Base, "-T", Tur_Base, " (", Var_Base, ")"),
+        Ratio_Verde          = ifelse(!is.na(Verdes_Pl) & !is.na(F12_Pl) & F12_Pl > 0, round(Verdes_Pl / F12_Pl, 2), NA_real_),
+        Delta_Proy_vs_S1_Pct = ifelse(Kg_Real_S1 > 100 & Kg_Proy_S > 0, round((Kg_Proy_S - Kg_Real_S1) / Kg_Real_S1 * 100, 1), NA_real_),
+        Delta_Real_S1_S2_Pct = ifelse(Kg_Real_S2 > 100 & Kg_Real_S1 > 0, round((Kg_Real_S1 - Kg_Real_S2) / Kg_Real_S2 * 100, 1), NA_real_),
+        Delta_Avanz_Conteo   = ifelse(!is.na(Avanz_S1) & !is.na(Avanz_S2) & Avanz_S2 > 0, round((Avanz_S1 - Avanz_S2) / Avanz_S2 * 100, 1), NA_real_),
+        Delta_Verdes_Conteo  = ifelse(!is.na(Verdes_S1) & !is.na(Verdes_Pl) & Verdes_Pl > 0, round((Verdes_S1 - Verdes_Pl) / Verdes_Pl * 100, 1), NA_real_),
+        Err_S1_Pct           = round(Err_S1_Pct, 1),
+
+        # Puntaje compuesto de riesgo de destrabe / subestimación (0 a 100)
+        Pts_Verde    = case_when(!is.na(Ratio_Verde) & Ratio_Verde >= 4.0 & coalesce(Verdes_Pl, 0) >= 150 ~ 30,
+                                 !is.na(Ratio_Verde) & Ratio_Verde >= 3.0 & coalesce(Verdes_Pl, 0) >= 120 ~ 15,
+                                 TRUE ~ 0),
+        Pts_Inercia  = case_when(!is.na(Delta_Proy_vs_S1_Pct) & Delta_Proy_vs_S1_Pct <= -15 & coalesce(Delta_Real_S1_S2_Pct, 0) >= -15 ~ 25,
+                                 !is.na(Delta_Proy_vs_S1_Pct) & Delta_Proy_vs_S1_Pct <= -10 & coalesce(Delta_Real_S1_S2_Pct, 0) >= -15 ~ 12,
+                                 TRUE ~ 0),
+        Pts_Hermanos = case_when(!is.na(Sesgo_Hermanos_S1) & Sesgo_Hermanos_S1 >= 20 ~ 25,
+                                 !is.na(Sesgo_Hermanos_S1) & Sesgo_Hermanos_S1 >= 10 ~ 12,
+                                 TRUE ~ 0),
+        Pts_Conteo   = case_when(!is.na(Delta_Avanz_Conteo) & Delta_Avanz_Conteo >= 35 ~ 20,
+                                 !is.na(Delta_Avanz_Conteo) & Delta_Avanz_Conteo >= 15 ~ 10,
+                                 TRUE ~ 0),
+        Score_Riesgo = Pts_Verde + Pts_Inercia + Pts_Hermanos + Pts_Conteo,
+
+        # Puntaje espejo de SOBREPROYECCIÓN / FRENO (espero muchos kilos pero no saldrán, 0 a 100)
+        Pts_SP_Verde  = case_when((!is.na(Ratio_Verde) & Ratio_Verde <= 1.8) | (!is.na(Verdes_Pl) & Verdes_Pl < 80) ~ 25,
+                                  !is.na(Ratio_Verde) & Ratio_Verde <= 2.5 ~ 12,
+                                  TRUE ~ 0),
+        Pts_SP_Salto  = case_when(!is.na(Delta_Proy_vs_S1_Pct) & Delta_Proy_vs_S1_Pct >= 25 ~ 25,
+                                  !is.na(Delta_Proy_vs_S1_Pct) & Delta_Proy_vs_S1_Pct >= 15 ~ 15,
+                                  TRUE ~ 0),
+        Pts_SP_Herm   = case_when(!is.na(Sesgo_Hermanos_S1) & Sesgo_Hermanos_S1 <= -20 ~ 25,
+                                  !is.na(Sesgo_Hermanos_S1) & Sesgo_Hermanos_S1 <= -10 ~ 12,
+                                  TRUE ~ 0),
+        Pts_SP_Conteo = case_when(!is.na(Delta_Avanz_Conteo) & Delta_Avanz_Conteo <= -25 ~ 25,
+                                  !is.na(Err_S1_Pct) & Err_S1_Pct >= 20 & !is.na(Delta_Proy_vs_S1_Pct) & Delta_Proy_vs_S1_Pct >= 20 ~ 25,
+                                  !is.na(Delta_Avanz_Conteo) & Delta_Avanz_Conteo <= -12 ~ 12,
+                                  TRUE ~ 0),
+        Score_Sobreproy = pmin(100, Pts_SP_Verde + Pts_SP_Salto + Pts_SP_Herm + Pts_SP_Conteo),
+        Es_Sobreproy    = (Score_Sobreproy >= 50) & (Score_Sobreproy > Score_Riesgo),
+
+        Nivel_Alerta = case_when(
+          Es_Sobreproy       ~ "SOBREPROY",
+          Score_Riesgo >= 55 ~ "ROJA",
+          Score_Riesgo >= 30 ~ "AMBAR",
+          TRUE               ~ "NORMAL"
+        ),
+        # Diferenciar Destrabe NUEVO (aún no cosechado) vs COLA (ya explotó >= +20% en S-1 o Verdes cayó > 30%)
+        Es_Cola_Destrabe = (Nivel_Alerta == "ROJA") &
+          ((!is.na(Err_S1_Pct) & Err_S1_Pct >= 20) | (!is.na(Delta_Verdes_Conteo) & Delta_Verdes_Conteo <= -30)),
+        Subtipo_Alerta = case_when(
+          Nivel_Alerta == "SOBREPROY"                ~ "AZUL_SOBREPROY",
+          Nivel_Alerta == "ROJA" & Es_Cola_Destrabe  ~ "ROJA_COLA",
+          Nivel_Alerta == "ROJA" & !Es_Cola_Destrabe ~ "ROJA_NUEVO",
+          Nivel_Alerta == "AMBAR"                    ~ "AMBAR",
+          TRUE                                       ~ "NORMAL"
+        ),
+        Score_Efectivo = ifelse(Es_Sobreproy, Score_Sobreproy, Score_Riesgo),
+        Diagnostico = mapply(function(rv, dp, sh, dc, dv, e1, cola, sp) {
+          partes <- character(0)
+          if (isTRUE(sp)) {
+            if (!is.na(dp) && dp >= 15)  partes <- c(partes, sprintf("Proy salta %+.0f%% vs S-1", dp))
+            if (!is.na(rv) && rv <= 2.5) partes <- c(partes, sprintf("Bajo Verde %.1fx", rv))
+            if (!is.na(sh) && sh <= -10) partes <- c(partes, sprintf("Hermanos %+.0f%%", sh))
+            if (!is.na(dc) && dc <= -12) partes <- c(partes, sprintf("Conteo cae %.0f%%", dc))
+            if (!is.na(e1) && e1 >= 20 && !is.na(dp) && dp >= 20) partes <- c(partes, "Posible doble conteo post-destrabe")
+            return(paste0("Sobreproyección: ", paste(partes, collapse = " • ")))
+          }
+          if (isTRUE(cola)) {
+            raz <- character(0)
+            if (!is.na(e1) && e1 >= 20)  raz <- c(raz, sprintf("S-1 ya %+.0f%%", e1))
+            if (!is.na(dv) && dv <= -30) raz <- c(raz, sprintf("Verdes %.0f%%", dv))
+            partes <- c(partes, paste0("Cola (", paste(raz, collapse = ", "), ")"))
+          }
+          if (!is.na(rv) && rv >= 3.0) partes <- c(partes, sprintf("Stock Verde %.1fx", rv))
+          if (!is.na(dp) && dp <= -10) partes <- c(partes, sprintf("Caída Proy %.0f%% vs S-1", dp))
+          if (!is.na(sh) && sh >= 10)  partes <- c(partes, sprintf("Hermanos %+.0f%%", sh))
+          if (!is.na(dc) && dc >= 15)  partes <- c(partes, sprintf("Salto Conteo %+.0f%%", dc))
+          if (length(partes) == 0) return("Sin anomalías")
+          paste(partes, collapse = " • ")
+        }, Ratio_Verde, Delta_Proy_vs_S1_Pct, Sesgo_Hermanos_S1, Delta_Avanz_Conteo, Delta_Verdes_Conteo, Err_S1_Pct, Es_Cola_Destrabe, Es_Sobreproy, SIMPLIFY = TRUE)
+      ) %>%
+      arrange(desc(Score_Efectivo), desc(Kg_Proy_S))
+
+    base_df
+  })
+
+  datos_destrabe_filtrados <- reactive({
+    df <- datos_destrabe_reactivo()
+    if (nrow(df) == 0) return(df)
+
+    # Aplicar filtros globales (Breeder, Grupo, Módulo, Turno, Variedad)
+    if (!is.null(input$filtro_grupo) && length(input$filtro_grupo) > 0) {
+      mods_grp <- unlist(grupos_modulos[names(grupos_modulos) %in% input$filtro_grupo], use.names = FALSE)
+      mods_grp_base <- unique(as.character(suppressWarnings(as.numeric(sub("\\..*", "", as.character(mods_grp))))))
+      df <- df %>% filter(Mod_Base %in% mods_grp_base)
+    }
+    if (!is.null(input$filtro_modulo) && length(input$filtro_modulo) > 0) {
+      mods_sel <- unique(as.character(suppressWarnings(as.numeric(sub("\\..*", "", as.character(input$filtro_modulo))))))
+      df <- df %>% filter(Mod_Base %in% mods_sel)
+    }
+    if (!is.null(input$filtro_turno) && length(input$filtro_turno) > 0) {
+      turs_sel <- unique(as.character(suppressWarnings(as.numeric(as.character(input$filtro_turno)))))
+      df <- df %>% filter(Tur_Base %in% turs_sel)
+    }
+    if (!is.null(input$filtro_variedad) && length(input$filtro_variedad) > 0) {
+      vars_sel <- unique(limpiar_variedad(input$filtro_variedad))
+      df <- df %>% filter(Var_Base %in% vars_sel)
+    }
+    if (!is.null(input$filtro_breeder) && length(input$filtro_breeder) > 0) {
+      progs <- mapply(function(v, t, m) clasificar_programa_comercial(v, t, m), df$Var_Base, df$Tipo_Base, df$Mod_Base, SIMPLIFY = TRUE)
+      df <- df[cumple_filtro_breeder(progs, input$filtro_breeder), , drop = FALSE]
+    }
+    if (!is.null(input$filtro_nivel_destrabe) && input$filtro_nivel_destrabe != "todas") {
+      df <- df %>% filter(Subtipo_Alerta == input$filtro_nivel_destrabe)
+    }
+    df
+  })
+
+  output$ui_filtro_turno_destrabe <- renderUI({
+    df <- datos_destrabe_filtrados()
+    if (nrow(df) == 0) {
+      return(selectInput("filtro_turno_destrabe", label = NULL, choices = c("Sin turnos en el filtro" = ""), selected = "", width = "240px"))
+    }
+    turnos_ch <- unique(df$Turno_Key)
+    selectInput("filtro_turno_destrabe", label = NULL, choices = turnos_ch, selected = turnos_ch[1], width = "240px")
+  })
+
+  # Permitir seleccionar un turno haciendo clic en una fila de la tabla
+  observeEvent(input$tabla_alertas_destrabe_rows_selected, {
+    idx <- input$tabla_alertas_destrabe_rows_selected
+    df <- datos_destrabe_filtrados()
+    if (length(idx) == 1 && idx <= nrow(df)) {
+      updateSelectInput(session, "filtro_turno_destrabe", selected = df$Turno_Key[idx])
+    }
+  })
+
+  # Alerta de vigencia de datos (Clima, Curvas de Maduración, Conteo S-1)
+  output$ui_alerta_vigencia_destrabe <- renderUI({
+    req(input$filtro_semana)
+    sem_sel <- suppressWarnings(as.numeric(input$filtro_semana))
+    if (is.na(sem_sel)) return(NULL)
+
+    alertas_txt <- list()
+
+    # 1. Vigencia de Clima (Variables_Filtrados_7_9.xlsx)
+    cl_info <- if (exists("metadata_actualizacion") && is.list(metadata_actualizacion) && !is.null(metadata_actualizacion$Clima_Info)) {
+      metadata_actualizacion$Clima_Info
+    } else list(archivo = "Variables_Filtrados_7_9.xlsx", mtime_str = NA_character_, sem_ultima_real = NA_real_)
+
+    if (!exists("df_clima_semanal") || nrow(df_clima_semanal) == 0) {
+      alertas_txt[[length(alertas_txt) + 1]] <- tags$li(
+        tags$b("Clima no cargado: "),
+        "No se encontró ", tags$code("Variables_Filtrados_7_9.xlsx"), ". Actualice el archivo y ejecute ", tags$code("actualizar_data_maestra.R"), "."
+      )
+    } else if (!is.na(cl_info$sem_ultima_real) && cl_info$sem_ultima_real < (sem_sel - 1)) {
+      rezago_cl <- (sem_sel - 1) - cl_info$sem_ultima_real
+      alertas_txt[[length(alertas_txt) + 1]] <- tags$li(
+        tags$b("Clima desactualizado: "),
+        sprintf("%s (mod. %s) solo tiene registros reales de estación hasta S%d (faltan %d sem.: S%d–S%d). Las temperaturas posteriores corresponden a pronóstico.",
+                coalesce(cl_info$archivo, "Variables_Filtrados_7_9.xlsx"),
+                coalesce(cl_info$mtime_str, "N/D"),
+                as.integer(cl_info$sem_ultima_real),
+                as.integer(rezago_cl),
+                as.integer(cl_info$sem_ultima_real + 1),
+                as.integer(sem_sel - 1))
+      )
+    }
+
+    # 2. Vigencia de Curvas de Maduración
+    mad_mtime <- if (exists("metadata_actualizacion") && is.list(metadata_actualizacion) && !is.null(metadata_actualizacion$Maduracion_Mtime_Str)) {
+      metadata_actualizacion$Maduracion_Mtime_Str
+    } else NA_character_
+    sem_mad_max <- if (exists("df_curvas_maduracion") && nrow(df_curvas_maduracion) > 0) {
+      suppressWarnings(max(df_curvas_maduracion$trial_start_week[df_curvas_maduracion$Campaign == 2026], na.rm = TRUE))
+    } else NA_real_
+
+    if (is.na(sem_mad_max) || !is.finite(sem_mad_max) || sem_mad_max < (sem_sel - 6)) {
+      alertas_txt[[length(alertas_txt) + 1]] <- tags$li(
+        tags$b("Curvas de Maduración desactualizadas: "),
+        sprintf("Curvas de Maduracion Campaigns.csv (mod. %s) llega hasta promoción S%s. Actualice el CSV desde campo/BI para ver la aceleración más reciente.",
+                coalesce(mad_mtime, "N/D"),
+                ifelse(is.finite(sem_mad_max), as.character(as.integer(sem_mad_max)), "N/D"))
+      )
+    }
+
+    # 3. Vigencia de Conteo S-1 para Re-Forecast
+    tiene_conteo_s1 <- exists("df_conteo_fruta_semanal") && nrow(df_conteo_fruta_semanal) > 0 && ((sem_sel + 1) %in% df_conteo_fruta_semanal$Semana)
+    if (!tiene_conteo_s1) {
+      alertas_txt[[length(alertas_txt) + 1]] <- tags$li(
+        tags$b(sprintf("Re-Forecast S%d sin Conteo S%d: ", sem_sel, sem_sel - 1)),
+        sprintf("Aún no se ha ingestado el archivo de Proyección Semana %d (que contiene Conteo S%d). El indicador Δ%% Conteo F1–Ma se activará al subir ese archivo.",
+                sem_sel + 1, sem_sel - 1)
+      )
+    }
+
+    if (length(alertas_txt) == 0) {
+      return(div(style = "background: #F0FDF4; border: 1px solid #BBF7D0; border-radius: 10px; padding: 8px 14px; margin-bottom: 10px; font-size: 12px; color: #166534; display: flex; align-items: center; gap: 8px;",
+                 tags$span(style = "font-weight: 800;", "✔ Fuentes al día:"),
+                 sprintf("Clima, Curvas de Maduración y Conteo S%d actualizados para Semana %d.", sem_sel - 1, sem_sel)))
+    }
+
+    div(style = "background: #FFFBEB; border: 1px solid #FCD34D; border-left: 4px solid #D97706; border-radius: 10px; padding: 10px 14px; margin-bottom: 12px; font-size: 12px; color: #78350F;",
+        div(style = "font-weight: 700; color: #92400E; margin-bottom: 4px;", "⚠ Alerta de Actualización de Fuentes (Información no al día):"),
+        tags$ul(style = "margin: 0; padding-left: 18px; line-height: 1.45;", alertas_txt)
+    )
+  })
+
+  # KPIs resumen de la pestaña Alertas de Destrabe
+  output$ui_kpis_destrabe <- renderUI({
+    df <- datos_destrabe_filtrados()
+    n_roja       <- sum(df$Nivel_Alerta == "ROJA", na.rm = TRUE)
+    n_roja_nuevo <- sum(df$Subtipo_Alerta == "ROJA_NUEVO", na.rm = TRUE)
+    n_roja_cola  <- sum(df$Subtipo_Alerta == "ROJA_COLA", na.rm = TRUE)
+    n_sobreproy  <- sum(df$Subtipo_Alerta == "AZUL_SOBREPROY", na.rm = TRUE)
+    kg_sobreproy <- sum(df$Kg_Proy_S[df$Subtipo_Alerta == "AZUL_SOBREPROY"], na.rm = TRUE)
+    n_ambar      <- sum(df$Nivel_Alerta == "AMBAR", na.rm = TRUE)
+    kg_roja      <- sum(df$Kg_Proy_S[df$Nivel_Alerta == "ROJA"], na.rm = TRUE)
+    ratio_p <- suppressWarnings(round(mean(df$Ratio_Verde, na.rm = TRUE), 2))
+    ratio_m <- suppressWarnings(round(max(df$Ratio_Verde, na.rm = TRUE), 1))
+    if (!is.finite(ratio_p)) ratio_p <- NA
+    if (!is.finite(ratio_m)) ratio_m <- NA
+
+    mods_sesgo <- df %>%
+      filter(!is.na(Sesgo_Hermanos_S1), Sesgo_Hermanos_S1 >= 20) %>%
+      pull(Mod_Base) %>% unique() %>% sort()
+    txt_mods_sesgo <- if (length(mods_sesgo) > 0) paste0("M", paste(mods_sesgo, collapse = ", M")) else "Ninguno"
+
+    # Velocidad fase VERDE en curvas de maduración (última vs pico temprano)
+    txt_vel <- "N/D"
+    sub_vel <- "Sin datos de curva"
+    if (exists("df_curvas_maduracion") && nrow(df_curvas_maduracion) > 0) {
+      mod_f <- if (!is.null(input$filtro_modulo) && length(input$filtro_modulo) == 1) {
+        as.character(suppressWarnings(as.numeric(sub("\\..*", "", as.character(input$filtro_modulo[1])))))
+      } else if (nrow(df) > 0) {
+        df$Mod_Base[1]
+      } else "6"
+      df_v_curv <- df_curvas_maduracion %>%
+        filter(Campaign == 2026, toupper(trimws(as.character(state))) == "VERDE",
+               as.character(module) == as.character(mod_f)) %>%
+        arrange(trial_start_week)
+      if (nrow(df_v_curv) >= 2) {
+        d_ult <- round(tail(df_v_curv$sojourn_days, 1), 1)
+        d_max <- round(max(df_v_curv$sojourn_days, na.rm = TRUE), 1)
+        pct_v <- round((d_ult - d_max) / d_max * 100, 0)
+        txt_vel <- sprintf("%.1f días", d_ult)
+        sub_vel <- sprintf("M%s: %+d%% vs pico (%.1fd)", mod_f, pct_v, d_max)
+      }
+    }
+
+    div(style = "display: grid; grid-template-columns: repeat(auto-fit, minmax(175px, 1fr)); gap: 10px; margin-top: 12px;",
+        div(style = "background: #FEF2F2; border: 1px solid #FECACA; border-radius: 12px; padding: 12px 14px;",
+            div(style = "font-size: 11px; font-weight: 700; color: #991B1B; text-transform: uppercase;", "Alerta Roja (Destrabe)"),
+            div(style = "font-size: 22px; font-weight: 800; color: #DC2626;", n_roja),
+            div(style = "font-size: 11px; color: #7F1D1D;", sprintf("%d nuevo(s) • %d en cola (%s kg)", n_roja_nuevo, n_roja_cola, format(round(kg_roja), big.mark = ",")))
+        ),
+        div(style = "background: #EFF6FF; border: 1px solid #93C5FD; border-radius: 12px; padding: 12px 14px;",
+            div(style = "font-size: 11px; font-weight: 700; color: #1E40AF; text-transform: uppercase;", "Alerta Azul (Sobreproy.)"),
+            div(style = "font-size: 22px; font-weight: 800; color: #2563EB;", n_sobreproy),
+            div(style = "font-size: 11px; color: #1E3A8A;", sprintf("%s kg con riesgo de no salir", format(round(kg_sobreproy), big.mark = ",")))
+        ),
+        div(style = "background: #FFFBEB; border: 1px solid #FDE68A; border-radius: 12px; padding: 12px 14px;",
+            div(style = "font-size: 11px; font-weight: 700; color: #92400E; text-transform: uppercase;", "Alerta Ámbar (Vigilancia)"),
+            div(style = "font-size: 22px; font-weight: 800; color: #D97706;", n_ambar),
+            div(style = "font-size: 11px; color: #78350F;", "Turnos con 1–2 señales activas")
+        ),
+        div(style = "background: #F0FDF4; border: 1px solid #BBF7D0; border-radius: 12px; padding: 12px 14px;",
+            div(style = "font-size: 11px; font-weight: 700; color: #166534; text-transform: uppercase;", "Presión Stock Verde"),
+            div(style = "font-size: 22px; font-weight: 800; color: #15803D;", ifelse(is.na(ratio_p), "—", paste0(ratio_p, "x"))),
+            div(style = "font-size: 11px; color: #14532D;", ifelse(is.na(ratio_m), "Ratio Verdes/(F1+F2)", sprintf("Máx: %.1fx (Umbral ≥ 4.0x)", ratio_m)))
+        ),
+        div(style = "background: #EFF6FF; border: 1px solid #BFDBFE; border-radius: 12px; padding: 12px 14px;",
+            div(style = "font-size: 11px; font-weight: 700; color: #1E40AF; text-transform: uppercase;", "Módulos Sesgo Hermanos"),
+            div(style = "font-size: 22px; font-weight: 800; color: #2563EB;", length(mods_sesgo)),
+            div(style = "font-size: 11px; color: #1E3A8A;", paste0("> +20% en S-1: ", txt_mods_sesgo))
+        ),
+        div(style = "background: #FAF5FF; border: 1px solid #E9D5FF; border-radius: 12px; padding: 12px 14px;",
+            div(style = "font-size: 11px; font-weight: 700; color: #6B21A8; text-transform: uppercase;", "Residencia Fase VERDE"),
+            div(style = "font-size: 22px; font-weight: 800; color: #7E22CE;", txt_vel),
+            div(style = "font-size: 11px; color: #581C87;", sub_vel)
+        )
+    )
+  })
+
+  # Gráfico 1: Matriz Presión Stock Verde vs Caída Proyectada
+  output$plot_destrabe_matriz <- renderPlotly({
+    df <- datos_destrabe_filtrados() %>% filter(!is.na(Ratio_Verde), !is.na(Delta_Proy_vs_S1_Pct))
+    shiny::validate(shiny::need(nrow(df) > 0, "No hay datos de conteo de fruta y cosecha S-1 suficientes para esta semana."))
+
+    col_map <- c("Destrabe Nuevo" = "#DC2626", "Cola (ya cosechado)" = "#9333EA", "Sobreproyección" = "#2563EB", "Ámbar" = "#F59E0B", "Normal" = "#10B981")
+    x_max <- max(c(7, max(df$Ratio_Verde, na.rm = TRUE) * 1.12))
+    y_min <- min(c(-45, min(df$Delta_Proy_vs_S1_Pct, na.rm = TRUE) * 1.18))
+    y_max <- max(c(35, max(df$Delta_Proy_vs_S1_Pct, na.rm = TRUE) * 1.2))
+
+    # Alternar posición de etiquetas en puntos cercanos para evitar superposición
+    df <- df %>%
+      arrange(Ratio_Verde, Delta_Proy_vs_S1_Pct) %>%
+      mutate(
+        Grupo_Color = case_when(
+          Subtipo_Alerta == "ROJA_NUEVO"     ~ "Destrabe Nuevo",
+          Subtipo_Alerta == "ROJA_COLA"      ~ "Cola (ya cosechado)",
+          Subtipo_Alerta == "AZUL_SOBREPROY" ~ "Sobreproyección",
+          Subtipo_Alerta == "AMBAR"          ~ "Ámbar",
+          TRUE                               ~ "Normal"
+        )
+      )
+    pos_ciclo <- c("top center", "bottom center", "top left", "bottom right", "top right", "bottom left")
+    df$Text_Pos <- pos_ciclo[((seq_len(nrow(df)) - 1) %% length(pos_ciclo)) + 1]
+
+    plot_ly(df,
+            x = ~Ratio_Verde,
+            y = ~Delta_Proy_vs_S1_Pct,
+            type = "scatter",
+            mode = "markers+text",
+            color = ~Grupo_Color,
+            colors = col_map,
+            marker = list(size = 12, opacity = 0.88, line = list(color = "#FFFFFF", width = 1.2)),
+            text = ~ifelse(Nivel_Alerta %in% c("ROJA", "SOBREPROY") | nrow(df) <= 15, paste0("M", Mod_Base, "-T", Tur_Base), ""),
+            textposition = ~Text_Pos,
+            textfont = list(size = 10, color = "#1E293B"),
+            cliponaxis = FALSE,
+            hoverinfo = "text",
+            hovertext = ~sprintf(
+              "<b>%s</b><br>Estado: %s (Score %d)<br>Ratio Verdes/(F1+F2): %.2fx (Verdes: %.0f/pl | Δ%% Verdes: %s)<br>Proy S: %s kg vs Real S-1: %s kg (%+.1f%%)<br>Error S-1 propio: %s | Hermanos S-1: %s<br>Diagnóstico: %s",
+              Turno_Key, Grupo_Color, Score_Efectivo, Ratio_Verde, coalesce(Verdes_Pl, 0),
+              ifelse(is.na(Delta_Verdes_Conteo), "N/D", sprintf("%+.0f%%", Delta_Verdes_Conteo)),
+              format(round(Kg_Proy_S), big.mark = ","), format(round(Kg_Real_S1), big.mark = ","), Delta_Proy_vs_S1_Pct,
+              ifelse(is.na(Err_S1_Pct), "N/D", sprintf("%+.1f%%", Err_S1_Pct)),
+              ifelse(is.na(Sesgo_Hermanos_S1), "N/D", sprintf("%+.1f%%", Sesgo_Hermanos_S1)),
+              Diagnostico
+            )) %>%
+      layout(
+        xaxis = list(title = "Ratio Verdes / (Fase 1 + Fase 2)", range = c(0, x_max), zeroline = FALSE, gridcolor = "#F1F5F9"),
+        yaxis = list(title = "Δ% Proyección (S) vs Real (S-1)", range = c(y_min, y_max), zeroline = TRUE, zerolinecolor = "#CBD5E1", gridcolor = "#F1F5F9"),
+        shapes = list(
+          list(type = "rect", x0 = 4.0, x1 = x_max, y0 = y_min, y1 = -15,
+               fillcolor = "rgba(220, 38, 38, 0.08)", line = list(color = "rgba(220, 38, 38, 0.35)", dash = "dot")),
+          list(type = "rect", x0 = 0, x1 = 2.5, y0 = 20, y1 = y_max,
+               fillcolor = "rgba(37, 99, 235, 0.08)", line = list(color = "rgba(37, 99, 235, 0.35)", dash = "dot")),
+          list(type = "line", x0 = 4.0, x1 = 4.0, y0 = y_min, y1 = y_max,
+               line = list(color = "#DC2626", dash = "dash", width = 1)),
+          list(type = "line", x0 = 0, x1 = x_max, y0 = -15, y1 = -15,
+               line = list(color = "#EA580C", dash = "dash", width = 1))
+        ),
+        annotations = list(
+          list(x = x_max * 0.97, y = y_min * 0.92, text = "ZONA CRÍTICA DE DESTRABE",
+               showarrow = FALSE, xanchor = "right", font = list(size = 10, color = "#DC2626")),
+          list(x = 0.15, y = y_max * 0.92, text = "ZONA DE SOBREPROYECCIÓN",
+               showarrow = FALSE, xanchor = "left", font = list(size = 10, color = "#2563EB"))
+        ),
+        legend = list(orientation = "h", y = 1.12, x = 0),
+        margin = list(t = 38, r = 18, b = 50, l = 58)
+      ) %>%
+      plotly::config(displayModeBar = FALSE)
+  })
+
+  # Gráfico 2: Semáforo de Sesgo en Turnos Hermanos (Error % en S-1)
+  output$plot_destrabe_hermanos <- renderPlotly({
+    df <- datos_destrabe_filtrados() %>%
+      filter(!is.na(Err_S1_Pct)) %>%
+      arrange(desc(Err_S1_Pct)) %>%
+      head(25)
+    shiny::validate(shiny::need(nrow(df) > 0, "No hay datos de error S-1 (Real vs Proyección) para mostrar."))
+
+    df$Label_Bar <- paste0("M", df$Mod_Base, "-T", df$Tur_Base, " ", substr(df$Var_Base, 1, 6))
+    df$Bar_Color <- ifelse(df$Err_S1_Pct >= 20, "#DC2626", ifelse(df$Err_S1_Pct >= 10, "#F59E0B", ifelse(df$Err_S1_Pct <= -20, "#3B82F6", "#10B981")))
+    x_bar_min <- min(c(0, min(df$Err_S1_Pct, na.rm = TRUE) * 1.18))
+    x_bar_max <- max(c(25, max(df$Err_S1_Pct, na.rm = TRUE) * 1.18))
+
+    plot_ly(df,
+            x = ~Err_S1_Pct,
+            y = ~reorder(Label_Bar, Err_S1_Pct),
+            type = "bar",
+            orientation = "h",
+            marker = list(color = ~Bar_Color),
+            text = ~sprintf("%+.1f%%", Err_S1_Pct),
+            textposition = "outside",
+            textfont = list(size = 10, color = "#334155"),
+            cliponaxis = FALSE,
+            hoverinfo = "text",
+            hovertext = ~sprintf("<b>%s</b><br>Error S-1 (Real vs Proy): %+.1f%%<br>Sesgo Hermanos S-1: %s<br>Real S-1: %s kg",
+                                 Turno_Key, Err_S1_Pct,
+                                 ifelse(is.na(Sesgo_Hermanos_S1), "N/D", sprintf("%+.1f%%", Sesgo_Hermanos_S1)),
+                                 format(round(Kg_Real_S1), big.mark = ","))) %>%
+      layout(
+        xaxis = list(title = "Error % en S-1 ((Real - Proy) / Proy)", range = c(x_bar_min, x_bar_max), gridcolor = "#F1F5F9"),
+        yaxis = list(title = "", tickfont = list(size = 10)),
+        shapes = list(
+          list(type = "line", x0 = 20, x1 = 20, y0 = -0.5, y1 = nrow(df) - 0.5,
+               line = list(color = "#DC2626", dash = "dash", width = 1.2)),
+          list(type = "line", x0 = 0, x1 = 0, y0 = -0.5, y1 = nrow(df) - 0.5,
+               line = list(color = "#64748B", width = 1))
+        ),
+        margin = list(t = 18, r = 38, b = 50, l = 115)
+      ) %>%
+      plotly::config(displayModeBar = FALSE)
+  })
+
+  # Gráfico 3: Evolución de Conteo de Fruta vs Cosecha para el Turno Seleccionado
+  output$plot_destrabe_turno_evol <- renderPlotly({
+    req(input$filtro_turno_destrabe)
+    df_all <- datos_destrabe_reactivo()
+    fila_sel <- df_all %>% filter(Turno_Key == input$filtro_turno_destrabe) %>% slice(1)
+    shiny::validate(shiny::need(nrow(fila_sel) == 1, "Seleccione un turno válido."))
+
+    m_sel <- fila_sel$Mod_Base[1]
+    t_sel <- fila_sel$Tur_Base[1]
+    v_sel <- fila_sel$Var_Base[1]
+
+    # Serie de conteos (ordenada por Sem_Conteo = Semana - 2)
+    df_fr_t <- if (exists("df_conteo_fruta_semanal") && nrow(df_conteo_fruta_semanal) > 0) {
+      df_conteo_fruta_semanal %>%
+        mutate(Mod_Base = as.character(suppressWarnings(as.numeric(sub("\\..*", "", as.character(Módulo))))),
+               Tur_Base = as.character(suppressWarnings(as.numeric(as.character(Turno)))),
+               Var_Base = limpiar_variedad(Variedad)) %>%
+        filter(Mod_Base == m_sel, Tur_Base == t_sel, Var_Base == v_sel) %>%
+        group_by(Semana) %>%
+        summarise(
+          Sem_Conteo = round(mean(Sem_Conteo, na.rm = TRUE)),
+          Verdes     = round(mean(Verdes_Pl, na.rm = TRUE), 1),
+          Fase1      = round(mean(Fase1_Pl, na.rm = TRUE), 1),
+          Fase2      = round(mean(Fase2_Pl, na.rm = TRUE), 1),
+          Crema_Mad  = round(mean(Cremas_Pl + Maduras_Pl, na.rm = TRUE), 1),
+          .groups    = "drop"
+        ) %>%
+        arrange(Semana)
+    } else tibble()
+
+    # Serie de Cosecha Real y Proyección (por Semana de cosecha)
+    df_cos_t <- rv_cosecha() %>%
+      filter(Campaña == 2026) %>%
+      mutate(Mod_Base = as.character(suppressWarnings(as.numeric(sub("\\..*", "", as.character(Módulo))))),
+             Tur_Base = as.character(suppressWarnings(as.numeric(as.character(Turno)))),
+             Var_Base = limpiar_variedad(Variedad)) %>%
+      filter(Mod_Base == m_sel, Tur_Base == t_sel, Var_Base == v_sel, Semana >= 40) %>%
+      group_by(Semana) %>%
+      summarise(Kg_Real = round(sum(`Kg Total`, na.rm = TRUE), 0), .groups = "drop")
+
+    df_proy_t <- df_proyecciones %>%
+      filter(Campaña == 2026) %>%
+      mutate(Mod_Base = as.character(suppressWarnings(as.numeric(sub("\\..*", "", as.character(Módulo))))),
+             Tur_Base = as.character(suppressWarnings(as.numeric(as.character(Turno)))),
+             Var_Base = limpiar_variedad(Variedad)) %>%
+      filter(Mod_Base == m_sel, Tur_Base == t_sel, Var_Base == v_sel, Semana >= 40) %>%
+      group_by(Semana) %>%
+      summarise(Kg_Proy = round(sum(Proyección, na.rm = TRUE), 0), .groups = "drop")
+
+    df_ev <- full_join(df_fr_t, df_proy_t, by = "Semana") %>%
+      full_join(df_cos_t, by = "Semana") %>%
+      arrange(Semana)
+
+    shiny::validate(shiny::need(nrow(df_ev) > 0, "Sin serie histórica reciente para este turno."))
+
+    y1_max <- max(c(50, max(coalesce(df_ev$Fase1, 0) + coalesce(df_ev$Fase2, 0) + coalesce(df_ev$Crema_Mad, 0), na.rm = TRUE) * 1.18))
+    y2_max <- max(c(1000, max(c(df_ev$Kg_Proy, df_ev$Kg_Real), na.rm = TRUE) * 1.18))
+
+    plot_ly(df_ev, x = ~paste0("S", Semana)) %>%
+      add_bars(y = ~Fase1, name = "Fase 1 (pl)", marker = list(color = "#93C5FD")) %>%
+      add_bars(y = ~Fase2, name = "Fase 2 (pl)", marker = list(color = "#60A5FA")) %>%
+      add_bars(y = ~Crema_Mad, name = "Crema+Madura (pl)", marker = list(color = "#2563EB")) %>%
+      add_trace(y = ~Kg_Proy, name = "Kg Proy", type = "scatter", mode = "lines+markers",
+                yaxis = "y2", line = list(color = "#F59E0B", dash = "dot", width = 2),
+                marker = list(color = "#F59E0B", size = 6)) %>%
+      add_trace(y = ~Kg_Real, name = "Kg Real", type = "scatter", mode = "lines+markers",
+                yaxis = "y2", line = list(color = "#DC2626", width = 2.5),
+                marker = list(color = "#DC2626", size = 7)) %>%
+      layout(
+        barmode = "stack",
+        xaxis = list(title = paste0("Semana — ", input$filtro_turno_destrabe)),
+        yaxis = list(title = "Bayas/planta (Conteo S-2)", range = c(0, y1_max), gridcolor = "#F1F5F9"),
+        yaxis2 = list(title = "Kilos (Real vs Proy)", range = c(0, y2_max), overlaying = "y", side = "right", showgrid = FALSE),
+        legend = list(orientation = "h", y = 1.15, x = 0, font = list(size = 10)),
+        margin = list(t = 48, r = 62, b = 55, l = 55)
+      ) %>%
+      plotly::config(displayModeBar = FALSE)
+  })
+
+  # Gráfico 4A: Aceleración de Maduración (Días) + Temperatura Promedio (F7/F9) en eje secundario nativo
+  output$plot_destrabe_maduracion <- renderPlotly({
+    req(input$filtro_turno_destrabe)
+    df_all <- datos_destrabe_reactivo()
+    fila_sel <- df_all %>% filter(Turno_Key == input$filtro_turno_destrabe) %>% slice(1)
+    shiny::validate(shiny::need(nrow(fila_sel) == 1, "Seleccione un turno válido."))
+
+    m_sel    <- fila_sel$Mod_Base[1]
+    fase_sel <- if (!is.null(input$filtro_fase_maduracion_destrabe)) input$filtro_fase_maduracion_destrabe else "VERDE_F1"
+    zona_cl  <- if (suppressWarnings(as.numeric(m_sel)) %in% c(1, 2, 3, 4, 5, 13, 14)) "Filtrado 7" else "Filtrado 9"
+
+    df_t_zona <- if (exists("df_clima_semanal") && nrow(df_clima_semanal) > 0) {
+      df_clima_semanal %>%
+        filter(Zona == zona_cl, Variable == "Temperatura promedio") %>%
+        select(Semana, T_Prom = Valor)
+    } else tibble(Semana = numeric(), T_Prom = numeric())
+
+    df_m_raw <- if (exists("df_curvas_maduracion") && nrow(df_curvas_maduracion) > 0) {
+      df_curvas_maduracion %>%
+        filter(Campaign == 2026, as.character(module) == as.character(m_sel)) %>%
+        mutate(st_norm = toupper(trimws(as.character(state)))) %>%
+        filter(st_norm %in% c("VERDE", "INICIO FASE 1")) %>%
+        group_by(trial_start_week, st_norm) %>%
+        summarise(dias = round(mean(sojourn_days, na.rm = TRUE), 1), .groups = "drop") %>%
+        tidyr::pivot_wider(names_from = st_norm, values_from = dias) %>%
+        arrange(trial_start_week) %>%
+        mutate(
+          VERDE    = if ("VERDE" %in% names(.)) VERDE else NA_real_,
+          FASE1    = if ("INICIO FASE 1" %in% names(.)) `INICIO FASE 1` else NA_real_,
+          VERDE_F1 = ifelse(!is.na(VERDE) & !is.na(FASE1), round(VERDE + FASE1, 1), NA_real_)
+        ) %>%
+        rowwise() %>%
+        mutate(
+          T_Ventana = if (nrow(df_t_zona) > 0) {
+            vals_t <- df_t_zona$T_Prom[df_t_zona$Semana %in% (trial_start_week + 1):(trial_start_week + 3)]
+            if (length(vals_t) > 0) round(mean(vals_t, na.rm = TRUE), 1) else NA_real_
+          } else NA_real_
+        ) %>%
+        ungroup()
+    } else tibble()
+
+    shiny::validate(shiny::need(nrow(df_m_raw) >= 2, paste0("Sin curvas de maduración 2026 suficientes para Módulo ", m_sel, ".")))
+
+    df_plot_c <- if (fase_sel == "TODAS") df_m_raw else df_m_raw %>% filter(!is.na(.data[[fase_sel]]))
+    shiny::validate(shiny::need(nrow(df_plot_c) >= 2, "Sin datos suficientes para la fase seleccionada."))
+
+    t_vals_ok <- df_plot_c$T_Ventana[!is.na(df_plot_c$T_Ventana)]
+    t_range   <- if (length(t_vals_ok) >= 2) c(floor(min(t_vals_ok) - 1), ceiling(max(t_vals_ok) + 1)) else c(20, 28)
+
+    if (fase_sel == "TODAS") {
+      dias_max <- max(c(15, max(c(df_plot_c$VERDE, df_plot_c$FASE1, df_plot_c$VERDE_F1), na.rm = TRUE) * 1.25))
+      p <- plot_ly(df_plot_c, x = ~paste0("S", trial_start_week)) %>%
+        add_trace(y = ~VERDE, name = "Verde", type = "scatter", mode = "lines+markers",
+                  line = list(color = "#16A34A", width = 2), marker = list(color = "#16A34A", size = 5),
+                  hovertemplate = "<b>%{x}</b><br>Verde: %{y:.1f} d<extra></extra>") %>%
+        add_trace(y = ~FASE1, name = "Fase 1", type = "scatter", mode = "lines+markers",
+                  line = list(color = "#2563EB", width = 2), marker = list(color = "#2563EB", size = 5),
+                  hovertemplate = "<b>%{x}</b><br>Fase 1: %{y:.1f} d<extra></extra>") %>%
+        add_trace(y = ~VERDE_F1, name = "Verde + F1", type = "scatter", mode = "lines+markers+text",
+                  text = ~ifelse(!is.na(VERDE_F1), sprintf("%.1fd", VERDE_F1), ""), textposition = "top center",
+                  textfont = list(size = 8.5, color = "#581C87"), cliponaxis = FALSE,
+                  line = list(color = "#7E22CE", width = 2.2), marker = list(color = "#7E22CE", size = 6),
+                  hovertemplate = "<b>%{x}</b><br>Verde + F1: %{y:.1f} d<extra></extra>")
+      if (length(t_vals_ok) >= 2) {
+        p <- p %>%
+          add_trace(y = ~T_Ventana, name = paste0("T° Prom (", zona_cl, ")"), type = "scatter", mode = "lines+markers",
+                    yaxis = "y2", line = list(color = "#EA580C", dash = "dot", width = 2.2),
+                    marker = list(color = "#EA580C", size = 6, symbol = "diamond"),
+                    hovertemplate = paste0("<b>%{x}</b><br>T° Ventana (", zona_cl, "): %{y:.1f} °C<extra></extra>"))
+      }
+      p %>%
+        layout(
+          xaxis = list(title = ""),
+          yaxis = list(title = paste0("Días (M", m_sel, ")"), range = c(0, dias_max), gridcolor = "#F1F5F9"),
+          yaxis2 = list(title = paste0("T° (", zona_cl, ")"), overlaying = "y", side = "right",
+                        range = t_range, showgrid = FALSE,
+                        titlefont = list(color = "#EA580C", size = 10.5),
+                        tickfont = list(color = "#EA580C", size = 9.5)),
+          legend = list(orientation = "h", y = 1.22, x = 0, font = list(size = 9.5)),
+          margin = list(t = 34, r = 56, b = 28, l = 55)
+        ) %>%
+        plotly::config(displayModeBar = FALSE)
+    } else {
+      lbl_y <- switch(fase_sel,
+                      "VERDE"    = paste0("Días VERDE (M", m_sel, ")"),
+                      "FASE1"    = paste0("Días FASE 1 (M", m_sel, ")"),
+                      "VERDE_F1" = paste0("Días VERDE+F1 (M", m_sel, ")"))
+      col_ln <- switch(fase_sel, "VERDE" = "#16A34A", "FASE1" = "#2563EB", "VERDE_F1" = "#7E22CE")
+      umbral_ref <- switch(fase_sel, "VERDE" = 10, "FASE1" = 12, "VERDE_F1" = 22)
+
+      df_plot_c$val_plot <- df_plot_c[[fase_sel]]
+      dias_max <- max(c(umbral_ref + 4, max(df_plot_c$val_plot, na.rm = TRUE) * 1.32))
+
+      p <- plot_ly(df_plot_c, x = ~paste0("S", trial_start_week)) %>%
+        add_trace(y = ~val_plot, name = lbl_y, type = "scatter", mode = "lines+markers+text",
+                  text = ~sprintf("%.1fd", val_plot), textposition = "top center",
+                  textfont = list(size = 9, color = col_ln), cliponaxis = FALSE,
+                  line = list(color = col_ln, width = 2.5), marker = list(color = col_ln, size = 6),
+                  hovertemplate = "<b>%{x}</b><br>Duración: %{y:.1f} d<extra></extra>")
+      if (length(t_vals_ok) >= 2) {
+        p <- p %>%
+          add_trace(y = ~T_Ventana, name = paste0("T° Prom (", zona_cl, ")"), type = "scatter", mode = "lines+markers",
+                    yaxis = "y2", line = list(color = "#EA580C", dash = "dot", width = 2.2),
+                    marker = list(color = "#EA580C", size = 6, symbol = "diamond"),
+                    hovertemplate = paste0("<b>%{x}</b><br>T° Ventana (", zona_cl, "): %{y:.1f} °C<extra></extra>"))
+      }
+      p %>%
+        layout(
+          xaxis = list(title = ""),
+          yaxis = list(title = lbl_y, range = c(0, dias_max), gridcolor = "#F1F5F9"),
+          yaxis2 = list(title = paste0("T° (", zona_cl, ")"), overlaying = "y", side = "right",
+                        range = t_range, showgrid = FALSE,
+                        titlefont = list(color = "#EA580C", size = 10.5),
+                        tickfont = list(color = "#EA580C", size = 9.5)),
+          shapes = list(list(type = "line", x0 = 0, x1 = nrow(df_plot_c) - 1, y0 = umbral_ref, y1 = umbral_ref,
+                             line = list(color = "#DC2626", dash = "dash", width = 1))),
+          legend = list(orientation = "h", y = 1.22, x = 0, font = list(size = 9.5)),
+          margin = list(t = 34, r = 56, b = 28, l = 58)
+        ) %>%
+        plotly::config(displayModeBar = FALSE)
+    }
+  })
+
+  # Gráfico 4B: Comparativo Re-Forecast del Turno (Real S-1, Proy Oficial, Re-Forecast, Real Actual)
+  output$plot_destrabe_reforecast <- renderPlotly({
+    req(input$filtro_turno_destrabe)
+    df_all <- datos_destrabe_reactivo()
+    fila_sel <- df_all %>% filter(Turno_Key == input$filtro_turno_destrabe) %>% slice(1)
+    shiny::validate(shiny::need(nrow(fila_sel) == 1, ""))
+
+    df_bar <- tibble(
+      Concepto = factor(c("Real S-1", "Proy Oficial (S-2)", "Re-Forecast (S-1)", "Real Actual S"),
+                        levels = c("Real S-1", "Proy Oficial (S-2)", "Re-Forecast (S-1)", "Real Actual S")),
+      Kg = c(coalesce(fila_sel$Kg_Real_S1[1], 0),
+             coalesce(fila_sel$Kg_Proy_S[1], 0),
+             coalesce(fila_sel$Kg_Reforecast_1[1], 0),
+             coalesce(fila_sel$Kg_Real_S[1], 0)),
+      Color = c("#64748B", "#F59E0B", "#2563EB", "#DC2626")
+    )
+    kg_bar_max <- max(c(1000, max(df_bar$Kg, na.rm = TRUE) * 1.32))
+
+    plot_ly(df_bar, x = ~Concepto, y = ~Kg, type = "bar",
+            marker = list(color = ~Color),
+            text = ~format(round(Kg), big.mark = ","), textposition = "outside",
+            textfont = list(size = 10.5, color = "#1E293B"),
+            cliponaxis = FALSE,
+            showlegend = FALSE) %>%
+      layout(
+        xaxis = list(title = ""),
+        yaxis = list(title = "Kg Turno", range = c(0, kg_bar_max), gridcolor = "#F1F5F9"),
+        margin = list(t = 16, r = 18, b = 32, l = 58)
+      ) %>%
+      plotly::config(displayModeBar = FALSE)
+  })
+
+  # Tabla DT de Alertas de Destrabe
+  output$tabla_alertas_destrabe <- renderDT({
+    df <- datos_destrabe_filtrados()
+    shiny::validate(shiny::need(nrow(df) > 0, "Sin turnos para los filtros seleccionados."))
+
+    badge_alerta <- case_when(
+      df$Subtipo_Alerta == "ROJA_NUEVO"     ~ "<span style='background:#FEE2E2;color:#DC2626;font-weight:700;padding:2px 8px;border-radius:10px;font-size:11px;white-space:nowrap;'>ROJA • NUEVO</span>",
+      df$Subtipo_Alerta == "ROJA_COLA"      ~ "<span style='background:#F3E8FF;color:#7E22CE;font-weight:700;padding:2px 8px;border-radius:10px;font-size:11px;white-space:nowrap;'>ROJA • COLA</span>",
+      df$Subtipo_Alerta == "AZUL_SOBREPROY" ~ "<span style='background:#DBEAFE;color:#1D4ED8;font-weight:700;padding:2px 8px;border-radius:10px;font-size:11px;white-space:nowrap;'>AZUL • SOBREPROY</span>",
+      df$Subtipo_Alerta == "AMBAR"          ~ "<span style='background:#FEF3C7;color:#D97706;font-weight:700;padding:2px 8px;border-radius:10px;font-size:11px;'>ÁMBAR</span>",
+      TRUE                                  ~ "<span style='background:#DCFCE7;color:#15803D;font-weight:700;padding:2px 8px;border-radius:10px;font-size:11px;'>NORMAL</span>"
+    )
+
+    df_show <- tibble(
+      Alerta             = badge_alerta,
+      Score              = df$Score_Efectivo,
+      Turno              = df$Turno_Key,
+      `Real S-1 (kg)`    = format(round(df$Kg_Real_S1), big.mark = ","),
+      `Proy S (kg)`      = format(round(df$Kg_Proy_S), big.mark = ","),
+      `Δ% Proy vs S-1`   = ifelse(is.na(df$Delta_Proy_vs_S1_Pct), "—", sprintf("%+.1f%%", df$Delta_Proy_vs_S1_Pct)),
+      `Err S-1`          = ifelse(is.na(df$Err_S1_Pct), "—", sprintf("%+.1f%%", df$Err_S1_Pct)),
+      `Verdes/pl`        = ifelse(is.na(df$Verdes_Pl), "—", sprintf("%.1f", df$Verdes_Pl)),
+      `Δ% Verdes`        = ifelse(is.na(df$Delta_Verdes_Conteo), "—", sprintf("%+.0f%%", df$Delta_Verdes_Conteo)),
+      `Ratio V/(F1+F2)`  = ifelse(is.na(df$Ratio_Verde), "—", sprintf("%.2fx", df$Ratio_Verde)),
+      `Hermanos S-1`     = ifelse(is.na(df$Sesgo_Hermanos_S1), "—", sprintf("%+.1f%%", df$Sesgo_Hermanos_S1)),
+      `Δ% Conteo F1-Ma`  = ifelse(is.na(df$Delta_Avanz_Conteo), "—", sprintf("%+.1f%%", df$Delta_Avanz_Conteo)),
+      `Re-Forecast S1`   = ifelse(is.na(df$Kg_Reforecast_1), "—", format(round(df$Kg_Reforecast_1), big.mark = ",")),
+      Diagnóstico        = df$Diagnostico
+    )
+
+    datatable(df_show, escape = FALSE, rownames = FALSE, selection = "single",
+              options = list(pageLength = 15, scrollX = TRUE, dom = "ftp",
+                             order = list(list(1, "desc")),
+                             language = list(search = "Buscar turno:", paginate = list(previous = "‹", `next` = "›"))))
+  })
+
+  output$btn_descarga_destrabe_excel <- downloadHandler(
+    filename = function() {
+      sprintf("Alertas_Destrabe_Semana%s_%s.xlsx", input$filtro_semana, format(Sys.Date(), "%Y%m%d"))
+    },
+    content = function(file) {
+      df <- datos_destrabe_filtrados()
       req(!is.null(df) && nrow(df) > 0)
       writexl::write_xlsx(df, file)
     }

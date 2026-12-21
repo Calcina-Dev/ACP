@@ -1,0 +1,7 @@
+source('d:/ACP/conteo/programaciones_engine.R')
+prog <- cargar_o_sincronizar_programaciones()
+cat('Row count prog:', nrow(prog), '\n')
+cat('Prog cols:\n')
+print(names(prog))
+cat('Head prog:\n')
+print(head(prog))

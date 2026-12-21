@@ -1,0 +1,592 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <title>ACP Dashboard General — Gerencia (Rust)</title>
+  <link rel="stylesheet" href="css/styles.css" />
+  <link rel="stylesheet" href="css/rust_additions.css" />
+  <link rel="stylesheet" href="css/maplibre-gl.css" />
+  <script src="js/maplibre-gl.js"></script>
+  <script src="js/plotly.min.js"></script>
+  <script src="js/html2canvas.min.js"></script>
+  <script src="js/acp_maplibre.js"></script>
+</head>
+<body>
+  <!-- Splash Screen Ejecutivo -->
+  <div id="acp-splash" class="acp-splash-overlay">
+    <img id="acp-splash-logo" src="assets/logo_cerro_prieto.png" class="acp-splash-logo" alt="Agrícola Cerro Prieto" />
+    <div id="acp-splash-meta" class="acp-splash-meta">
+      <div class="acp-splash-title">ACP Dashboard Gerencial (Rust)</div>
+      <div class="acp-splash-bar"></div>
+      <div class="acp-splash-sub">Cargando datos maestros y mapa satelital WebGL...</div>
+    </div>
+  </div>
+
+  <!-- Sidebar Deslizable + Backdrop -->
+  <div id="acp-sb-backdrop" class="acp-sidebar-backdrop" onclick="acpToggleSidebar(false)"></div>
+  <aside id="acp-sb-drawer" class="acp-sidebar-drawer">
+    <div class="acp-sb-header">
+      <div style="display:flex;align-items:center;gap:10px;">
+        <img src="assets/logo_cerro_prieto.png" style="height:32px;width:auto;border-radius:5px;" alt="ACP" />
+        <div>
+          <div style="font-size:13.5px;font-weight:700;color:#0F172A;line-height:1.2;">ACP Analytics</div>
+          <div style="font-size:11px;color:#64748B;">Motor Rust · Tauri v2</div>
+        </div>
+      </div>
+      <button type="button" class="btn-ghost-acp" style="padding:4px 8px;font-size:12px;" onclick="acpToggleSidebar(false)">✕</button>
+    </div>
+    <div class="acp-sb-section-label">Módulos Principales</div>
+    <button type="button" class="acp-sb-item is-active" data-sec="dashboard" onclick="acpSelectSection('dashboard')">
+      <div>
+        <div>Dashboard</div>
+        <div class="acp-sb-sub">Mapa KMZ, Fenología, Escenarios, Destrabe</div>
+      </div>
+      <span style="font-size:11px;color:#64748B;">4 vistas</span>
+    </button>
+    <button type="button" class="acp-sb-item" data-sec="evaluaciones" onclick="acpSelectSection('evaluaciones')">
+      <div>
+        <div>Evaluaciones</div>
+        <div class="acp-sb-sub">Conteo: Jornales, Plantas, Cumplimiento</div>
+      </div>
+      <span style="font-size:11px;padding:2px 7px;border-radius:99px;background:#EFF6FF;color:#1D4ED8;font-weight:600;">Conteo</span>
+    </button>
+    <div style="margin-top:auto;padding-top:12px;border-top:1px solid #E2E8F0;font-size:11px;color:#94A3B8;">
+      Campaña 2026 · Solo Lectura · Motor Rust + WebGL
+    </div>
+  </aside>
+
+  <!-- Botón hamburguesa flotante al hacer scroll -->
+  <button type="button" id="acp-floating-hb" class="acp-floating-hb" title="Abrir menú de navegación" onclick="acpToggleSidebar()">
+    <span class="acp-hb-line"></span>
+    <span class="acp-hb-line"></span>
+    <span class="acp-hb-line"></span>
+  </button>
+
+  <!-- Encabezado Ejecutivo Fijo -->
+  <header class="acp-header">
+    <div class="acp-header-inner">
+      <div class="acp-brand">
+        <button type="button" id="acp-hb-btn" class="acp-hamburger-btn" title="Abrir menú de navegación" onclick="acpToggleSidebar()">
+          <span class="acp-hb-line"></span>
+          <span class="acp-hb-line"></span>
+          <span class="acp-hb-line"></span>
+        </button>
+        <img id="acp-header-logo" src="assets/logo_cerro_prieto.png" class="company-header-logo" alt="Agrícola Cerro Prieto" />
+        <div class="acp-brand-divider"></div>
+        <div>
+          <h1>Dashboard General de Operaciones &amp; Proyecciones</h1>
+          <p id="acp-header-sub">Agrícola Cerro Prieto · Campaña 2026 · Módulos desagregados (9.1–14.2) · Motor Rust</p>
+        </div>
+      </div>
+      <div class="acp-header-meta">
+        <div class="status-pill tabular">
+          <span class="status-dot"></span>
+          <span id="acp-status-pill">Cargando motor Rust...</span>
+        </div>
+        <button id="btn-export-excel" type="button" class="btn-primary-acp">Exportar Excel</button>
+        <button id="btn-export-png" type="button" class="btn-ghost-acp" style="font-weight:600;" title="Capturar vista actual como imagen PNG en Descargas">📷 PNG</button>
+        <button id="btn-sync-sheets" type="button" class="btn-ghost-acp" style="font-weight:600;" title="Sincronizar Ruta de Cosecha en vivo desde Google Sheets">🗺 Sheets</button>
+        <button id="btn-sync-drive" type="button" class="btn-ghost-acp" style="font-weight:600;" title="Descargar última versión desde Google Drive (con caché offline)">☁ Drive</button>
+        <button id="btn-reload-data" type="button" class="btn-ghost-acp" style="font-weight:600;" title="Recargar Data Maestra, escenarios (R y Rust) y Ruta Sheets">↻ Actualizar</button>
+      </div>
+    </div>
+  </header>
+
+  <main class="acp-main">
+    <!-- Barra Global de Filtros en Cascada -->
+    <section id="filter-dock" class="filter-dock">
+      <div class="filter-dock-top">
+        <div class="filter-dock-title">
+          <span>Filtros Globales en Cascada</span>
+          <span id="badge-alcance" class="status-pill tabular" style="font-size:11.5px;padding:3px 9px;">Cargando...</span>
+        </div>
+        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+          <button id="btn-toggle-filters-mobile" type="button" class="btn-ghost-acp rust-mobile-filter-toggle">Filtros ▾</button>
+          <button id="btn-abrir-modal-agrupar" type="button" class="btn-ghost-acp" style="display:inline-flex;align-items:center;gap:6px;font-weight:600;">
+            <span>Agrupar por Dimensiones</span>
+            <span id="badge-agrupar-count" style="background:#EFF6FF;color:#1D4ED8;border:1px solid #BFDBFE;border-radius:999px;padding:1px 7px;font-size:11px;font-weight:700;">1/6</span>
+          </button>
+          <button id="btn-limpiar-filtros" type="button" class="btn-ghost-acp">Limpiar filtros</button>
+        </div>
+      </div>
+      <div class="filter-grid">
+        <div class="rust-field">
+          <label for="f-semana">Semana ISO (2026)</label>
+          <select id="f-semana" class="rust-select"></select>
+        </div>
+        <div class="rust-field">
+          <label>Programa Comercial</label>
+          <div id="ms-programas" class="ms-wrap"></div>
+        </div>
+        <div class="rust-field">
+          <label>Módulo (Desagregado)</label>
+          <div id="ms-modulos" class="ms-wrap"></div>
+        </div>
+        <div class="rust-field">
+          <label>Turno</label>
+          <div id="ms-turnos" class="ms-wrap"></div>
+        </div>
+        <div class="rust-field">
+          <label>Válvula</label>
+          <div id="ms-valvulas" class="ms-wrap"></div>
+        </div>
+        <div class="rust-field">
+          <label>Variedad</label>
+          <div id="ms-variedades" class="ms-wrap"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- SECCIÓN 1: DASHBOARD -->
+    <section id="sec-dashboard">
+      <nav class="rust-tabs" role="tablist">
+        <button type="button" class="rust-tab-btn is-active" data-tab="resumen">Resumen &amp; Mapa KMZ</button>
+        <button type="button" class="rust-tab-btn" data-tab="fenologia">Rendimiento y Fenología</button>
+        <button type="button" class="rust-tab-btn" data-tab="comparativo">Resumen &amp; Comparativo de Escenarios</button>
+        <button type="button" class="rust-tab-btn" data-tab="destrabe">Alertas de Destrabe</button>
+      </nav>
+
+      <!-- TAB 1: RESUMEN & MAPA KMZ -->
+      <div id="tab-resumen" class="rust-tab-panel is-active">
+        <!-- Tira Única de 3 KPIs Ejecutivos -->
+        <div id="kpi-strip-resumen" class="kpi-grid" style="grid-template-columns:repeat(3,minmax(0,1fr));margin-bottom:16px;"></div>
+
+        <!-- Mapa KMZ (8 cols) + Panel Inspección & Curva (4 cols) -->
+        <div class="rust-grid-12">
+          <div class="surface-card" style="margin-bottom:0;">
+            <div class="card-head">
+              <div>
+                <h2 class="card-title">Mapa Satelital KMZ — Ruta de Cosecha &amp; Evaluaciones</h2>
+                <p class="card-subtitle">Alterna entre Ruta Real y Ruta Proyectada (Lun–Sáb) · Haz clic en una válvula para inspeccionar</p>
+              </div>
+              <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+                <div id="seg-modo-ruta" class="rust-seg">
+                  <button type="button" data-val="real" class="is-active">Ruta Real</button>
+                  <button type="button" data-val="proyectada">Ruta Proyectada</button>
+                </div>
+                <select id="sel-escenario-proy" class="rust-select" style="width:215px;display:none;" title="Escenario proyectado (por defecto el último ajuste)"></select>
+                <div id="seg-pasada" class="rust-seg">
+                  <button type="button" data-val="1" class="is-active">1ª Pasada</button>
+                  <button type="button" data-val="2">2ª Pasada</button>
+                </div>
+                <select id="sel-mapa-capa" class="rust-select" style="width:235px;">
+                  <option value="ruta_dia">Ruta por Día (Lun–Sáb)</option>
+                  <option value="real_kgha">Cosecha Real SAP × Ruta (Kg/ha)</option>
+                  <option value="acum_kgha">Rendimiento Acumulado (Kg/ha)</option>
+                  <option value="avance_ruta">Avance Físico Ruta (%)</option>
+                  <option value="destrabe_score">Alertas de Destrabe (Score 0–100)</option>
+                  <option value="proy_kgha">Proyección Semanal (Kg/ha)</option>
+                  <option value="conteo_floral">Conteo Floral (Botón+Flor/pl)</option>
+                  <option value="conteo_fruto">Conteo Fruto Total (Frutos/pl)</option>
+                  <option value="frec_dias">Frecuencia de Cosecha (Días)</option>
+                  <option value="maduracion_dias">Días de Maduración</option>
+                  <option value="temp_media">Temperatura Media (°C F7/F9)</option>
+                  <option value="temp_anomalia">Anomalía Térmica (Δ°C F7/F9)</option>
+                </select>
+              </div>
+            </div>
+
+            <!-- Badges oficiales por día (clic para filtrar solo ese día) -->
+            <div id="barra-dias-mapa" style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px;align-items:center;"></div>
+            <!-- Comparativo del día seleccionado (Real Campo/SAP vs Proyectado) -->
+            <div id="dia-comparativo-strip" style="display:none;margin-bottom:10px;"></div>
+
+            <!-- Contenedor MapLibre WebGL -->
+            <div id="acp-maplibre-wrap" style="position:relative;width:100%;height:485px;border-radius:10px;overflow:hidden;border:1px solid #E2E8F0;background:#F1F5F9;">
+              <div id="acp-maplibre-el" style="width:100%;height:100%;"></div>
+              <div id="acp-ml-tooltip" class="kmz-tooltip"></div>
+              <div class="kmz-controls" style="align-items:center;">
+                <button type="button" id="btn-ml-sat" class="kmz-btn" onclick="acpToggleSatelite()">Satélite</button>
+                <button type="button" id="btn-ml-mods" class="kmz-btn" onclick="acpToggleModulos()">Módulos</button>
+                <div style="display:inline-flex;align-items:center;gap:3px;background:rgba(255,255,255,0.94);border:1px solid #E2E8F0;border-radius:8px;padding:2px 5px;box-shadow:0 1px 2px rgba(15,23,42,0.05);">
+                  <button type="button" class="kmz-btn" style="border:none;box-shadow:none;padding:2px 6px;" onclick="acpStepBearing(-5)">−5°</button>
+                  <input id="ml-deg-input" type="number" min="0" max="360" step="1" value="57"
+                         onchange="acpSetBearing(this.value)"
+                         style="width:46px;text-align:center;border:none;background:transparent;font-size:12px;font-weight:700;color:#0F172A;font-variant-numeric:tabular-nums;outline:none;" />
+                  <span style="font-size:11px;color:#64748B;margin-left:-4px;margin-right:2px;">°</span>
+                  <button type="button" class="kmz-btn" style="border:none;box-shadow:none;padding:2px 6px;" onclick="acpStepBearing(5)">+5°</button>
+                </div>
+                <button type="button" class="kmz-btn" onclick="acpRecenterMap()">Centrar</button>
+                <button type="button" id="btn-ml-fs" class="kmz-btn" onclick="acpToggleFullscreen()">Pantalla completa</button>
+              </div>
+              <div id="acp-ml-legend" class="kmz-legend" style="left:auto;right:12px;bottom:12px;"></div>
+            </div>
+
+            <div class="benchmark-strip">
+              <span id="acp-rust-bench"><strong>Motor Rust + WebGL MapLibre:</strong> cargando...</span>
+              <span id="acp-ml-bench">Render WebGL: <strong>listo</strong></span>
+            </div>
+          </div>
+
+          <!-- Columna Derecha: Escenarios / Válvula Clickeada + Mini Curva -->
+          <div>
+            <div class="surface-card" style="margin-bottom:14px;">
+              <div class="card-head" style="margin-bottom:8px;">
+                <div>
+                  <h2 id="titulo-panel-derecho" class="card-title">Escenarios de Ajuste</h2>
+                  <p id="subtitulo-panel-derecho" class="card-subtitle">Clic en un escenario para proyectar su ruta · Clic en una válvula para detalle</p>
+                </div>
+                <button id="btn-volver-global" type="button" class="btn-ghost-acp" style="display:none;">← Ver escenarios</button>
+              </div>
+              <div id="panel-inspeccion-valvula"></div>
+            </div>
+
+            <div class="surface-card" style="margin-bottom:0;">
+              <div class="card-head" style="margin-bottom:6px;">
+                <div>
+                  <h2 class="card-title">Tendencia Semanal (Últimas 10 Semanas)</h2>
+                  <p class="card-subtitle">Proyección Oficial vs Cosecha Real vs Último Ajuste (t)</p>
+                </div>
+              </div>
+              <div id="plot-mini-curva" style="width:100%;height:235px;"></div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- TAB 2: RENDIMIENTO Y FENOLOGÍA -->
+      <div id="tab-fenologia" class="rust-tab-panel">
+        <div id="kpi-strip-feno" class="kpi-grid" style="grid-template-columns:repeat(4,minmax(0,1fr));margin-bottom:14px;"></div>
+
+        <div class="rust-grid-12" style="margin-bottom:14px;">
+          <div class="surface-card" style="margin-bottom:0;">
+            <div class="card-head">
+              <div>
+                <h2 class="card-title">Evolución de Rendimiento, Conteo Floral y Clima</h2>
+                <p id="feno-evol-sub" class="card-subtitle">Conteo desplazado por días de maduración · Doble eje</p>
+              </div>
+              <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+                <div id="seg-feno-unidad" class="rust-seg">
+                  <button type="button" data-val="kg">Kg (t)</button>
+                  <button type="button" data-val="kgha" class="is-active">Kg/ha</button>
+                </div>
+              </div>
+            </div>
+            <div id="feno-capas-bar" class="rust-pill-row" style="margin-bottom:8px;">
+              <button type="button" class="rust-chip-toggle is-active" data-capa="rend">Real &amp; Ajuste</button>
+              <button type="button" class="rust-chip-toggle is-active" data-capa="proy">Proyección</button>
+              <button type="button" class="rust-chip-toggle is-active" data-capa="flor">Conteo Floral</button>
+              <button type="button" class="rust-chip-toggle" data-capa="fruto">Conteo Fruto</button>
+              <button type="button" class="rust-chip-toggle" data-capa="freq">Frecuencia</button>
+              <button type="button" class="rust-chip-toggle" data-capa="temp">Temp. Media</button>
+            </div>
+            <div id="plot-feno-historico" style="width:100%;height:395px;"></div>
+          </div>
+
+          <div class="surface-card" style="margin-bottom:0;">
+            <div class="card-head">
+              <div>
+                <h2 class="card-title">Distribución Diaria (Lun–Sáb)</h2>
+                <p class="card-subtitle">Participación por día en la semana seleccionada</p>
+              </div>
+            </div>
+            <div id="plot-dona-dias" style="width:100%;height:425px;"></div>
+          </div>
+        </div>
+
+        <div class="rust-grid-6-6">
+          <div class="surface-card" style="margin-bottom:0;">
+            <div class="card-head" style="gap:10px;">
+              <div>
+                <h2 class="card-title">Mapa de Calor Operativo (Últ. 12 Sem.)</h2>
+                <p class="card-subtitle">Módulos 1..14.2 · Claro = bajo, Intenso = alto</p>
+              </div>
+              <select id="sel-hm-metrica" class="rust-select" style="width:215px;">
+                <option value="rendimiento">Rendimiento Real (Kg/ha)</option>
+                <option value="frecuencia">Frecuencia de Cosecha (Días)</option>
+                <option value="floral">Conteo Floral (org/pl)</option>
+                <option value="fruto">Conteo Fruto (frutos/pl)</option>
+              </select>
+            </div>
+            <div id="hm-evaluaciones-modulo" style="width:100%;height:370px;"></div>
+          </div>
+
+          <div class="surface-card" style="margin-bottom:0;">
+            <div class="card-head" style="gap:10px;">
+              <div>
+                <h2 class="card-title">Mapa de Calor de Temperaturas (Últ. 12 Sem.)</h2>
+                <p class="card-subtitle">Escala en °C · Estaciones F7 y F9</p>
+              </div>
+              <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
+                <select id="sel-clima-zona" class="rust-select" style="width:118px;">
+                  <option value="Filtrado 9">Filtrado 9</option>
+                  <option value="Filtrado 7">Filtrado 7</option>
+                </select>
+                <div id="seg-clima-modo" class="rust-seg">
+                  <button type="button" data-val="valor">°C Obs.</button>
+                  <button type="button" data-val="delta" class="is-active">Δ °C Hist.</button>
+                </div>
+              </div>
+            </div>
+            <div id="hm-clima-estacion" style="width:100%;height:370px;"></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- TAB 3: RESUMEN & COMPARATIVO DE ESCENARIOS -->
+      <div id="tab-comparativo" class="rust-tab-panel">
+        <div class="surface-card" style="margin-bottom:14px;padding:12px 16px;">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;">
+            <span style="font-size:12.5px;font-weight:700;color:#0F172A;">Agrupar Resumen por Dimensiones:</span>
+            <div id="esc-groupby-bar" class="rust-pill-row">
+              <button type="button" class="rust-chip-toggle is-active" data-dim="Programa">Programa Comercial</button>
+              <button type="button" class="rust-chip-toggle" data-dim="Breeder">Breeder</button>
+              <button type="button" class="rust-chip-toggle" data-dim="Modulo">Módulo</button>
+              <button type="button" class="rust-chip-toggle" data-dim="Turno">Turno</button>
+              <button type="button" class="rust-chip-toggle" data-dim="Variedad">Variedad</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="rust-grid-6-6" style="margin-bottom:14px;">
+          <div class="surface-card" style="margin-bottom:0;">
+            <div class="card-head">
+              <div>
+                <h2 class="card-title">Comparativo: Cada Escenario de Ajuste vs Real vs Proyección</h2>
+                <p class="card-subtitle">Todos los ajustes guardados en la semana seleccionada frente al Real y Proyección (t)</p>
+              </div>
+            </div>
+            <div id="plot-escenarios-vs-real" style="width:100%;height:330px;"></div>
+          </div>
+
+          <div class="surface-card" style="margin-bottom:0;">
+            <div class="card-head">
+              <div>
+                <h2 id="titulo-resumen-agrupado" class="card-title">Resumen Agrupado</h2>
+                <p id="subtitulo-resumen-agrupado" class="card-subtitle">Proyección Oficial vs Último Ajuste vs Cosecha Real en toneladas</p>
+              </div>
+              <div id="seg-comp-pasada" class="rust-seg">
+                <button type="button" data-val="total" class="is-active">Total</button>
+                <button type="button" data-val="1">1ª Pasada</button>
+                <button type="button" data-val="2">2ª Pasada</button>
+              </div>
+            </div>
+            <div id="plot-resumen-agrupado" style="width:100%;height:330px;"></div>
+          </div>
+        </div>
+
+        <div class="surface-card" style="margin-bottom:14px;max-width:960px;">
+          <div class="card-head" style="margin-bottom:8px;">
+            <div>
+              <h2 class="card-title">Historial de Escenarios Guardados (Solo Lectura)</h2>
+              <p class="card-subtitle">Real Prev. (antes del corte) + Pend. (proyectado) = Total Aj. · Desviación frente a Proyección y Real acumulado</p>
+            </div>
+          </div>
+          <div id="tbl-escenarios-semana" class="rust-table-wrap"></div>
+        </div>
+
+        <div class="surface-card" style="margin-bottom:0;">
+          <div class="card-head">
+            <div>
+              <h2 class="card-title">Tabla Resumen Agrupada (Indicadores Integrados)</h2>
+              <p class="card-subtitle">Proyección, Real, Último Ajuste, Brecha %, Avance %, Frecuencia y Conteo</p>
+            </div>
+          </div>
+          <div id="tbl-resumen-agrupado" class="rust-table-wrap"></div>
+        </div>
+      </div>
+
+      <!-- TAB 4: ALERTAS DE DESTRABE -->
+      <div id="tab-destrabe" class="rust-tab-panel">
+        <div class="surface-card" style="margin-bottom:14px;">
+          <div class="card-head">
+            <div>
+              <h2 class="card-title">Alertas de Destrabe y Sesgo de Proyección</h2>
+              <p class="card-subtitle">Detección temprana de aceleración de maduración (stock verde), salto de fruta avanzada y sesgo de turnos hermanos (S-1)</p>
+            </div>
+            <select id="sel-nivel-destrabe" class="rust-select" style="width:240px;">
+              <option value="todas">Todos los niveles</option>
+              <option value="ROJA_NUEVO">Roja — Destrabe Nuevo</option>
+              <option value="ROJA_COLA">Roja — Cola (ya cosechado)</option>
+              <option value="AMBAR">Alerta Ámbar</option>
+              <option value="AZUL_SOBREPROY">Azul — Sobreproyección (Freno)</option>
+              <option value="NORMAL">Normal</option>
+            </select>
+          </div>
+          <div id="kpi-destrabe-strip" class="kpi-grid" style="grid-template-columns:repeat(4,minmax(0,1fr));margin-top:10px;margin-bottom:0;"></div>
+        </div>
+
+        <div class="rust-grid-6-6" style="margin-bottom:14px;">
+          <div class="surface-card" style="margin-bottom:0;">
+            <div class="card-head">
+              <div>
+                <h2 class="card-title">1. Matriz de Presión de Stock Verde vs Caída Proyectada</h2>
+                <p class="card-subtitle">Abajo-derecha: alto stock verde represado + proyección cayendo frente a Real S-1</p>
+              </div>
+            </div>
+            <div id="plot-destrabe-matriz" style="width:100%;height:350px;"></div>
+          </div>
+
+          <div class="surface-card" style="margin-bottom:0;">
+            <div class="card-head">
+              <div>
+                <h2 class="card-title">2. Semáforo de Sesgo en Turnos Hermanos (Error % S-1)</h2>
+                <p class="card-subtitle">Error % (Real vs Proy en S-1) por Módulo Desagregado · Umbral ±20%</p>
+              </div>
+            </div>
+            <div id="plot-destrabe-hermanos" style="width:100%;height:350px;"></div>
+          </div>
+        </div>
+
+        <div class="rust-grid-6-6" style="margin-bottom:14px;">
+          <div class="surface-card" style="margin-bottom:0;">
+            <div class="card-head">
+              <div>
+                <h2 id="titulo-destrabe-g3" class="card-title">3. Conteo de Fruta vs Cosecha (Por Turno)</h2>
+                <p class="card-subtitle">Evolución semanal de Fruto Verde, Fruta Avanzada (F1+F2+Crema+Madura) y Kg cosechados</p>
+              </div>
+            </div>
+            <div id="ui-destrabe-g3"></div>
+          </div>
+
+          <div class="surface-card" style="margin-bottom:0;">
+            <div class="card-head">
+              <div>
+                <h2 id="titulo-destrabe-g4" class="card-title">4. Maduración &amp; Re-Forecast (Por Turno)</h2>
+                <p class="card-subtitle">Duración en días (Verde / Fase 1) vs Temperatura promedio de ventana y comparativo Re-Forecast</p>
+              </div>
+              <div id="seg-fase-mad-destrabe" class="rust-seg">
+                <button type="button" data-val="VERDE">Verde</button>
+                <button type="button" data-val="FASE1">Fase 1</button>
+                <button type="button" data-val="VERDE_F1" class="is-active">Verde + F1</button>
+                <button type="button" data-val="TODAS">Las 3</button>
+              </div>
+            </div>
+            <div id="ui-destrabe-g4"></div>
+          </div>
+        </div>
+
+        <div id="ui-resumen-comportamiento-turnos" style="margin-bottom:14px;"></div>
+
+        <div class="surface-card" style="margin-bottom:0;">
+          <div class="card-head">
+            <div>
+              <h2 class="card-title">Ranking de Turnos con Riesgo de Destrabe</h2>
+              <p class="card-subtitle">Ordenado por Score compuesto (0–100) y presión de stock verde</p>
+            </div>
+          </div>
+          <div id="tbl-destrabe-ranking" class="rust-table-wrap" style="max-height:340px;overflow-y:auto;"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- SECCIÓN 2: EVALUACIONES (CONTEO DE FRUTA) -->
+    <section id="sec-evaluaciones" style="display:none;">
+      <div id="kpi-eval-conteo-strip" class="kpi-grid-6" style="margin-bottom:14px;"></div>
+
+      <div class="rust-grid-12">
+        <div class="surface-card" style="margin-bottom:0;">
+          <div class="card-head">
+            <div>
+              <h2 class="card-title">Mapa Satelital KMZ — Evaluación de Conteo de Fruta</h2>
+              <p class="card-subtitle">Cumplimiento de programación y órganos evaluados por válvula (módulos desagregados 9.1–14.2)</p>
+            </div>
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+              <div id="seg-eval-tipo" class="rust-seg">
+                <button type="button" data-val="todos" class="is-active">Todos</button>
+                <button type="button" data-val="Conteo de Fases">Fases</button>
+                <button type="button" data-val="Conteo de Flores">Flores</button>
+              </div>
+              <select id="sel-eval-metrica" class="rust-select" style="width:245px;">
+                <option value="cumplimiento">Estado de Cumplimiento</option>
+                <option value="prog_dia">Programación por Día</option>
+                <option value="Total_Org_Pl">Total Órganos / Planta</option>
+                <option value="Total_Floral_n">Total Floral (Botón + Flor)</option>
+                <option value="Botones_n">Botones Florales</option>
+                <option value="Flores_n">Flores</option>
+                <option value="Pequenas_n">Bayas Pequeñas</option>
+                <option value="Verdes_n">Bayas Grandes Verdes</option>
+                <option value="Fase1_n">Fase 1</option>
+                <option value="Fase2_n">Fase 2</option>
+                <option value="Cremas_n">Bayas Cremas</option>
+                <option value="Maduras_n">Bayas Maduras</option>
+                <option value="Cosech_n">Bayas Cosechables</option>
+                <option value="Yemas_n">Yemas Hinchadas</option>
+                <option value="n_puntos">N° Puntos Evaluados</option>
+              </select>
+            </div>
+          </div>
+
+          <div id="eval-maplibre-wrap" style="position:relative;width:100%;height:500px;border-radius:10px;overflow:hidden;border:1px solid #E2E8F0;background:#F1F5F9;">
+            <div id="eval-maplibre-el" style="width:100%;height:100%;"></div>
+            <div id="eval-ml-tooltip" class="kmz-tooltip"></div>
+            <div class="kmz-controls" style="align-items:center;">
+              <button type="button" id="btn-eval-sat" class="kmz-btn" onclick="evalToggleSatelite()">Satélite</button>
+              <button type="button" id="btn-eval-mods" class="kmz-btn" onclick="evalToggleModulos()">Módulos</button>
+              <div style="display:inline-flex;align-items:center;gap:3px;background:rgba(255,255,255,0.94);border:1px solid #E2E8F0;border-radius:8px;padding:2px 5px;box-shadow:0 1px 2px rgba(15,23,42,0.05);">
+                <button type="button" class="kmz-btn" style="border:none;box-shadow:none;padding:2px 6px;" onclick="evalStepBearing(-5)">−5°</button>
+                <input id="eval-deg-input" type="number" min="0" max="360" step="1" value="57"
+                       onchange="evalSetBearing(this.value)"
+                       style="width:46px;text-align:center;border:none;background:transparent;font-size:12px;font-weight:700;color:#0F172A;font-variant-numeric:tabular-nums;outline:none;" />
+                <span style="font-size:11px;color:#64748B;margin-left:-4px;margin-right:2px;">°</span>
+                <button type="button" class="kmz-btn" style="border:none;box-shadow:none;padding:2px 6px;" onclick="evalStepBearing(5)">+5°</button>
+              </div>
+              <button type="button" class="kmz-btn" onclick="evalRecenterMap()">Centrar</button>
+              <button type="button" id="btn-eval-fs" class="kmz-btn" onclick="evalToggleFullscreen()">Pantalla completa</button>
+            </div>
+            <div id="eval-ml-legend" class="kmz-legend" style="left:auto;right:12px;bottom:12px;"></div>
+          </div>
+        </div>
+
+        <div>
+          <div class="surface-card" style="margin-bottom:14px;">
+            <div class="card-head">
+              <div>
+                <h2 class="card-title">Jornales por Día &amp; Frecuencia Acumulada</h2>
+                <p class="card-subtitle">Distribución de evaluadores en campo (Lun–Sáb)</p>
+              </div>
+            </div>
+            <div id="plot-eval-jornales" style="width:100%;height:245px;"></div>
+          </div>
+
+          <div class="surface-card" style="margin-bottom:0;">
+            <div class="card-head">
+              <div>
+                <h2 class="card-title">Resumen Diario de Conteo</h2>
+                <p class="card-subtitle">Jornales, plantas evaluadas, válvulas y productividad</p>
+              </div>
+            </div>
+            <div id="tbl-eval-diario" class="rust-table-wrap"></div>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- Modal Global: Agrupar por Dimensiones -->
+  <div id="modal-agrupar-backdrop" class="rust-modal-backdrop">
+    <div class="rust-modal-card">
+      <div class="rust-modal-head">
+        <div>
+          <div style="font-size:15px;font-weight:700;color:#0F172A;">Agrupar por Dimensiones</div>
+          <div style="font-size:11.5px;color:#64748B;margin-top:2px;">Consolida el Mapa KMZ (macro-polígonos y etiquetas), gráficos y tablas en todas las vistas</div>
+        </div>
+        <button id="btn-cerrar-modal-agrupar" type="button" class="btn-ghost-acp" style="padding:4px 9px;">✕</button>
+      </div>
+      <div class="rust-modal-body">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;flex-wrap:wrap;gap:6px;">
+          <span style="font-size:12px;font-weight:600;color:#64748B;">Atajos rápidos:</span>
+          <div id="agrupar-atajos" style="display:flex;gap:5px;flex-wrap:wrap;">
+            <button type="button" class="btn-ghost-acp" data-preset="Programa">Programa Comercial</button>
+            <button type="button" class="btn-ghost-acp" data-preset="Modulo">Módulo</button>
+            <button type="button" class="btn-ghost-acp" data-preset="Modulo,Turno">Turno</button>
+            <button type="button" class="btn-ghost-acp" data-preset="Variedad">Variedad</button>
+            <button type="button" class="btn-ghost-acp" data-preset="Modulo,Variedad">Módulo + Variedad</button>
+            <button type="button" class="btn-ghost-acp" data-preset="Programa,Breeder,Modulo,Turno,Variedad,Valvula">Todas (6)</button>
+          </div>
+        </div>
+        <div id="modal-agrupar-switches" class="ek-dim-list"></div>
+      </div>
+      <div class="rust-modal-foot">
+        <button id="btn-cancelar-agrupar" type="button" class="btn-ghost-acp">Cancelar</button>
+        <button id="btn-aplicar-agrupar" type="button" style="background:#0F172A;color:#FFFFFF;font-weight:600;border-radius:8px;border:none;padding:7px 20px;font-size:12.5px;cursor:pointer;">Aplicar</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="js/app.js"></script>
+  <script src="js/fase2.js"></script>
+  <script src="js/fase3.js"></script>
+</body>
+</html>

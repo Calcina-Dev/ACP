@@ -1,0 +1,25 @@
+[package]
+name = "ajuste-semanal-rust"
+version = "0.1.0"
+description = "ACP Ajuste Semanal de Cosecha — Plataforma Operativa en Rust"
+authors = ["Agrícola Cerro Prieto"]
+edition = "2021"
+
+[lib]
+name = "ajuste_semanal_rust_lib"
+crate-type = ["rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+flate2 = "1"
+anyhow = "1"
+chrono = { version = "0.4", features = ["serde"] }
+rust_xlsxwriter = "0.84"
+dirs = "6"
+base64 = "0.22"
+ureq = "2"

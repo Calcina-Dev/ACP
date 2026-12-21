@@ -1,6 +1,0 @@
-library(dplyr)
-rc <- readRDS("D:/ACP/Rutas de Cosecha/rutas_cosecha_mapa.rds")
-cat("Rutas loaded, rows:", nrow(rc), "\n")
-m1 <- rc %>% filter(as.numeric(Semana) == 46, as.character(Módulo) %in% c("1", "01"))
-cat("M1 rows:", nrow(m1), "\n")
-print(m1 %>% select(any_of(c("Sector", "Módulo", "Turno", "Variedad", "Num_Pasada", "Ha_Lunes", "Ha_Martes", "Ha_Miércoles", "Ha_Jueves", "Ha_Viernes", "Ha_Sábado"))))

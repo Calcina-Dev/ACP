@@ -1,0 +1,1269 @@
+pub mod auth;
+pub mod config;
+pub mod data_store;
+pub mod engines;
+pub mod io;
+pub mod models;
+pub mod norm;
+pub mod storage;
+pub mod updater;
+
+use base64::Engine as _;
+use serde::Serialize;
+use serde_json::Value;
+use std::collections::{BTreeSet, HashSet};
+use std::fs;
+use std::path::PathBuf;
+use tauri::State;
+
+use crate::auth::{
+    clear_saved_session, login_microsoft_interactive, try_refresh_session, AuthStatusPayload,
+};
+use crate::config::{parse_source_input, save_app_config, AppConfig, ParsedSourceInfo};
+use crate::data_store::{load_json_gz, AppState, SharedState};
+use crate::storage::{validate_config_connections, ConnectionValidationReport};
+use crate::engines::auditoria_f2::{
+    calcular_auditoria_f2_con_baseline, calcular_modal_tendencia, AuditoriaF2Payload,
+    ModalTendenciaPayload,
+};
+use crate::engines::comparar_prod::{comparar_test_vs_prod, CompararProdPayload};
+use crate::engines::edicion::{
+    consolidar_lote, editar_fila_bd, eliminar_filas_bd, validar_como_correcto_bd,
+    volcar_cambios_bd_a_excel, ConsolidacionResponse, RowPatch,
+};
+use crate::engines::evaluadores::{calcular_evaluadores, EvaluadoresPayload};
+use crate::engines::mapa::{calcular_mapa_payload, MapaPayload};
+use crate::engines::validacion_f1::{calcular_validacion_f1, ValidacionF1Payload};
+use crate::io::sync::sincronizar_programaciones;
+use crate::io::xlsx_reader::leer_y_mapear_excel_conteo;
+use crate::io::xlsx_writer::{exportar_tabla_csv, exportar_tabla_xlsx};
+use crate::models::{
+    BootPayload, ConteoBdRow, FilterOptionsPayload, KpiCard, LoteInfo, MasterFilters,
+    ProgramacionRow,
+};
+use crate::norm::{formatear_tamano_archivo, generar_clave_conteo_bd};
+
+#[derive(Debug, Clone, Serialize)]
+pub struct DatosTabPayload {
+    pub kpis: Vec<KpiCard>,
+    pub total_rows: usize,
+    pub page: usize,
+    pub page_size: usize,
+    pub rows: Vec<ConteoBdRow>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ProgramacionTabPayload {
+    pub kpis: Vec<KpiCard>,
+    pub total_rows: usize,
+    pub page: usize,
+    pub page_size: usize,
+    pub rows: Vec<ProgramacionRow>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SyncResponse {
+    pub ok: bool,
+    pub total_prog: usize,
+    pub mensaje: String,
+    pub boot: BootPayload,
+}
+
+#[tauri::command]
+fn get_app_config(state: State<SharedState>) -> Result<AppConfig, String> {
+    let st = state.read().map_err(|e| e.to_string())?;
+    Ok(st.config.clone())
+}
+
+#[tauri::command]
+fn parse_source_url(input: String) -> ParsedSourceInfo {
+    parse_source_input(&input)
+}
+
+#[tauri::command]
+fn pick_local_file(title: Option<String>) -> Option<String> {
+    let mut dlg = rfd::FileDialog::new().add_filter("Excel (*.xlsx, *.xls)", &["xlsx", "xls"]);
+    if let Some(t) = title {
+        dlg = dlg.set_title(&t);
+    }
+    dlg.pick_file().map(|p| p.to_string_lossy().to_string())
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ConteoFolderScan {
+    pub folder_exists: bool,
+    pub excel_prod: Option<String>,
+    pub excel_test: Option<String>,
+    pub xlsx_count: usize,
+}
+
+#[tauri::command]
+fn inspect_conteo_folder(folder_path: String) -> ConteoFolderScan {
+    let p = PathBuf::from(folder_path.trim());
+    if !p.is_dir() {
+        return ConteoFolderScan {
+            folder_exists: false,
+            excel_prod: None,
+            excel_test: None,
+            xlsx_count: 0,
+        };
+    }
+    let mut excel_prod = None;
+    let mut excel_test = None;
+    let mut xlsx_count = 0usize;
+    if let Ok(rd) = fs::read_dir(&p) {
+        for entry in rd.flatten() {
+            let ep = entry.path();
+            if !ep.is_file() {
+                continue;
+            }
+            let fname = ep.file_name().and_then(|s| s.to_str()).unwrap_or("");
+            let low = fname.to_lowercase();
+            if !low.ends_with(".xlsx") || fname.starts_with("~$") {
+                continue;
+            }
+            xlsx_count += 1;
+            if low.contains("conteo") && low.contains("test") {
+                excel_test = Some(ep.to_string_lossy().to_string());
+            } else if low.contains("conteo") && !low.contains("test") {
+                excel_prod = Some(ep.to_string_lossy().to_string());
+            }
+        }
+    }
+    ConteoFolderScan {
+        folder_exists: true,
+        excel_prod,
+        excel_test,
+        xlsx_count,
+    }
+}
+
+#[tauri::command]
+fn pick_local_folder(title: Option<String>) -> Option<String> {
+    let mut dlg = rfd::FileDialog::new();
+    if let Some(t) = title {
+        dlg = dlg.set_title(&t);
+    }
+    dlg.pick_folder().map(|p| p.to_string_lossy().to_string())
+}
+
+#[tauri::command]
+async fn validate_connections(
+    state: State<'_, SharedState>,
+    cfg: AppConfig,
+    es_prod: bool,
+) -> Result<ConnectionValidationReport, String> {
+    let mut c = cfg;
+    c.normalize_all();
+    let tok = {
+        let st = state.read().map_err(|e| e.to_string())?;
+        st.ms_access_token()
+    };
+    tauri::async_runtime::spawn_blocking(move || {
+        validate_config_connections(&c, es_prod, tok.as_deref())
+    })
+    .await
+    .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn save_app_config_cmd(
+    state: State<SharedState>,
+    mut cfg: AppConfig,
+    marcar_configurado: Option<bool>,
+) -> Result<BootPayload, String> {
+    cfg.normalize_all();
+    if marcar_configurado.unwrap_or(true) {
+        cfg.is_configured = true;
+    }
+    save_app_config(&cfg).map_err(|e| e.to_string())?;
+
+    let mut st = state.write().map_err(|e| e.to_string())?;
+    let nuevo_es_prod = matches!(
+        cfg.entorno_default.trim().to_lowercase().as_str(),
+        "produccion" | "prod"
+    );
+    let nuevo_dir = if !cfg.local_data_dir.trim().is_empty() {
+        let p = PathBuf::from(cfg.local_data_dir.trim());
+        let _ = std::fs::create_dir_all(&p);
+        if p.is_dir() { p } else { st.data_dir.clone() }
+    } else {
+        st.data_dir.clone()
+    };
+    let must_reload = nuevo_es_prod != st.es_prod || nuevo_dir != st.data_dir;
+    st.config = cfg;
+    st.es_prod = nuevo_es_prod;
+    st.data_dir = nuevo_dir;
+    if must_reload {
+        st.reload_from_disk();
+    }
+    Ok(st.boot_payload())
+}
+
+#[tauri::command]
+async fn get_auth_status(state: State<'_, SharedState>) -> Result<AuthStatusPayload, String> {
+    let (auth_cfg, saved_opt) = {
+        let st = state.read().map_err(|e| e.to_string())?;
+        (st.config.microsoft_auth.clone(), st.ms_session.clone())
+    };
+    if !auth_cfg.enabled {
+        return Ok(AuthStatusPayload {
+            auth_enabled: false,
+            authenticated: true,
+            user_name: "Acceso Local".to_string(),
+            user_email: String::new(),
+            expires_in_secs: 0,
+            allowed_domain: auth_cfg.allowed_domain,
+        });
+    }
+    if let Some(sess) = saved_opt {
+        if sess.is_valid() {
+            return Ok(sess.to_status(&auth_cfg));
+        }
+        // Intentar refresh silencioso fuera del RwLock
+        let cfg_clone = auth_cfg.clone();
+        let sess_clone = sess.clone();
+        let refreshed = tauri::async_runtime::spawn_blocking(move || {
+            try_refresh_session(&cfg_clone, &sess_clone)
+        })
+        .await
+        .map_err(|e| e.to_string())?;
+        if let Ok(new_sess) = refreshed {
+            let status = new_sess.to_status(&auth_cfg);
+            let mut st = state.write().map_err(|e| e.to_string())?;
+            st.ms_session = Some(new_sess);
+            return Ok(status);
+        }
+    }
+    Ok(AuthStatusPayload {
+        auth_enabled: true,
+        authenticated: false,
+        user_name: String::new(),
+        user_email: String::new(),
+        expires_in_secs: 0,
+        allowed_domain: auth_cfg.allowed_domain,
+    })
+}
+
+#[tauri::command]
+async fn ms_login_interactive_cmd(
+    state: State<'_, SharedState>,
+) -> Result<AuthStatusPayload, String> {
+    let auth_cfg = {
+        let st = state.read().map_err(|e| e.to_string())?;
+        st.config.microsoft_auth.clone()
+    };
+    let cfg_clone = auth_cfg.clone();
+    let sess = tauri::async_runtime::spawn_blocking(move || login_microsoft_interactive(&cfg_clone))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())?;
+    let status = sess.to_status(&auth_cfg);
+    let mut st = state.write().map_err(|e| e.to_string())?;
+    st.ms_session = Some(sess);
+    Ok(status)
+}
+
+#[tauri::command]
+fn ms_logout(state: State<SharedState>) -> Result<AuthStatusPayload, String> {
+    clear_saved_session();
+    let mut st = state.write().map_err(|e| e.to_string())?;
+    st.ms_session = None;
+    Ok(AuthStatusPayload {
+        auth_enabled: st.config.microsoft_auth.enabled,
+        authenticated: false,
+        user_name: String::new(),
+        user_email: String::new(),
+        expires_in_secs: 0,
+        allowed_domain: st.config.microsoft_auth.allowed_domain.clone(),
+    })
+}
+
+#[tauri::command]
+fn get_boot_info(state: State<SharedState>) -> Result<BootPayload, String> {
+    let st = state.read().map_err(|e| e.to_string())?;
+    Ok(st.boot_payload())
+}
+
+#[tauri::command]
+fn get_filter_options(
+    state: State<SharedState>,
+    semana: Option<i32>,
+    modulo: Option<String>,
+    turno: Option<i32>,
+) -> Result<FilterOptionsPayload, String> {
+    let st = state.read().map_err(|e| e.to_string())?;
+    Ok(st.filter_options(semana, modulo.as_deref(), turno))
+}
+
+#[tauri::command]
+fn get_datos_tab(
+    state: State<SharedState>,
+    filters: MasterFilters,
+    page: Option<usize>,
+    page_size: Option<usize>,
+    search: Option<String>,
+) -> Result<DatosTabPayload, String> {
+    let st = state.read().map_err(|e| e.to_string())?;
+    let mut rows = st.filtrar_bd(&filters);
+
+    if let Some(q) = search.as_deref().map(|s| s.trim().to_lowercase()).filter(|s| !s.is_empty()) {
+        rows.retain(|r| {
+            r.nombres.as_deref().unwrap_or("").to_lowercase().contains(&q)
+                || r.dni.as_deref().unwrap_or("").contains(&q)
+                || r.variedad.as_deref().unwrap_or("").to_lowercase().contains(&q)
+                || r.modulo_norm().to_lowercase().contains(&q)
+                || r.observacion.as_deref().unwrap_or("").to_lowercase().contains(&q)
+                || r.fecha.as_deref().unwrap_or("").contains(&q)
+        });
+    }
+
+    let n_total = rows.len();
+    let n_flores = rows.iter().filter(|r| r.es_flores()).count();
+    let n_fases = n_total.saturating_sub(n_flores);
+    let mut valvs: HashSet<(String, i32, i32)> = HashSet::new();
+    let mut evals: HashSet<String> = HashSet::new();
+    let mut tot_org = 0.0;
+    for r in &rows {
+        valvs.insert((r.modulo_norm(), r.turno.unwrap_or(0), r.valvula.unwrap_or(0)));
+        if let Some(ref d) = r.dni {
+            evals.insert(d.clone());
+        }
+        tot_org += r.total_organos.unwrap_or(0.0);
+    }
+
+    let kpis = vec![
+        KpiCard {
+            label: "Registros".into(),
+            value: n_total.to_string(),
+            sub: format!("{} Flores · {} Fases", n_flores, n_fases),
+            tone: "neutral".into(),
+        },
+        KpiCard {
+            label: "Válvulas Únicas".into(),
+            value: valvs.len().to_string(),
+            sub: "Evaluadas en filtro".into(),
+            tone: "accent".into(),
+        },
+        KpiCard {
+            label: "Evaluadores".into(),
+            value: evals.len().to_string(),
+            sub: "DNIs activos".into(),
+            tone: "neutral".into(),
+        },
+        KpiCard {
+            label: "Total Órganos".into(),
+            value: format!("{:.0}", tot_org),
+            sub: "Suma oficial 8 estadios".into(),
+            tone: "success".into(),
+        },
+    ];
+
+    let ps = page_size.unwrap_or(100).clamp(20, 500);
+    let pg = page.unwrap_or(1).max(1);
+    let start = (pg - 1) * ps;
+    let slice = if start < rows.len() {
+        rows[start..(start + ps).min(rows.len())].to_vec()
+    } else {
+        Vec::new()
+    };
+
+    Ok(DatosTabPayload {
+        kpis,
+        total_rows: n_total,
+        page: pg,
+        page_size: ps,
+        rows: slice,
+    })
+}
+
+#[tauri::command]
+fn get_validacion_f1(
+    state: State<SharedState>,
+    filters: MasterFilters,
+) -> Result<ValidacionF1Payload, String> {
+    let st = state.read().map_err(|e| e.to_string())?;
+    let datos = st.filtrar_bd(&filters);
+    let prog = st.filtrar_prog(&filters);
+    Ok(calcular_validacion_f1(
+        &datos,
+        &prog,
+        &filters,
+        &st.kmz_valvulas,
+        &st.master_dni,
+    ))
+}
+
+#[tauri::command]
+fn get_auditoria_f2(
+    state: State<SharedState>,
+    filters: MasterFilters,
+    labor: String,
+) -> Result<AuditoriaF2Payload, String> {
+    let st = state.read().map_err(|e| e.to_string())?;
+    let datos = st.filtrar_bd(&filters);
+    let prog = st.filtrar_prog(&filters);
+    let es_flores = labor.to_lowercase().contains("flor");
+    let umbral = filters.umbral_mala_eval.unwrap_or(30.0);
+    let baseline = st.get_baseline(es_flores);
+    Ok(calcular_auditoria_f2_con_baseline(
+        &datos,
+        &st.bd_hist,
+        &prog,
+        es_flores,
+        umbral,
+        &baseline,
+    ))
+}
+
+#[tauri::command]
+fn get_modal_tendencia(
+    state: State<SharedState>,
+    filters: MasterFilters,
+    modulo: String,
+    turno: i32,
+    valvula: i32,
+    es_flores: bool,
+) -> Result<ModalTendenciaPayload, String> {
+    let st = state.read().map_err(|e| e.to_string())?;
+    let datos = st.filtrar_bd(&filters);
+    Ok(calcular_modal_tendencia(
+        &datos,
+        &st.bd_hist,
+        &modulo,
+        turno,
+        valvula,
+        es_flores,
+    ))
+}
+
+#[tauri::command]
+fn get_evaluadores(
+    state: State<SharedState>,
+    filters: MasterFilters,
+) -> Result<EvaluadoresPayload, String> {
+    let st = state.read().map_err(|e| e.to_string())?;
+    let datos = st.filtrar_bd(&filters);
+    let prog = st.filtrar_prog(&filters);
+    let umbral = filters.umbral_mala_eval.unwrap_or(30.0);
+
+    let f1 = calcular_validacion_f1(&datos, &prog, &filters, &st.kmz_valvulas, &st.master_dni);
+    let base_fl = st.get_baseline(true);
+    let base_fa = st.get_baseline(false);
+    let f2_fl = calcular_auditoria_f2_con_baseline(&datos, &st.bd_hist, &prog, true, umbral, &base_fl);
+    let f2_fa = calcular_auditoria_f2_con_baseline(&datos, &st.bd_hist, &prog, false, umbral, &base_fa);
+
+    let mut dig = f2_fl.digitacion;
+    dig.extend(f2_fa.digitacion);
+    let mut mala = f2_fl.mala_eval;
+    mala.extend(f2_fa.mala_eval);
+    let mut dup = f2_fl.duplicidad;
+    dup.extend(f2_fa.duplicidad);
+
+    Ok(calcular_evaluadores(
+        &datos,
+        &prog,
+        &dig,
+        &mala,
+        &dup,
+        &f1.fuera_fecha,
+        &st.registro_errores,
+        filters.semana,
+    ))
+}
+
+#[tauri::command]
+fn get_programacion_tab(
+    state: State<SharedState>,
+    filters: MasterFilters,
+    page: Option<usize>,
+    page_size: Option<usize>,
+    search: Option<String>,
+) -> Result<ProgramacionTabPayload, String> {
+    let st = state.read().map_err(|e| e.to_string())?;
+    let mut rows = st.filtrar_prog(&filters);
+
+    if let Some(q) = search.as_deref().map(|s| s.trim().to_lowercase()).filter(|s| !s.is_empty()) {
+        rows.retain(|r| {
+            r.trabajador.as_deref().unwrap_or("").to_lowercase().contains(&q)
+                || r.dni_o_codigo.as_deref().unwrap_or("").contains(&q)
+                || r.variedad.as_deref().unwrap_or("").to_lowercase().contains(&q)
+                || r.modulo.as_deref().unwrap_or("").to_lowercase().contains(&q)
+                || r.labor.as_deref().unwrap_or("").to_lowercase().contains(&q)
+                || r.dia_programado.as_deref().unwrap_or("").to_lowercase().contains(&q)
+        });
+    }
+
+    let n_total = rows.len();
+    let evals: HashSet<&str> = rows.iter().filter_map(|r| r.dni_o_codigo.as_deref()).collect();
+    let tot_pts: i32 = rows.iter().map(|r| r.puntos_programados.unwrap_or(0)).sum();
+    let n_conteo = rows
+        .iter()
+        .filter(|r| {
+            let l = r.labor.as_deref().unwrap_or("").to_lowercase();
+            l.contains("conteo de flores") || l.contains("conteo de fases")
+        })
+        .count();
+
+    let kpis = vec![
+        KpiCard {
+            label: "Asignaciones".into(),
+            value: n_total.to_string(),
+            sub: format!("{} de Conteo (Flores/Fases)", n_conteo),
+            tone: "neutral".into(),
+        },
+        KpiCard {
+            label: "Puntos Programados".into(),
+            value: tot_pts.to_string(),
+            sub: "Suma de puntos en vista".into(),
+            tone: "accent".into(),
+        },
+        KpiCard {
+            label: "Personal Asignado".into(),
+            value: evals.len().to_string(),
+            sub: "Evaluadores programados".into(),
+            tone: "success".into(),
+        },
+    ];
+
+    let ps = page_size.unwrap_or(100).clamp(20, 500);
+    let pg = page.unwrap_or(1).max(1);
+    let start = (pg - 1) * ps;
+    let slice = if start < rows.len() {
+        rows[start..(start + ps).min(rows.len())].to_vec()
+    } else {
+        Vec::new()
+    };
+
+    Ok(ProgramacionTabPayload {
+        kpis,
+        total_rows: n_total,
+        page: pg,
+        page_size: ps,
+        rows: slice,
+    })
+}
+
+#[tauri::command]
+fn get_mapa_data(
+    state: State<SharedState>,
+    filters: MasterFilters,
+    mapa_labor: Option<String>,
+) -> Result<MapaPayload, String> {
+    let st = state.read().map_err(|e| e.to_string())?;
+    let datos = st.filtrar_bd(&filters);
+    let prog = st.filtrar_prog(&filters);
+    Ok(calcular_mapa_payload(
+        &datos,
+        &prog,
+        &st.catalogo_valvulas,
+        &filters,
+        &st.kmz_valvulas,
+        &st.master_dni,
+        mapa_labor.as_deref(),
+    ))
+}
+
+#[tauri::command]
+fn get_comparar_prod(
+    state: State<SharedState>,
+    semana: Option<i32>,
+) -> Result<CompararProdPayload, String> {
+    let mut st = state.write().map_err(|e| e.to_string())?;
+    if st.bd_prod_ref.is_none() {
+        let p = st.data_dir.join("conteo_bd_produccion.json.gz");
+        let prod: Vec<ConteoBdRow> = load_json_gz(&p).unwrap_or_default();
+        st.bd_prod_ref = Some(prod);
+    }
+    let test_all = st.dataset_activo(false);
+    let prod_ref = st.bd_prod_ref.as_deref().unwrap_or(&[]);
+    Ok(comparar_test_vs_prod(&test_all, prod_ref, semana))
+}
+
+#[tauri::command]
+fn upload_reporte_excel(
+    state: State<SharedState>,
+    nombre_archivo: String,
+    base64_bytes: String,
+) -> Result<LoteInfo, String> {
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(base64_bytes.trim())
+        .map_err(|e| format!("Error decodificando archivo base64: {}", e))?;
+    let sz_txt = formatear_tamano_archivo(bytes.len() as u64);
+
+    let ext = PathBuf::from(&nombre_archivo)
+        .extension()
+        .and_then(|s| s.to_str())
+        .unwrap_or("xlsx")
+        .to_string();
+    let tmp_path = std::env::temp_dir().join(format!(
+        "conteo_upload_{}.{}",
+        chrono::Utc::now().timestamp_millis(),
+        ext
+    ));
+    fs::write(&tmp_path, &bytes).map_err(|e| e.to_string())?;
+    let mut parsed = leer_y_mapear_excel_conteo(&tmp_path, None).map_err(|e| e.to_string())?;
+    let _ = fs::remove_file(&tmp_path);
+
+    let mut st = state.write().map_err(|e| e.to_string())?;
+    let existing_keys: HashSet<String> = st.bd_hist.iter().map(generar_clave_conteo_bd).collect();
+
+    let mut n_nuevas = 0usize;
+    let mut n_dup = 0usize;
+    let mut sems = BTreeSet::new();
+
+    for r in &mut parsed {
+        r.row_id = Some(st.next_row_id);
+        st.next_row_id += 1;
+        r.origen_lote = Some(true);
+        if let Some(s) = r.semana_num() {
+            sems.insert(s);
+        }
+        if existing_keys.contains(&generar_clave_conteo_bd(r)) {
+            n_dup += 1;
+        } else {
+            n_nuevas += 1;
+        }
+    }
+
+    let info = LoteInfo {
+        nombre_archivo,
+        tamano_texto: sz_txt,
+        filas_totales: parsed.len(),
+        filas_nuevas: n_nuevas,
+        filas_duplicadas: n_dup,
+        semanas: sems.into_iter().collect(),
+    };
+    st.lote_subido = parsed;
+    st.lote_info = Some(info.clone());
+    Ok(info)
+}
+
+#[tauri::command]
+fn limpiar_lote_subido(state: State<SharedState>) -> Result<BootPayload, String> {
+    let mut st = state.write().map_err(|e| e.to_string())?;
+    st.lote_subido.clear();
+    st.lote_info = None;
+    Ok(st.boot_payload())
+}
+
+#[tauri::command]
+async fn sincronizar_onedrive_y_red(
+    state: State<'_, SharedState>,
+    forzar_descarga: Option<bool>,
+) -> Result<SyncResponse, String> {
+    let (cfg, es_prod, bundle_prev, ruta_od, tok) = {
+        let st = state.read().map_err(|e| e.to_string())?;
+        (
+            st.config.clone(),
+            st.es_prod,
+            st.prog_bundle.clone(),
+            st.data_dir.join("PROGRAMACIONES_SEMANA_ACTUAL.xlsx"),
+            st.ms_access_token(),
+        )
+    };
+    let force = forzar_descarga.unwrap_or(true);
+    let (nuevo_bundle, msg, nuevo_bd_opt) = tauri::async_runtime::spawn_blocking(move || {
+        let (bundle_res, mut m) = sincronizar_programaciones(
+            &cfg,
+            es_prod,
+            &bundle_prev,
+            &ruta_od,
+            force,
+            tok.as_deref(),
+        )?;
+
+        // Sincronizar también la hoja BD desde el Excel Maestro configurado (Local / Google Drive / SharePoint)
+        let mut bd_refreshed: Option<Vec<ConteoBdRow>> = None;
+        let xl_spec = &cfg.env_sources(es_prod).excel_bd;
+        let tmp_bd = std::env::temp_dir().join(format!(
+            "conteo_sync_bd_{}.xlsx",
+            chrono::Utc::now().timestamp_millis()
+        ));
+        match crate::storage::fetch_source_to_file(xl_spec, &tmp_bd, tok.as_deref()) {
+            Ok((_sz, origen)) => {
+                match leer_y_mapear_excel_conteo(&tmp_bd, Some("BD")) {
+                    Ok(rows_bd) if !rows_bd.is_empty() => {
+                        m.push_str(&format!(" · BD actualizada desde {} ({} filas)", origen, rows_bd.len()));
+                        bd_refreshed = Some(rows_bd);
+                    }
+                    Ok(_) => {}
+                    Err(e) => m.push_str(&format!(" · Aviso BD: {}", e)),
+                }
+                let _ = fs::remove_file(&tmp_bd);
+            }
+            Err(e) => {
+                m.push_str(&format!(" · Aviso Excel BD: {}", e));
+            }
+        }
+
+        Ok::<_, anyhow::Error>((bundle_res, m, bd_refreshed))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(|e| e.to_string())?;
+
+    let mut st = state.write().map_err(|e| e.to_string())?;
+    st.prog_bundle = nuevo_bundle;
+    let prog_od_path = st.data_dir.join("PROGRAMACIONES_SEMANA_ACTUAL.xlsx");
+    let new_dni = crate::io::prog_color_parser::leer_master_dni_desde_xlsx(&prog_od_path);
+    if !new_dni.is_empty() {
+        st.master_dni = new_dni;
+    }
+    st.persist_prog().map_err(|e| e.to_string())?;
+
+    if let Some(mut new_bd) = nuevo_bd_opt {
+        let mut nid = 1usize;
+        for r in &mut new_bd {
+            r.row_id = Some(nid);
+            r.origen_lote = Some(false);
+            nid += 1;
+        }
+        st.bd_hist = new_bd;
+        st.next_row_id = nid;
+        st.invalidate_baselines();
+        st.persist_bd().map_err(|e| e.to_string())?;
+    }
+
+    Ok(SyncResponse {
+        ok: true,
+        total_prog: st.prog_bundle.data.len(),
+        mensaje: msg,
+        boot: st.boot_payload(),
+    })
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct RefreshTestInfo {
+    pub origen_disponible: bool,
+    pub origen_nombre: String,
+    pub origen_detalle: String,
+    pub destino_excel: String,
+    pub destino_cache: String,
+    pub fecha_default_corte: String,
+    pub fecha_max_corte: String,
+    pub etiqueta_dia_anterior: String,
+}
+
+#[tauri::command]
+fn get_refresh_test_info(state: State<SharedState>) -> Result<RefreshTestInfo, String> {
+    let st = state.read().map_err(|e| e.to_string())?;
+    let prod_spec = &st.config.prod.excel_bd;
+    let test_spec = &st.config.test.excel_bd;
+
+    let (origen_disponible, origen_nombre, origen_detalle) =
+        if !prod_spec.local_path.trim().is_empty() && PathBuf::from(prod_spec.local_path.trim()).is_file() {
+            let p = PathBuf::from(prod_spec.local_path.trim());
+            let fname = p
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or("Conteo_de_Fruta_2026.xlsx")
+                .to_string();
+            let det = if let Ok(md) = fs::metadata(&p) {
+                let sz = formatear_tamano_archivo(md.len());
+                let mt = md
+                    .modified()
+                    .ok()
+                    .map(|t| {
+                        let dt: chrono::DateTime<chrono::Local> = t.into();
+                        dt.format("%d/%m/%Y %H:%M").to_string()
+                    })
+                    .unwrap_or_default();
+                format!("Modificado: {} · {}", mt, sz)
+            } else {
+                "Archivo local accesible".to_string()
+            };
+            (true, fname, det)
+        } else if !prod_spec.remote_url.trim().is_empty() {
+            (
+                true,
+                "Conteo_de_Fruta_2026.xlsx".to_string(),
+                format!("Origen remoto ({})", prod_spec.detected_provider),
+            )
+        } else {
+            (
+                false,
+                "Conteo_de_Fruta_2026.xlsx".to_string(),
+                "No detectado localmente ni con URL remota en Configuración".to_string(),
+            )
+        };
+
+    let destino_excel = PathBuf::from(test_spec.local_path.trim())
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("Conteo_de_Fruta_test.xlsx")
+        .to_string();
+
+    let hoy_lima = crate::norm::now_lima().date();
+    let mut fechas: Vec<chrono::NaiveDate> = st
+        .bd_prod_ref
+        .as_deref()
+        .unwrap_or(&st.bd_hist)
+        .iter()
+        .filter_map(|r| r.fecha.as_deref().and_then(crate::norm::extraer_solo_fecha))
+        .collect();
+    fechas.sort();
+    fechas.dedup();
+
+    let (fecha_def, fecha_max, etiqueta_dia_ant) = if let Some(&f_max) = fechas.last() {
+        let f_prev = fechas
+            .iter()
+            .rev()
+            .find(|&&d| d < f_max)
+            .copied()
+            .unwrap_or_else(|| f_max - chrono::Duration::days(1));
+        use chrono::Datelike;
+        let nom_prev = crate::norm::num_a_dia_es(f_prev.weekday().num_days_from_monday() + 1);
+        let nom_max = crate::norm::num_a_dia_es(f_max.weekday().num_days_from_monday() + 1);
+        (
+            f_prev,
+            hoy_lima.max(f_max),
+            format!(
+                "Hasta el día anterior ({} {} · excluye {} {})",
+                nom_prev,
+                f_prev.format("%d/%m"),
+                nom_max,
+                f_max.format("%d/%m")
+            ),
+        )
+    } else {
+        (
+            hoy_lima - chrono::Duration::days(2),
+            hoy_lima,
+            "Hasta el día anterior al último registrado".to_string(),
+        )
+    };
+
+    Ok(RefreshTestInfo {
+        origen_disponible,
+        origen_nombre,
+        origen_detalle,
+        destino_excel,
+        destino_cache: "conteo_bd_test.json.gz".to_string(),
+        fecha_default_corte: fecha_def.format("%Y-%m-%d").to_string(),
+        fecha_max_corte: fecha_max.format("%Y-%m-%d").to_string(),
+        etiqueta_dia_anterior: etiqueta_dia_ant,
+    })
+}
+
+#[tauri::command]
+async fn actualizar_test_desde_prod(
+    state: State<'_, SharedState>,
+    modo_corte: Option<String>,
+    fecha_corte: Option<String>,
+) -> Result<BootPayload, String> {
+    let (es_prod, cfg, data_dir, tok) = {
+        let st = state.read().map_err(|e| e.to_string())?;
+        (
+            st.es_prod,
+            st.config.clone(),
+            st.data_dir.clone(),
+            st.ms_access_token(),
+        )
+    };
+    if es_prod {
+        return Err("Esta acción solo está disponible en entorno TEST.".to_string());
+    }
+
+    // Leer en vivo el Excel Maestro de PRODUCCIÓN (G:, OneDrive Sync, Google Drive URL o SharePoint)
+    // con fallback a `conteo_bd_produccion.json.gz` solo si el Excel maestro no está accesible.
+    let mut prod_rows: Vec<ConteoBdRow> = tauri::async_runtime::spawn_blocking(move || {
+        let prod_xl_spec = &cfg.prod.excel_bd;
+        let tmp_prod = std::env::temp_dir().join(format!(
+            "conteo_prod_refresh_{}.xlsx",
+            chrono::Utc::now().timestamp_millis()
+        ));
+        if let Ok((_sz, _orig)) =
+            crate::storage::fetch_source_to_file(prod_xl_spec, &tmp_prod, tok.as_deref())
+        {
+            let parsed = leer_y_mapear_excel_conteo(&tmp_prod, Some("BD"));
+            let _ = fs::remove_file(&tmp_prod);
+            if let Ok(rows) = parsed {
+                if !rows.is_empty() {
+                    // Actualizar también el espejo local de producción para Comparar Prod
+                    let _ = crate::data_store::save_json_gz(
+                        &data_dir.join("conteo_bd_produccion.json.gz"),
+                        &rows,
+                    );
+                    return Ok(rows);
+                }
+            }
+        }
+        let p_prod = data_dir.join("conteo_bd_produccion.json.gz");
+        load_json_gz(&p_prod)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(|e| e.to_string())?;
+
+    // 3 modos de corte paridad 1:1 con Conteo R: completo | dia_anterior | fecha_personalizada
+    let modo = modo_corte.unwrap_or_else(|| "completo".to_string());
+    let limite_fecha: Option<chrono::NaiveDate> = match modo.as_str() {
+        "dia_anterior" => {
+            let mut fechas: Vec<chrono::NaiveDate> = prod_rows
+                .iter()
+                .filter_map(|r| r.fecha.as_deref().and_then(crate::norm::extraer_solo_fecha))
+                .collect();
+            fechas.sort();
+            fechas.dedup();
+            fechas.last().map(|&f_max| {
+                fechas
+                    .iter()
+                    .rev()
+                    .find(|&&d| d < f_max)
+                    .copied()
+                    .unwrap_or_else(|| f_max - chrono::Duration::days(1))
+            })
+        }
+        "fecha_personalizada" => fecha_corte
+            .as_deref()
+            .and_then(crate::norm::extraer_solo_fecha),
+        _ => None,
+    };
+    if let Some(lim) = limite_fecha {
+        prod_rows.retain(|r| {
+            r.fecha
+                .as_deref()
+                .and_then(crate::norm::extraer_solo_fecha)
+                .map(|d| d <= lim)
+                .unwrap_or(true)
+        });
+    }
+
+    let mut nid = 1usize;
+    for r in &mut prod_rows {
+        r.row_id = Some(nid);
+        r.origen_lote = Some(false);
+        nid += 1;
+    }
+
+    let mut st = state.write().map_err(|e| e.to_string())?;
+    st.bd_hist = prod_rows;
+    st.next_row_id = nid;
+    st.bd_prod_ref = Some(st.bd_hist.clone());
+    st.cambios_sin_volcar = 0;
+    st.registro_errores.clear();
+    st.invalidate_baselines();
+    st.persist_bd().map_err(|e| e.to_string())?;
+    let _ = st.persist_errores();
+    Ok(st.boot_payload())
+}
+
+#[tauri::command]
+fn validar_como_correcto(
+    state: State<SharedState>,
+    row_ids: Vec<usize>,
+    tipo_validacion: String,
+) -> Result<usize, String> {
+    let mut st = state.write().map_err(|e| e.to_string())?;
+    validar_como_correcto_bd(&mut st, &row_ids, &tipo_validacion).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn volcar_cambios_excel(
+    state: State<SharedState>,
+    filters: MasterFilters,
+) -> Result<String, String> {
+    let mut st = state.write().map_err(|e| e.to_string())?;
+    let filas = st.filtrar_bd(&filters);
+    volcar_cambios_bd_a_excel(&mut st, &filas).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn editar_fila(state: State<SharedState>, patch: RowPatch) -> Result<ConteoBdRow, String> {
+    let mut st = state.write().map_err(|e| e.to_string())?;
+    editar_fila_bd(&mut st, patch).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn eliminar_filas(state: State<SharedState>, row_ids: Vec<usize>) -> Result<usize, String> {
+    let mut st = state.write().map_err(|e| e.to_string())?;
+    eliminar_filas_bd(&mut st, &row_ids).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn consolidar_lote_activo(
+    state: State<SharedState>,
+    reemplazar_duplicados: bool,
+    volcar_excel_g: bool,
+) -> Result<ConsolidacionResponse, String> {
+    let mut st = state.write().map_err(|e| e.to_string())?;
+    consolidar_lote(&mut st, reemplazar_duplicados, volcar_excel_g).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn exportar_vista_completa(
+    state: State<SharedState>,
+    vista: String,
+    formato: String,
+    filters: MasterFilters,
+    search: Option<String>,
+) -> Result<String, String> {
+    let st = state.read().map_err(|e| e.to_string())?;
+    let q_opt = search
+        .as_deref()
+        .map(|s| s.trim().to_lowercase())
+        .filter(|s| !s.is_empty());
+
+    let (nombre_base, headers, rows): (String, Vec<String>, Vec<Vec<Value>>) =
+        if vista.eq_ignore_ascii_case("programacion") {
+            let mut progs = st.filtrar_prog(&filters);
+            if let Some(ref q) = q_opt {
+                progs.retain(|r| {
+                    r.trabajador.as_deref().unwrap_or("").to_lowercase().contains(q)
+                        || r.dni_o_codigo.as_deref().unwrap_or("").contains(q)
+                        || r.variedad.as_deref().unwrap_or("").to_lowercase().contains(q)
+                        || r.modulo.as_deref().unwrap_or("").to_lowercase().contains(q)
+                        || r.labor.as_deref().unwrap_or("").to_lowercase().contains(q)
+                        || r.dia_programado.as_deref().unwrap_or("").to_lowercase().contains(q)
+                });
+            }
+            let h = vec![
+                "Semana", "Día", "Fecha Prog.", "Módulo", "Turno", "Válvula", "Variedad",
+                "Labor", "DNI", "Trabajador", "Puntos Prog.", "Muestra", "Líder Módulo", "Origen",
+            ]
+            .into_iter()
+            .map(String::from)
+            .collect();
+            let r = progs
+                .into_iter()
+                .map(|p| {
+                    vec![
+                        Value::String(p.semana.unwrap_or_default()),
+                        Value::String(p.dia_programado.unwrap_or_default()),
+                        Value::String(p.fecha_programada.unwrap_or_default()),
+                        Value::String(p.modulo.unwrap_or_default()),
+                        p.turno.map(Value::from).unwrap_or(Value::Null),
+                        p.valvula.map(Value::from).unwrap_or(Value::Null),
+                        Value::String(p.variedad.unwrap_or_default()),
+                        Value::String(p.labor.unwrap_or_default()),
+                        Value::String(p.dni_o_codigo.unwrap_or_default()),
+                        Value::String(p.trabajador.unwrap_or_default()),
+                        p.puntos_programados.map(Value::from).unwrap_or(Value::Null),
+                        Value::String(p.muestra_programada.unwrap_or_default()),
+                        Value::String(p.lider_modulo.unwrap_or_default()),
+                        Value::String(p.origen.unwrap_or_default()),
+                    ]
+                })
+                .collect();
+            ("Programacion_Completa".to_string(), h, r)
+        } else {
+            let mut datos = st.filtrar_bd(&filters);
+            if let Some(ref q) = q_opt {
+                datos.retain(|r| {
+                    r.nombres.as_deref().unwrap_or("").to_lowercase().contains(q)
+                        || r.dni.as_deref().unwrap_or("").contains(q)
+                        || r.variedad.as_deref().unwrap_or("").to_lowercase().contains(q)
+                        || r.modulo_norm().to_lowercase().contains(q)
+                        || r.observacion.as_deref().unwrap_or("").to_lowercase().contains(q)
+                        || r.fecha.as_deref().unwrap_or("").contains(q)
+                });
+            }
+            let h = vec![
+                "Año", "Semana", "Día", "Fecha", "Evaluación Fecha", "Fecha Subida", "DNI",
+                "Nombres", "Módulo", "Turno", "Válvula", "Variedad", "Punto", "Tipo Evaluación",
+                "Botones Florales", "Flores", "Bayas Pequeñas", "Bayas Grandes Verdes",
+                "Fase 1", "Fase 2", "Bayas Cremas", "Bayas Maduras", "Bayas Cosechables",
+                "Yemas Hinchadas", "Plantas Prod.", "Plantas No Prod.", "Muestra",
+                "Observación", "Total Órganos", "Total Plantas",
+            ]
+            .into_iter()
+            .map(String::from)
+            .collect();
+            let r = datos
+                .into_iter()
+                .map(|d| {
+                    vec![
+                        d.anio.map(Value::from).unwrap_or(Value::Null),
+                        Value::String(d.semana.unwrap_or_default()),
+                        Value::String(d.dia.unwrap_or_default()),
+                        Value::String(d.fecha.unwrap_or_default()),
+                        Value::String(d.evaluacion_fecha.unwrap_or_default()),
+                        Value::String(d.fecha_subida.unwrap_or_default()),
+                        Value::String(d.dni.unwrap_or_default()),
+                        Value::String(d.nombres.unwrap_or_default()),
+                        Value::String(d.modulo.unwrap_or_default()),
+                        d.turno.map(Value::from).unwrap_or(Value::Null),
+                        d.valvula.map(Value::from).unwrap_or(Value::Null),
+                        Value::String(d.variedad.unwrap_or_default()),
+                        d.punto.map(Value::from).unwrap_or(Value::Null),
+                        Value::String(d.tipo_evaluacion.unwrap_or_default()),
+                        d.botones_florales.map(Value::from).unwrap_or(Value::Null),
+                        d.flores.map(Value::from).unwrap_or(Value::Null),
+                        d.bayas_pequenas.map(Value::from).unwrap_or(Value::Null),
+                        d.bayas_grandes_verdes.map(Value::from).unwrap_or(Value::Null),
+                        d.fase_1.map(Value::from).unwrap_or(Value::Null),
+                        d.fase_2.map(Value::from).unwrap_or(Value::Null),
+                        d.bayas_cremas.map(Value::from).unwrap_or(Value::Null),
+                        d.bayas_maduras.map(Value::from).unwrap_or(Value::Null),
+                        d.bayas_cosechables.map(Value::from).unwrap_or(Value::Null),
+                        d.yemas_hinchadas.map(Value::from).unwrap_or(Value::Null),
+                        d.plantas_productivas.map(Value::from).unwrap_or(Value::Null),
+                        d.plantas_no_productivas.map(Value::from).unwrap_or(Value::Null),
+                        d.muestra.map(Value::from).unwrap_or(Value::Null),
+                        Value::String(d.observacion.unwrap_or_default()),
+                        d.total_organos.map(Value::from).unwrap_or(Value::Null),
+                        d.total_plantas.map(Value::from).unwrap_or(Value::Null),
+                    ]
+                })
+                .collect();
+            ("Datos_Conteo_Completo".to_string(), h, r)
+        };
+
+    exportar_tabla(formato, nombre_base, headers, rows)
+}
+
+#[tauri::command]
+fn exportar_tabla(
+    formato: String,
+    nombre_base: String,
+    headers: Vec<String>,
+    rows: Vec<Vec<Value>>,
+) -> Result<String, String> {
+    let out_dir = dirs::download_dir()
+        .or_else(dirs::desktop_dir)
+        .unwrap_or_else(|| PathBuf::from(r"D:\ACP\Conteo Rust"));
+    let ts = chrono::Utc::now().format("%Y%m%d_%H%M%S");
+    let clean: String = nombre_base
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '_' || c == '-' { c } else { '_' })
+        .collect();
+    if formato.eq_ignore_ascii_case("csv") {
+        let p = out_dir.join(format!("{}_{}.csv", clean, ts));
+        exportar_tabla_csv(&p, &headers, &rows).map_err(|e| e.to_string())?;
+        Ok(p.to_string_lossy().to_string())
+    } else {
+        let p = out_dir.join(format!("{}_{}.xlsx", clean, ts));
+        exportar_tabla_xlsx(&p, &clean, &headers, &rows).map_err(|e| e.to_string())?;
+        Ok(p.to_string_lossy().to_string())
+    }
+}
+
+#[tauri::command]
+async fn check_github_update(repo: Option<String>) -> Result<crate::updater::UpdateCheckInfo, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::updater::check_latest_github_release(repo.as_deref())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn download_and_apply_update(app: tauri::AppHandle, download_url: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::updater::download_and_schedule_swap(&download_url)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(|e| e.to_string())?;
+    app.exit(0);
+    Ok("Actualización iniciada".to_string())
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    let initial_state = AppState::load_initial();
+    tauri::Builder::default()
+        .manage(SharedState::new(initial_state))
+        .invoke_handler(tauri::generate_handler![
+            get_app_config,
+            save_app_config_cmd,
+            parse_source_url,
+            pick_local_file,
+            pick_local_folder,
+            inspect_conteo_folder,
+            validate_connections,
+            get_auth_status,
+            ms_login_interactive_cmd,
+            ms_logout,
+            get_boot_info,
+            get_filter_options,
+            get_datos_tab,
+            get_validacion_f1,
+            get_auditoria_f2,
+            get_modal_tendencia,
+            get_evaluadores,
+            get_programacion_tab,
+            get_mapa_data,
+            get_comparar_prod,
+            upload_reporte_excel,
+            limpiar_lote_subido,
+            sincronizar_onedrive_y_red,
+            get_refresh_test_info,
+            actualizar_test_desde_prod,
+            editar_fila,
+            eliminar_filas,
+            validar_como_correcto,
+            volcar_cambios_excel,
+            consolidar_lote_activo,
+            exportar_tabla,
+            exportar_vista_completa,
+            check_github_update,
+            download_and_apply_update,
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running tauri application");
+}
+
+#[cfg(test)]
+mod integration_tests {
+    use super::*;
+    use std::time::Instant;
+
+    #[test]
+    fn test_real_bundle_end_to_end_performance() {
+        let t0 = Instant::now();
+        let st = AppState::load_initial();
+        let load_ms = t0.elapsed().as_millis();
+        println!(
+            "Bundle real cargado en {} ms: {} BD, {} Prog, {} Catálogo",
+            load_ms,
+            st.bd_hist.len(),
+            st.prog_bundle.data.len(),
+            st.catalogo_valvulas.len()
+        );
+        assert!(st.bd_hist.len() > 100_000, "Se esperaban >100k filas BD");
+        assert!(st.prog_bundle.data.len() > 10_000, "Se esperaban >10k filas Prog");
+
+        let boot = st.boot_payload();
+        let sem = boot.semanas_disponibles.first().copied();
+        let filters = MasterFilters {
+            semana: sem,
+            ..Default::default()
+        };
+
+        let t1 = Instant::now();
+        let datos = st.filtrar_bd(&filters);
+        let prog = st.filtrar_prog(&filters);
+        let f1 = calcular_validacion_f1(&datos, &prog, &filters, &st.kmz_valvulas, &st.master_dni);
+        let base_fl = st.get_baseline(true);
+        let base_fa = st.get_baseline(false);
+        let f2_fl = calcular_auditoria_f2_con_baseline(&datos, &st.bd_hist, &prog, true, 30.0, &base_fl);
+        let f2_fa = calcular_auditoria_f2_con_baseline(&datos, &st.bd_hist, &prog, false, 30.0, &base_fa);
+        let mapa = calcular_mapa_payload(
+            &datos,
+            &prog,
+            &st.catalogo_valvulas,
+            &filters,
+            &st.kmz_valvulas,
+            &st.master_dni,
+            None,
+        );
+        let calc_ms = t1.elapsed().as_millis();
+
+        println!(
+            "Semana {:?} calculada en {} ms | Datos: {} | F1 Falt: {}, FF: {} | F2 Flores Dig: {}, Mala: {} | F2 Fases Dig: {}, Mala: {} | Mapa valvs: {}",
+            sem,
+            calc_ms,
+            datos.len(),
+            f1.faltante.len(),
+            f1.fuera_fecha.len(),
+            f2_fl.digitacion.len(),
+            f2_fl.mala_eval.len(),
+            f2_fa.digitacion.len(),
+            f2_fa.mala_eval.len(),
+            mapa.valvulas.len()
+        );
+    }
+}

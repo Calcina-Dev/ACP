@@ -1,0 +1,7 @@
+source('d:/ACP/conteo/programaciones_engine.R')
+raw <- readxl::read_excel('d:/ACP/conteo/reporte_Conteo_de_Fruta.xlsx', skip = 1)
+norm <- estandarizar_dataset_conteo(raw)
+cat('Table Semana_Num in reporte_Conteo_de_Fruta.xlsx:\n')
+print(table(norm$Semana_Num))
+cat('Head dates:\n')
+print(head(norm$`Fecha de Evaluación`, 3))

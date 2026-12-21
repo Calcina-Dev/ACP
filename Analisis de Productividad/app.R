@@ -31,10 +31,11 @@ HIST_CAMPAIGN_COLORS <- c(
   "2026/2027" = "#06B6D4"
 )
 
-# Base Excel paths
-EXCEL_FENOLOGIA_PATH <- "G:/Unidades compartidas/Compartido Proyecciones/3.- Arándano/Data Histórica/Etapas Fenologicas/Historico_Etapas_Fenologicas.xlsx"
+# Base Excel paths (OneDrive dinámico por usuario)
+RUTA_RAIZ_ARANDANO <- resolver_raiz_arandano()
+EXCEL_FENOLOGIA_PATH <- file.path(RUTA_RAIZ_ARANDANO, "Data Histórica", "Etapas Fenologicas", "Historico_Etapas_Fenologicas.xlsx")
 EXCEL_ESCENARIOS_PATH <- "d:/ACP/Analisis de Productividad/Datos_Escenarios_27-28_2026-11-02.xlsx"
-PATH_HISTORICAL_YIELDS <- "G:/Unidades compartidas/Compartido Proyecciones/3.- Arándano/Data Histórica/Productividad/KgPlanta por Campaña.xlsx"
+PATH_HISTORICAL_YIELDS <- file.path(RUTA_RAIZ_ARANDANO, "Data Histórica", "Productividad", "KgPlanta por Campaña.xlsx")
 
 # ------------------------------------------------------------------------------
 # UI DEFINITION

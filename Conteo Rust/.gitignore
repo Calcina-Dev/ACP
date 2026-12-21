@@ -1,0 +1,20 @@
+# Build artifacts (Rust / Tauri)
+target/
+src-tauri/target/
+dist-windows/*.exe
+*.pdb
+
+# Datos operativos privados de ACP (NO subir a GitHub)
+data/*.json.gz
+data/*.xlsx
+data/*.xls
+data/*.rds
+data/*.csv
+data/storage_config.json
+data/ms_session.json
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+*.tmp
+~$*

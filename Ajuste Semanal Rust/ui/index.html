@@ -1,0 +1,1072 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Control Semanal de Cosecha — Arándano (Rust)</title>
+  <link rel="stylesheet" href="css/maplibre-gl.css" />
+  <link rel="stylesheet" href="css/styles.css" />
+  <script src="js/plotly.min.js"></script>
+  <script src="js/maplibre-gl.js"></script>
+  <script src="js/html2canvas.min.js"></script>
+</head>
+<body>
+  <!-- HEADER iOS EXACTO AL PROYECTO ORIGINAL -->
+  <header class="ios-header">
+    <div>
+      <h1 class="ios-title">Control Semanal de Cosecha</h1>
+      <p class="ios-subtitle">Arándano • Universo Completo (Proyectado vs Real)</p>
+      <div class="origin-badge" id="meta-info">● Cargando datos maestros...</div>
+    </div>
+    <div style="display:flex;align-items:center;gap:10px;">
+      <button class="btn-refresh-sap" id="btn-sync-rutas" style="background:#ECFDF5;color:#047857;border-color:#A7F3D0;" title="Descarga en tiempo real las rutas de cosecha desde Google Sheets sin re-ejecutar Data Maestra">↻ Rutas en Vivo</button>
+      <button class="btn-refresh-sap" id="btn-reload">↻ Actualizar SAP</button>
+      <span class="header-pill-brand">Plataforma Proyecciones</span>
+    </div>
+  </header>
+
+  <div class="main-wrap">
+    <!-- CARD DE FILTROS SUPERIORES -->
+    <section class="ios-card" style="padding:18px 20px;">
+      <div class="filtros-grid-container">
+        <div class="filtro-item">
+          <label>Campaña</label>
+          <select id="f-campana"></select>
+        </div>
+        <div class="filtro-item">
+          <label>Semana</label>
+          <select id="f-semana"></select>
+        </div>
+        <div class="filtro-item">
+          <label>Breeder</label>
+          <select id="f-breeder"><option value="">Todos</option></select>
+        </div>
+        <div class="filtro-item">
+          <label>Grupo</label>
+          <select id="f-grupo"><option value="">Todos</option></select>
+        </div>
+        <div class="filtro-item">
+          <label>Módulo</label>
+          <select id="f-modulo"><option value="">Todos</option></select>
+        </div>
+        <div class="filtro-item">
+          <label>Turno</label>
+          <select id="f-turno"><option value="">Todos</option></select>
+        </div>
+        <div class="filtro-item">
+          <label>Variedad</label>
+          <select id="f-variedad"><option value="">Todas</option></select>
+        </div>
+        <div class="filtro-item">
+          <button class="btn-reset-ios" id="btn-reset-filters">Limpiar</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- 5 KPI CARDS EXACTOS DEL PROYECTO ORIGINAL -->
+    <section class="kpi-container" id="main-kpis">
+      <div class="kpi-card">
+        <div class="kpi-label">Cosecha Real</div>
+        <div class="kpi-value" id="kpi-real">-</div>
+        <div id="kpi-real-det"></div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">Cosecha Ajustada</div>
+        <div class="kpi-value" id="kpi-ajustada">-</div>
+        <div id="kpi-ajustada-det"></div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">Proyección Total</div>
+        <div class="kpi-value" id="kpi-proy">-</div>
+        <span class="kpi-badge kpi-badge-orange">Kg Proyectados</span>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">Área en Evaluación</div>
+        <div class="kpi-value" id="kpi-area">-</div>
+        <div id="kpi-area-det"></div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">Cumplimiento General</div>
+        <div class="kpi-value" id="kpi-cump">-</div>
+        <div id="kpi-cump-det"></div>
+      </div>
+    </section>
+
+    <!-- CARD PRINCIPAL CON SEGMENTED TABS + MENÚ MÁS OPCIONES -->
+    <section class="ios-card" style="position:relative;">
+      <div class="tabs-header-row">
+        <nav class="nav-pills">
+          <button class="tab-btn active" data-tab="detalle">Detalle Semanal</button>
+          <button class="tab-btn" data-tab="resumen">Resumen</button>
+          <button class="tab-btn" data-tab="comparativo">Comparativo</button>
+          <button class="tab-btn" data-tab="fenologia">Rendimiento y Fenología</button>
+          <button class="tab-btn" data-tab="rutas">Ruta de cosecha</button>
+          <button class="tab-btn" data-tab="conciliacion">Conciliación Campo vs SAP</button>
+          <button class="tab-btn" data-tab="destrabe">Alertas de Destrabe</button>
+        </nav>
+
+        <!-- MENÚ DESPLEGABLE ⋮ MÁS OPCIONES (EMIL KOWALSKI) -->
+        <div class="more-options-dropdown-wrapper">
+          <button class="btn-more-options" id="btn-toggle-more" title="Más opciones y configuraciones">⋮</button>
+          <div class="more-options-menu" id="menu-more-options">
+            <div class="more-options-header">Acciones y Configuración</div>
+            <div class="more-options-list">
+              <button class="more-options-item-btn" id="btn-open-agrupar">
+                <div class="menu-item-icon" style="background:rgba(88,86,214,0.12);color:#5856D6;">⊞</div>
+                <div class="menu-item-content">
+                  <span class="menu-item-title">Agrupar por Dimensiones <span id="badge-agrupar-count" class="tag tag-blue" style="font-size:10px;padding:1px 6px;">6/7</span></span>
+                  <span class="menu-item-desc">Consolidar Detalle, Comparativo y Fenología</span>
+                </div>
+              </button>
+              <button class="more-options-item-btn" id="btn-export-xlsx">
+                <div class="menu-item-icon icon-excel">📊</div>
+                <div class="menu-item-content">
+                  <span class="menu-item-title">Descargar Excel</span>
+                  <span class="menu-item-desc">Exportar tabla con detalle completo</span>
+                </div>
+              </button>
+              <div class="more-options-divider"></div>
+              <button class="more-options-item-btn" id="btn-open-frecuencias">
+                <div class="menu-item-icon icon-gear">⏱</div>
+                <div class="menu-item-content">
+                  <span class="menu-item-title">Frecuencias de Cosecha</span>
+                  <span class="menu-item-desc">Modo Auto/Manual, elasticidad y días por Módulo×Variedad</span>
+                </div>
+              </button>
+              <button class="more-options-item-btn" id="btn-open-rocio">
+                <div class="menu-item-icon" style="background:rgba(255,149,0,0.12);color:#D97706;">🫐</div>
+                <div class="menu-item-content">
+                  <span class="menu-item-title">% 2ª Pasada (Rocío)</span>
+                  <span class="menu-item-desc">Porcentaje Lunes→Jue y Martes→Vie por módulo</span>
+                </div>
+              </button>
+              <button class="more-options-item-btn" id="btn-open-maduracion">
+                <div class="menu-item-icon" style="background:rgba(175,82,222,0.12);color:#AF52DE;">🌸</div>
+                <div class="menu-item-content">
+                  <span class="menu-item-title">Maduración y Tendencia Floral</span>
+                  <span class="menu-item-desc">Sensibilidad %, calibración automática Pearson y días</span>
+                </div>
+              </button>
+              <div class="opt-input-row">
+                <div class="menu-item-icon icon-sliders">%</div>
+                <div class="menu-item-content">
+                  <span class="menu-item-title">% Umbral Avance S-1</span>
+                  <span class="menu-item-desc">Mínimo para usar rend. actual vs S-1</span>
+                </div>
+                <input type="number" id="menu-umbral-s1" class="ek-menu-number-input" min="5" max="90" step="1" value="15" />
+              </div>
+              <div class="more-options-divider"></div>
+              <label class="opt-switch-row">
+                <div class="menu-item-icon" style="background:rgba(0,122,255,0.12);color:#007AFF;">📅</div>
+                <div class="menu-item-content">
+                  <span class="menu-item-title">Ajustar cualquier semana</span>
+                  <span class="menu-item-desc">Habilitar simulación fuera de la semana ISO actual</span>
+                </div>
+                <span class="ios-switch">
+                  <input type="checkbox" id="menu-switch-cualquier-sem" checked />
+                  <span class="ios-switch-slider"></span>
+                </span>
+              </label>
+              <label class="opt-switch-row">
+                <div class="menu-item-icon" style="background:rgba(220,38,38,0.12);color:#DC2626;">⚡</div>
+                <div class="menu-item-content">
+                  <span class="menu-item-title">Protección Destrabe (Techo +25%)</span>
+                  <span class="menu-item-desc">Omitir recorte a proy. en Alerta Roja/Ámbar</span>
+                </div>
+                <span class="ios-switch">
+                  <input type="checkbox" id="menu-switch-destrabe" checked />
+                  <span class="ios-switch-slider"></span>
+                </span>
+              </label>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- TAB 1: DETALLE SEMANAL -->
+      <div class="tab-panel active" id="tab-detalle">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;flex-wrap:wrap;gap:10px;">
+          <div>
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:3px;">
+              <h3 style="font-size:15px;font-weight:700;margin:0;color:#1C1C1E;">Detalle General por Sector, Módulo y Turno</h3>
+              <span id="badge-modo-detalle" class="modo-badge modo-badge-aj">MODO AJUSTE (SIMULACIÓN)</span>
+            </div>
+            <span style="font-size:11.5px;color:#8E8E93;">Cifras en Kilogramos • Clic en celda para ver detalle, ingresar kilos o calcular por kg/ha y ha</span>
+          </div>
+          <div class="detalle-toolbar-legend">
+            <span class="legend-pill"><span class="ek-dot" style="background:#AF52DE;"></span>Manual</span>
+            <span class="legend-pill"><span class="ek-dot" style="background:#FF3B30;"></span>Ruta (Sin Kg SAP)</span>
+            <span class="legend-pill"><span class="ek-dot" style="background:#FF9500;"></span>Auto (Ciclo)</span>
+            <span class="legend-pill"><span class="ek-dot" style="background:#007AFF;"></span>Real SAP</span>
+            <span class="legend-pill"><span class="ek-dot" style="background:#34C759;"></span>Ajuste / kg/ha</span>
+          </div>
+        </div>
+
+        <div class="detalle-controls-toolbar">
+          <div class="controls-group-left">
+            <div class="range-picker-connected">
+              <span class="range-picker-prefix">Desde:</span>
+              <select id="aj-desde">
+                <option>Lunes</option><option selected>Martes</option><option>Miércoles</option>
+                <option>Jueves</option><option>Viernes</option><option>Sábado</option>
+              </select>
+              <div class="range-picker-divider"></div>
+              <span class="range-picker-prefix">Hasta:</span>
+              <select id="aj-hasta">
+                <option>Lunes</option><option>Martes</option><option>Miércoles</option>
+                <option>Jueves</option><option selected>Viernes</option><option>Sábado</option>
+              </select>
+            </div>
+            <button class="btn-ajustar-semana" id="btn-run-auto">Ajustar Semana</button>
+            <button class="btn-reajustar-semana" id="btn-reajuste">Reajuste</button>
+            <button class="btn-deshacer-ajuste" id="btn-run-2da-pasada" style="background:#EEF2FF;color:#4338CA;border-color:#C7D2FE;font-weight:700;" title="Proyecta únicamente la 2ª pasada de Rocío (Lunes→Jueves y Martes→Viernes) sin tocar la 1ª pasada">2ª Pasada</button>
+            <button class="btn-deshacer-ajuste" id="btn-deshacer">Deshacer</button>
+            <button class="btn-deshacer-ajuste btn-borrar-manuales" id="btn-borrar-manual">Borrar Manual</button>
+            <button class="btn-deshacer-ajuste btn-borrar-manuales" id="btn-eliminar-dia">Eliminar Día</button>
+          </div>
+
+          <div class="controls-separator"></div>
+
+          <div class="escenario-control-group">
+            <span class="escenario-prefix">Escenario:</span>
+            <select id="sel-escenario-bar"><option value="__actual__">Ajuste en Curso</option></select>
+            <button class="btn-escenario-save" id="btn-guardar-esc-bar">Guardar</button>
+            <button class="btn-escenario-manage" id="btn-manage-esc" title="Gestionar escenarios">⚙</button>
+          </div>
+
+          <div class="controls-group-right">
+            <span class="vista-prefix-label">Vista:</span>
+            <div class="ios-segmented-switch">
+              <button class="ios-seg-btn" id="btn-vista-real" data-vista="real">Real</button>
+              <button class="ios-seg-btn active" id="btn-vista-ajustado" data-vista="ajustado">Ajustado</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="search-row">
+          <input type="text" class="search-input-ios" id="f-search" placeholder="Buscar módulo, turno, variedad, motivo..." />
+          <span class="muted" id="tbl-count-label" style="font-size:12px;"></span>
+        </div>
+
+        <div class="table-wrap">
+          <table class="data-table" id="tbl-detalle">
+            <thead>
+              <tr>
+                <th>Sector</th><th>Módulo</th><th>Turno</th><th>Variedad</th><th>Tipo</th>
+                <th class="num">Proyección</th><th class="num">Área</th>
+                <th class="num">Ha Real<br>1ª Pas</th><th class="num">Ha Real<br>2ª Pas</th>
+                <th class="num">Ha Aj.<br>1ª Pas</th><th class="num">Ha Aj.<br>2ª Pas</th>
+                <th class="num">Kg/Ha<br>Proy</th>
+                <th class="num">Kg/Ha Real<br>1ª Pas</th><th class="num">Kg/Ha Real<br>2ª Pas</th>
+                <th class="num">Kg/Ha Aj.<br>1ª Pas</th><th class="num">Kg/Ha Aj.<br>2ª Pas</th>
+                <th class="num">Lunes</th><th class="num">Martes</th><th class="num">Miércoles</th>
+                <th class="num">Jueves</th><th class="num">Viernes</th><th class="num">Sábado</th>
+                <th class="num">Ajuste</th><th class="num">Diferencia</th><th>Motivo del Ajuste</th>
+              </tr>
+            </thead>
+            <tbody></tbody>
+          </table>
+        </div>
+      </div>
+
+      <!-- TAB 2: RESUMEN (EXACTO A app.R) -->
+      <div class="tab-panel" id="tab-resumen">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:14px;flex-wrap:wrap;gap:10px;">
+          <div>
+            <div style="display:flex;align-items:center;gap:8px;">
+              <h3 style="font-size:15px;font-weight:700;margin:0 0 3px 0;color:#1C1C1E;">Resumen de Cosecha: Real vs Ajustado</h3>
+              <span class="legend-pill"><span class="ek-dot" style="background:#34C759;"></span>Consolidado Semanal</span>
+            </div>
+            <span style="font-size:11.5px;color:#8E8E93;">Comparativo de kilos proyectados, reales y ajustados por día y acumulado • Cifras en Kilogramos</span>
+          </div>
+          <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-left:auto;">
+            <div style="display:flex;align-items:center;gap:6px;">
+              <span class="vista-prefix-label">Escenario:</span>
+              <select id="sel-escenario-resumen" style="height:32px;border-radius:8px;border:1px solid #D1D1D6;padding:0 8px;font-size:12px;background:#fff;">
+                <option value="__actual__">Ajuste en Curso</option>
+              </select>
+            </div>
+            <div style="display:flex;align-items:center;gap:6px;">
+              <span class="vista-prefix-label">Alcance:</span>
+              <div class="ios-segmented-switch">
+                <button class="ios-seg-btn active" data-res-alcance="toda">Semana Completa</button>
+                <button class="ios-seg-btn" data-res-alcance="filtrada">Con Filtros</button>
+              </div>
+            </div>
+            <div style="display:flex;align-items:center;gap:6px;">
+              <span class="vista-prefix-label">Forma:</span>
+              <div class="ios-segmented-switch">
+                <button class="ios-seg-btn active" data-res-forma="variedad">Por Variedad</button>
+                <button class="ios-seg-btn" data-res-forma="modulo_variedad">Por Módulo y Variedad</button>
+                <button class="ios-seg-btn" data-res-forma="programa">Distribución Comercial</button>
+              </div>
+            </div>
+            <div style="display:flex;align-items:center;gap:6px;">
+              <span class="vista-prefix-label">Vista:</span>
+              <div class="ios-segmented-switch">
+                <button class="ios-seg-btn active" data-res-modo="ajustado">Solo Ajustado</button>
+                <button class="ios-seg-btn" data-res-modo="comparativo">Comparar con Real</button>
+              </div>
+            </div>
+            <button class="btn-deshacer-ajuste" id="btn-export-resumen-xlsx" style="color:#15803d;border-color:rgba(52,199,89,0.35);background:rgba(52,199,89,0.08);">⬇ Descargar Excel</button>
+            <button class="btn-reajustar-semana" id="btn-png-resumen">📷 Exportar Imagen</button>
+            <button class="btn-ajustar-semana" id="btn-png-todos" style="background:#34C759;box-shadow:0 2px 6px rgba(52,199,89,0.25);">🖼 Exportar Todos (PNG)</button>
+          </div>
+        </div>
+
+        <!-- FORMA 1: Por Variedad -->
+        <div id="res-forma-variedad" class="sub-card">
+          <div style="display:flex;justify-content:space-between;align-items:flex-start;margin-bottom:12px;border-bottom:1px solid #F2F2F7;padding-bottom:10px;">
+            <div>
+              <div style="font-size:10.5px;font-weight:700;text-transform:uppercase;letter-spacing:0.05em;color:#8E8E93;">Agrícola Cerro Prieto • Resumen Semanal</div>
+              <h4 style="font-size:14.5px;font-weight:700;color:#1C1C1E;margin:2px 0;">RESUMEN DE COSECHA: POR VARIEDAD</h4>
+              <span style="font-size:11.5px;color:#8E8E93;" id="subtitulo-res-var"></span>
+            </div>
+            <div style="display:flex;gap:6px;">
+              <span class="legend-pill"><span class="ek-dot" style="background:#007AFF;"></span>Kilos Diarios y Acumulado</span>
+              <span class="legend-pill"><span class="ek-dot" style="background:#34C759;"></span>Cifras en Kg</span>
+            </div>
+          </div>
+          <div class="table-wrap" style="max-height:none;border:none;"><table class="data-table table-resumen-blue" id="tbl-res-variedad"></table></div>
+        </div>
+
+        <!-- FORMA 2: Por Módulo y Variedad -->
+        <div id="res-forma-modulo_variedad" class="sub-card" style="display:none;">
+          <div style="display:flex;justify-content:space-between;align-items:flex-start;margin-bottom:12px;border-bottom:1px solid #F2F2F7;padding-bottom:10px;">
+            <div>
+              <div style="font-size:10.5px;font-weight:700;text-transform:uppercase;letter-spacing:0.05em;color:#8E8E93;">Agrícola Cerro Prieto • Resumen Semanal</div>
+              <h4 style="font-size:14.5px;font-weight:700;color:#1C1C1E;margin:2px 0;">RESUMEN DE COSECHA: POR MÓDULO Y VARIEDAD</h4>
+              <span style="font-size:11.5px;color:#8E8E93;" id="subtitulo-res-mv"></span>
+            </div>
+            <div style="display:flex;gap:6px;">
+              <span class="legend-pill"><span class="ek-dot" style="background:#5856D6;"></span>Desglose por Módulo</span>
+              <span class="legend-pill"><span class="ek-dot" style="background:#34C759;"></span>Cifras en Kg</span>
+            </div>
+          </div>
+          <div class="table-wrap" style="border:none;"><table class="data-table table-resumen-blue" id="tbl-res-modulo"></table></div>
+        </div>
+
+        <!-- FORMA 3: Distribución Comercial -->
+        <div id="res-forma-programa" style="display:none;">
+          <div class="sub-card">
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;">
+              <h4 style="font-size:13.5px;font-weight:700;text-transform:uppercase;margin:0;">DISTRIBUCIÓN COMERCIAL — PROYECCIÓN VS AJUSTE</h4>
+              <span style="font-size:11.5px;color:#8E8E93;font-weight:600;">Comparativo Proyección vs Ajuste / Real</span>
+            </div>
+            <div class="table-wrap" style="max-height:none;border:none;"><table class="data-table table-resumen-blue" id="tbl-res-programa"></table></div>
+            <div style="display:flex;gap:24px;align-items:center;margin-top:16px;padding:12px 18px;background:rgba(0,122,255,0.04);border-radius:12px;border:1px solid rgba(0,122,255,0.12);flex-wrap:wrap;">
+              <div>
+                <span style="font-size:11.5px;color:#64748B;font-weight:600;display:block;margin-bottom:2px;">Escenario Pesimista (-10%)</span>
+                <strong style="font-size:16px;color:#DC2626;" id="txt-esc-pesimista">-</strong>
+              </div>
+              <div style="width:1px;height:32px;background:rgba(0,0,0,0.08);"></div>
+              <div>
+                <span style="font-size:11.5px;color:#64748B;font-weight:600;display:block;margin-bottom:2px;">Escenario Optimista (+10%)</span>
+                <strong style="font-size:16px;color:#16A34A;" id="txt-esc-optimista">-</strong>
+              </div>
+            </div>
+          </div>
+          <div class="sub-card">
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;">
+              <h4 style="font-size:13.5px;font-weight:700;text-transform:uppercase;margin:0;">DISTRIBUCIÓN DE KG - DETALLE SEMANAL POR DÍA</h4>
+              <span style="font-size:11.5px;color:#8E8E93;font-weight:600;">Kilos por Día y Total de Semana</span>
+            </div>
+            <div class="table-wrap" style="max-height:none;border:none;"><table class="data-table table-resumen-blue" id="tbl-res-programa-dias"></table></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- TAB 3: COMPARATIVO (AUDITORÍA COMPARATIVA DE COSECHA - EXACTO A app.R) -->
+      <div class="tab-panel" id="tab-comparativo">
+        <div class="sub-card">
+          <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px;margin-bottom:12px;">
+            <div>
+              <h3 style="font-size:16px;font-weight:700;margin:0 0 2px 0;color:#1C1C1E;">Auditoría Comparativa de Cosecha</h3>
+              <span style="font-size:11.5px;color:#8E8E93;">Evalúa el desvío de tus escenarios ajustados frente a la cosecha real y la proyección presupuestada</span>
+            </div>
+            <div class="ios-segmented-switch">
+              <button class="ios-seg-btn active" data-comp-enfoque="escenario_vs_real">Auditoría Escenario vs Real</button>
+              <button class="ios-seg-btn" data-comp-enfoque="semana_completa">Proy. Oficial vs Escenario vs Real</button>
+              <button class="ios-seg-btn" data-comp-enfoque="vs_escenarios">Comparar Escenarios</button>
+            </div>
+          </div>
+          <div id="comp-multi-esc-bar" style="display:none;margin-bottom:10px;padding:10px 12px;background:#F8FAFC;border-radius:10px;border:1px solid #E2E8F0;">
+            <span style="font-size:11.5px;font-weight:700;color:#475569;margin-right:8px;">Escenarios a comparar:</span>
+            <div id="comp-multi-esc-pills" style="display:inline-flex;gap:6px;flex-wrap:wrap;"></div>
+          </div>
+          <div style="display:flex;align-items:flex-end;gap:12px;flex-wrap:wrap;padding-top:12px;border-top:1px solid rgba(0,0,0,0.05);">
+            <div class="filtro-item" style="min-width:170px;">
+              <label>Escenario</label>
+              <select id="comp-escenario"><option value="__actual__">Ajuste en Curso</option></select>
+            </div>
+            <div class="filtro-item" style="min-width:155px;">
+              <label>% Término</label>
+              <select id="comp-termino">
+                <option value="todos">Todos los turnos</option>
+                <option value="100">Cerrados al 100%</option>
+                <option value="parcial">En proceso (&lt; 100%)</option>
+                <option value="0">Sin cosecha (0%)</option>
+              </select>
+            </div>
+            <div class="filtro-item" style="min-width:130px;">
+              <label>Pasada</label>
+              <select id="comp-pasada">
+                <option value="todas">Todas</option>
+                <option value="1">1ª Pasada</option>
+                <option value="2">2ª Pasada</option>
+              </select>
+            </div>
+            <div class="filtro-item" style="min-width:160px;">
+              <label>Criterio</label>
+              <select id="comp-criterio">
+                <option value="todos">Todos los turnos</option>
+                <option value="sobre">Subestimación (Real &gt; Aj)</option>
+                <option value="bajo">Sobreestimación (Real &lt; Aj)</option>
+                <option value="critico">Desvío Crítico (|Δ| ≥ 20%)</option>
+              </select>
+            </div>
+            <div class="filtro-item" style="min-width:160px;">
+              <label>Métrica</label>
+              <select id="comp-metrica">
+                <option value="kilos">Comparativa Kilos</option>
+                <option value="dif_kg">Diferencia (Δ Kg)</option>
+                <option value="pct_desvio">% Desvío / Variación</option>
+              </select>
+            </div>
+            <div style="margin-left:auto;display:flex;gap:8px;">
+              <button class="btn-deshacer-ajuste" id="btn-export-comp-xlsx" style="color:#15803d;border-color:rgba(52,199,89,0.35);background:rgba(52,199,89,0.08);">⬇ Excel Auditoría</button>
+              <button class="btn-ajustar-semana" id="btn-png-comp">📷 Exportar Imagen</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="kpi-container" id="comp-kpis"></div>
+
+        <div class="sub-card">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
+            <h4 style="font-size:13.5px;font-weight:700;text-transform:uppercase;margin:0;" id="comp-chart-title">COMPARATIVA POR MÓDULO</h4>
+          </div>
+          <div id="chart-comp-sem" class="chart-box" style="height:380px;"></div>
+        </div>
+
+        <div class="sub-card">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;">
+            <h4 style="font-size:14.5px;font-weight:800;text-transform:uppercase;margin:0;color:#0F172A;">AUDITORÍA DETALLADA POR MÓDULO / TURNO</h4>
+          </div>
+          <div class="table-wrap"><table class="data-table" id="tbl-comp-mod"></table></div>
+          <div style="margin-top:12px;padding-top:10px;border-top:1px solid #F1F5F9;display:flex;justify-content:space-between;flex-wrap:wrap;gap:12px;font-size:12px;color:#64748B;">
+            <div style="display:flex;gap:18px;font-weight:700;">
+              <span style="color:#15803D;"><span class="ek-dot" style="background:#16A34A;"></span>+ Subestimación</span>
+              <span style="color:#DC2626;"><span class="ek-dot" style="background:#DC2626;"></span>– Sobreestimación</span>
+            </div>
+            <span style="color:#94A3B8;">El signo expresa dirección; no indica cumplimiento de una meta.</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- TAB 4: RENDIMIENTO Y FENOLOGÍA (8 COLS + 4 COLS + MATRIZ FRECUENCIA) -->
+      <div class="tab-panel" id="tab-fenologia">
+        <div style="display:grid;grid-template-columns:2fr 1fr;gap:14px;align-items:start;">
+          <div class="sub-card" style="margin-bottom:0;">
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;flex-wrap:wrap;gap:8px;">
+              <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+                <h3 style="font-size:15px;font-weight:700;margin:0;" id="feno-chart-titulo">Tendencia Semanal de Rendimiento (Kg/ha)</h3>
+                <span style="font-size:11.5px;color:#64748B;font-weight:600;">Unidad:</span>
+                <div class="ios-segmented-switch">
+                  <button class="ios-seg-btn" data-feno-unit="kg">Kg</button>
+                  <button class="ios-seg-btn active" data-feno-unit="kgha">Kg/ha</button>
+                </div>
+                <span style="font-size:11.5px;color:#64748B;font-weight:600;">Capas:</span>
+                <label style="font-size:11.5px;font-weight:600;display:inline-flex;align-items:center;gap:4px;"><input type="checkbox" id="feno-capa-rend" checked /> Rendimiento</label>
+                <label style="font-size:11.5px;font-weight:600;display:inline-flex;align-items:center;gap:4px;"><input type="checkbox" id="feno-capa-flor" checked /> Conteo Floral</label>
+                <label style="font-size:11.5px;font-weight:600;display:inline-flex;align-items:center;gap:4px;"><input type="checkbox" id="feno-capa-frec" /> Frecuencia</label>
+              </div>
+              <div style="display:flex;gap:12px;font-size:11.5px;color:#636366;font-weight:600;">
+                <span><b style="color:#007AFF;">───</b> Cosecha Real</span>
+                <span><b style="color:#34C759;">- - -</b> Ajustada</span>
+                <span><b style="color:#5856D6;">- - -</b> Conteo Floral</span>
+                <span><b style="color:#FF9500;">••••</b> Frecuencia</span>
+              </div>
+            </div>
+            <div id="chart-feno-rend" style="width:100%;height:480px;"></div>
+          </div>
+
+          <div style="display:flex;flex-direction:column;gap:12px;">
+            <div class="sub-card" style="margin-bottom:0;padding:14px 16px;">
+              <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:2px;">
+                <span style="font-size:13px;font-weight:700;color:#1C1C1E;"><span style="display:inline-block;width:3px;height:13px;background:#22C55E;border-radius:2px;margin-right:6px;vertical-align:-2px;"></span><span id="feno-dona-titulo">Rendimiento S-1 por Día</span></span>
+                <span class="kpi-badge kpi-badge-green" style="margin:0;font-size:10px;">Semana Previa</span>
+              </div>
+              <div id="feno-dona-sub" style="font-size:11px;color:#64748B;margin-bottom:6px;">Todos los turnos</div>
+              <div id="feno-dona-wrap">
+                <div id="chart-feno-dona" style="width:100%;height:195px;"></div>
+              </div>
+              <div id="feno-dona-legend" style="display:flex;justify-content:center;gap:12px;flex-wrap:wrap;margin-top:6px;font-size:11px;color:#475569;"></div>
+            </div>
+            <div class="sub-card" style="margin-bottom:0;padding:14px 16px;" id="feno-card-floral"></div>
+            <div class="sub-card" style="margin-bottom:0;padding:14px 16px;" id="feno-card-rend"></div>
+          </div>
+        </div>
+
+        <div class="sub-card" style="margin-top:14px;">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;flex-wrap:wrap;gap:8px;">
+            <div>
+              <h3 style="font-size:14.5px;font-weight:700;margin:0;">Matriz Semanal de Frecuencia de Cosecha (Días entre Pasadas)</h3>
+              <span style="font-size:11px;color:#8E8E93;">Escala de días reales entre cosechas por Turno × Semana (verde = ciclo corto/frecuente, naranja/terracota = ciclo largo).</span>
+            </div>
+          </div>
+          <div class="table-wrap" style="max-height:360px;"><table class="data-table" id="tbl-frec-heatmap"></table></div>
+        </div>
+
+        <div class="sub-card" style="margin-top:14px;">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
+            <div>
+              <h3 style="font-size:14.5px;font-weight:700;margin:0;">Factores Florales y Maduración por Turno</h3>
+              <span style="font-size:11px;color:#8E8E93;">Premio / Castigo calculado según desfase de maduración y conteo floral por planta.</span>
+            </div>
+          </div>
+          <div class="table-wrap"><table class="data-table" id="tbl-florales"></table></div>
+        </div>
+      </div>
+
+      <!-- TAB 5: RUTA DE COSECHA (EXACTO A app.R + MAPA KMZ SATELITAL) -->
+      <div class="tab-panel" id="tab-rutas">
+        <div class="sub-card">
+          <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px;">
+            <div style="display:flex;align-items:flex-end;gap:12px;flex-wrap:wrap;">
+              <div class="filtro-item" style="min-width:120px;">
+                <label>Semana del Mapa</label>
+                <select id="mapa-semana"></select>
+              </div>
+              <div class="filtro-item" style="min-width:135px;">
+                <label>Pasada</label>
+                <select id="mapa-pasada">
+                  <option value="1" selected>1ª Pasada</option>
+                  <option value="2">2ª Pasada</option>
+                  <option value="todas">Ambas (1ª + 2ª)</option>
+                </select>
+              </div>
+              <div style="display:flex;flex-direction:column;gap:4px;">
+                <span class="vista-prefix-label">Vista</span>
+                <div class="ios-segmented-switch">
+                  <button class="ios-seg-btn active" id="btn-mapa-real" data-mv="real">Real</button>
+                  <button class="ios-seg-btn" id="btn-mapa-ajustado" data-mv="ajustado">Ajustado</button>
+                </div>
+              </div>
+              <div style="display:flex;flex-direction:column;gap:4px;">
+                <span class="vista-prefix-label">Pintado</span>
+                <div class="ios-segmented-switch">
+                  <button class="ios-seg-btn active" id="btn-map-dia" data-mode="dia">Por Día</button>
+                  <button class="ios-seg-btn" id="btn-map-estado" data-mode="estado">Por Estado</button>
+                </div>
+              </div>
+              <label style="font-size:12px;display:inline-flex;align-items:center;gap:5px;font-weight:600;color:#3A3A3C;height:34px;">
+                <input type="checkbox" id="chk-map-sat" checked /> Satélite
+              </label>
+              <button class="btn-deshacer-ajuste" id="btn-map-fullscreen" title="Pantalla completa">⛶</button>
+            </div>
+            <div style="display:flex;align-items:center;gap:18px;flex-wrap:wrap;">
+              <div style="text-align:right;">
+                <div style="font-size:11px;color:#8E8E93;font-weight:600;text-transform:uppercase;">Área Cosechada</div>
+                <div id="mapa-kpi-ha" style="font-size:19px;font-weight:700;color:#1C1C1E;">0.00 ha</div>
+              </div>
+              <div style="text-align:right;border-left:1px solid #E5E5EA;padding-left:16px;">
+                <div style="font-size:11px;color:#8E8E93;font-weight:600;text-transform:uppercase;">Kilos Cosechados</div>
+                <div id="mapa-kpi-kg" style="font-size:19px;font-weight:700;color:#007AFF;">0 kg</div>
+              </div>
+              <div style="text-align:right;border-left:1px solid #E5E5EA;padding-left:16px;">
+                <div style="font-size:11px;color:#8E8E93;font-weight:600;text-transform:uppercase;">Rendimiento</div>
+                <div id="mapa-kpi-rend" style="font-size:19px;font-weight:700;color:#34C759;">0 kg/ha</div>
+              </div>
+            </div>
+          </div>
+          <!-- Badges de Avance Diario -->
+          <div id="map-avance-diario" style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:10px;padding-top:10px;border-top:1px solid rgba(0,0,0,0.05);"></div>
+        </div>
+
+        <div class="sub-card" id="map-card-container" style="padding:10px;position:relative;">
+          <div id="map-rutas" style="height:560px;"></div>
+        </div>
+
+        <div class="sub-card">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+            <strong style="font-size:13.5px;">Detalle de Válvulas en Ruta de Cosecha</strong>
+            <span class="muted" id="rutas-valv-count" style="font-size:11.5px;"></span>
+          </div>
+          <div class="table-wrap" style="max-height:320px;"><table class="data-table" id="tbl-rutas"></table></div>
+        </div>
+      </div>
+
+      <!-- TAB 6: CONCILIACIÓN CAMPO VS SAP (EXACTO A app.R: REGLA D+1 + 6 KPIs + PILLS + HOMOLOGADOS) -->
+      <div class="tab-panel" id="tab-conciliacion">
+        <div class="sub-card">
+          <div style="display:flex;justify-content:space-between;align-items:flex-start;flex-wrap:wrap;gap:12px;margin-bottom:12px;">
+            <div>
+              <h3 style="font-size:16px;font-weight:700;margin:0 0 4px 0;color:#1C1C1E;">Conciliación de Cosecha: Campo vs SAP</h3>
+              <p style="font-size:12px;color:#8E8E93;margin:0;">Cruce de trazabilidad entre rutas reportadas en campo (Google Sheets) y recepción en balanzas oficiales (SAP)</p>
+            </div>
+            <button class="btn-ajustar-semana" id="btn-export-concil" style="background:#34C759;">Descargar Inconsistencias (Excel)</button>
+          </div>
+          <div id="concil-banner-d1" style="margin-bottom:12px;"></div>
+          <div class="kpi-container" id="concil-kpis" style="grid-template-columns:repeat(6,minmax(140px,1fr));margin-bottom:0;"></div>
+        </div>
+
+        <div class="sub-card">
+          <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:12px;">
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+              <span class="vista-prefix-label">Filtrar por Estado:</span>
+              <div class="ios-segmented-switch" id="concil-estado-pills">
+                <button class="ios-seg-btn active" data-concil-f="inconsistencias">Solo Inconsistencias</button>
+                <button class="ios-seg-btn" data-concil-f="Ruta sin Kilos SAP">Ruta sin SAP</button>
+                <button class="ios-seg-btn" data-concil-f="Kilos SAP sin Ruta">SAP sin Ruta</button>
+                <button class="ios-seg-btn" data-concil-f="Desfase de Día">Desfase Día</button>
+                <button class="ios-seg-btn" data-concil-f="Cosecha Hoy (D+1)">Hoy (D+1)</button>
+                <button class="ios-seg-btn" data-concil-f="Conciliado OK">Conciliadas</button>
+                <button class="ios-seg-btn" data-concil-f="todas">Todas</button>
+              </div>
+            </div>
+            <span class="muted" id="concil-count-lbl" style="font-size:11.5px;"></span>
+          </div>
+          <div class="table-wrap"><table class="data-table" id="tbl-concil"></table></div>
+        </div>
+
+        <div class="sub-card" style="border-color:rgba(245,158,11,0.3);">
+          <div style="display:flex;justify-content:space-between;align-items:flex-start;flex-wrap:wrap;gap:10px;margin-bottom:10px;">
+            <div>
+              <h4 style="font-size:14.5px;font-weight:700;margin:0 0 3px 0;color:#1C1C1E;">↻ Válvulas Homologadas (SAP → Mapa)</h4>
+              <p style="font-size:12px;color:#6E6E73;margin:0;">Registros de SAP cuyo turno original no existía en el mapa y fueron reasignados al código oficial por Módulo + Válvula.</p>
+            </div>
+            <span class="tag tag-amber" id="badge-homologados">0 registros</span>
+          </div>
+          <div class="table-wrap" style="max-height:260px;"><table class="data-table" id="tbl-homologados"></table></div>
+        </div>
+      </div>
+
+      <!-- TAB 7: ALERTAS DE DESTRABE (EXACTO A app.R: KPIs + 2 GRÁFICOS + TABLA + GUÍA) -->
+      <div class="tab-panel" id="tab-destrabe">
+        <div class="sub-card">
+          <div style="display:flex;justify-content:space-between;align-items:flex-start;flex-wrap:wrap;gap:12px;margin-bottom:12px;">
+            <div>
+              <h3 style="font-size:16px;font-weight:700;margin:0 0 4px 0;color:#1C1C1E;">Alertas de Destrabe y Sesgo de Proyección</h3>
+              <p style="font-size:12px;color:#8E8E93;margin:0;">Detección temprana de aceleración de maduración (stock verde), sesgo de turnos hermanos, inercia real y re-forecast de corto plazo (Conteo S-1)</p>
+            </div>
+            <button class="btn-ajustar-semana" id="btn-export-destrabe" style="background:#34C759;">Descargar Alertas (Excel)</button>
+          </div>
+          <div style="display:flex;align-items:flex-end;gap:14px;flex-wrap:wrap;padding-bottom:12px;margin-bottom:12px;border-bottom:1px solid rgba(0,0,0,0.06);">
+            <div class="filtro-item" style="min-width:220px;">
+              <label>Nivel de Alerta</label>
+              <select id="f-dest-subtipo">
+                <option value="">Todas</option>
+                <option value="ROJA_NUEVO">Roja — Destrabe Nuevo</option>
+                <option value="ROJA_COLA">Roja — Cola (ya cosechado)</option>
+                <option value="AZUL_SOBREPROY">Azul — Sobreproyección (Freno)</option>
+                <option value="AMBAR">Alerta Ámbar</option>
+                <option value="NORMAL">Normal</option>
+              </select>
+            </div>
+            <div class="filtro-item" style="min-width:260px;">
+              <label>Turno para Diagnóstico Profundo</label>
+              <select id="f-dest-turno"></select>
+            </div>
+          </div>
+          <div class="kpi-container" id="destrabe-kpis" style="margin-bottom:0;"></div>
+        </div>
+
+        <div class="grid-2" style="margin-bottom:16px;">
+          <div class="sub-card" style="margin-bottom:0;">
+            <strong style="font-size:14px;color:#1C1C1E;">1. Matriz de Presión de Stock Verde vs Caída Proyectada</strong>
+            <div style="font-size:11.5px;color:#8E8E93;margin-bottom:8px;">Zona roja (abajo-derecha): alto stock Verde sin ponderar + caída proyectada fuerte respecto a S-1.</div>
+            <div id="plot-destrabe-matriz" class="chart-box" style="height:360px;"></div>
+          </div>
+          <div class="sub-card" style="margin-bottom:0;">
+            <strong style="font-size:14px;color:#1C1C1E;">2. Semáforo de Sesgo en Turnos Hermanos (Error % S-1)</strong>
+            <div style="font-size:11.5px;color:#8E8E93;margin-bottom:8px;">Error % (Real vs Proy) en S-1. Módulos sobre +20% anticipan subestimación en turnos rezagados.</div>
+            <div id="plot-destrabe-hermanos" class="chart-box" style="height:360px;"></div>
+          </div>
+        </div>
+
+        <div class="grid-2" style="margin-bottom:16px;">
+          <div class="sub-card" style="margin-bottom:0;">
+            <strong style="font-size:14px;color:#1C1C1E;" id="titulo-dest-g3">3. Conteo de Fruta vs Cosecha (Por Turno)</strong>
+            <div style="font-size:11.5px;color:#8E8E93;margin-bottom:8px;">Bayas/planta (Conteo S-2) en barras apiladas vs Kg Proyectados y Reales en eje derecho.</div>
+            <div id="dest-g3-lock" class="dest-lock-box">
+              <div class="dest-lock-title">🔒 Vista disponible para 1 turno a la vez</div>
+              <div class="dest-lock-sub">Selecciona 1 Módulo y 1 Turno en los filtros superiores (o haz clic en una fila del ranking/tabla inferior) para desbloquear la evolución de fruta y cosecha.</div>
+            </div>
+            <div id="plot-destrabe-evol" class="chart-box" style="height:340px;display:none;"></div>
+          </div>
+          <div class="sub-card" style="margin-bottom:0;">
+            <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;margin-bottom:4px;">
+              <strong style="font-size:14px;color:#1C1C1E;" id="titulo-dest-g4">4. Maduración &amp; Re-Forecast (Por Turno)</strong>
+              <div class="ios-segmented-switch" id="dest-fase-switch">
+                <button class="ios-seg-btn" data-fase="VERDE">Verde</button>
+                <button class="ios-seg-btn" data-fase="FASE1">Fase 1</button>
+                <button class="ios-seg-btn active" data-fase="VERDE_F1">Verde + F1</button>
+                <button class="ios-seg-btn" data-fase="TODAS">Las 3</button>
+              </div>
+            </div>
+            <div id="dest-g4-lock" class="dest-lock-box">
+              <div class="dest-lock-title">🔒 Vista disponible para 1 turno a la vez</div>
+              <div class="dest-lock-sub">Selecciona 1 solo turno para visualizar su curva de maduración vs temperatura y el comparativo de Re-Forecast S-1.</div>
+            </div>
+            <div id="dest-g4-charts" style="display:none;">
+              <div id="plot-destrabe-mad" class="chart-box" style="height:185px;"></div>
+              <div id="plot-destrabe-ref" class="chart-box" style="height:155px;margin-top:6px;"></div>
+            </div>
+          </div>
+        </div>
+
+        <div class="sub-card" id="card-dest-ranking">
+          <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:10px;">
+            <div>
+              <strong style="font-size:14px;color:#1C1C1E;">Ranking de Turnos: Sobreproyección vs Subproyección (Destrabe)</strong>
+              <div style="font-size:11.5px;color:#8E8E93;">Ubica rápidamente los turnos con mayor riesgo de sobreproyección o subproyección. Haz clic en cualquier fila para abrir sus gráficos 3 y 4.</div>
+            </div>
+            <div class="ios-segmented-switch" id="dest-rank-switch">
+              <button class="ios-seg-btn active" data-rank="todos">Todos en Alerta</button>
+              <button class="ios-seg-btn" data-rank="subproy">Subproyección / Destrabe</button>
+              <button class="ios-seg-btn" data-rank="sobreproy">Sobreproyección (Freno)</button>
+            </div>
+          </div>
+          <div class="table-wrap" style="max-height:320px;"><table class="data-table" id="tbl-dest-ranking"></table></div>
+        </div>
+
+        <div class="sub-card">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
+            <strong style="font-size:14px;color:#1C1C1E;">Matriz de Diagnóstico y Score de Riesgo por Turno</strong>
+            <span style="font-size:11.5px;color:#8E8E93;">Ordenado por Score de Riesgo de Destrabe (0–100) · Clic en fila para ver Gráficos 3 y 4</span>
+          </div>
+          <div class="table-wrap"><table class="data-table" id="tbl-destrabe"></table></div>
+        </div>
+
+        <div class="sub-card" style="background:#F8FAFC;border-color:#E2E8F0;">
+          <strong style="font-size:13.5px;color:#0F172A;display:block;margin-bottom:8px;">Guía de Interpretación de Indicadores</strong>
+          <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:12px;font-size:12px;color:#334155;">
+            <div><b style="color:#DC2626;">1. Ratio Verdes / (F1 + F2) ≥ 4.0x (+30 pts)</b><p style="margin:4px 0 0 0;">Mide fruta verde represada detrás de Fase 1 y 2. Ratios ≥ 4x con Verdes ≥ 150/planta indican alto riesgo de destrabe.</p></div>
+            <div><b style="color:#EA580C;">2. Caída Proy vs Real S-1 ≤ -15% (+25 pts)</b><p style="margin:4px 0 0 0;">Si la cosecha real en S-1 no cayó fuerte (≥ -15%) pero el modelo proyecta desplome en S, suele reflejar un hueco temporal de conteo.</p></div>
+            <div><b style="color:#D97706;">3. Sesgo Turnos Hermanos S-1 ≥ +20% (+25 pts)</b><p style="margin:4px 0 0 0;">Promedio del error % (Real vs Proy) de los otros turnos del mismo Módulo y Variedad en S-1.</p></div>
+            <div><b style="color:#2563EB;">4. Salto Conteo F1+F2+Cr+Ma ≥ +35% (+20 pts)</b><p style="margin:4px 0 0 0;">Compara el conteo más reciente (S-1) contra el congelado (S-2). Un salto ≥ +35% confirma que el destrabe ya ocurrió en campo.</p></div>
+          </div>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <!-- MODAL 2: REGISTRAR COSECHA POR DÍA (EXACTO A app.R) -->
+  <div class="modal-backdrop" id="modal-edit-cell">
+    <div class="modal-box" style="max-width:580px;">
+      <div class="modal-header" style="align-items:flex-start;">
+        <div>
+          <div style="font-weight:700;font-size:16px;color:#0F172A;" id="edit-cell-title">Registrar Cosecha • Día</div>
+          <div style="font-size:12px;color:#64748B;margin-top:2px;" id="edit-cell-sub">Sector • Módulo • Turno</div>
+        </div>
+        <div style="display:flex;align-items:center;gap:8px;">
+          <span class="tag tag-amber" id="edit-cell-badge" style="font-size:11px;">Ajuste automático</span>
+          <button class="btn-deshacer-ajuste" style="height:28px;" onclick="closeModal('modal-edit-cell')">✕</button>
+        </div>
+      </div>
+      <div class="modal-body" style="max-height:76vh;overflow-y:auto;">
+        <div id="edit-cell-info-box" class="rc-info-card"></div>
+
+        <div style="display:flex;justify-content:space-between;align-items:baseline;margin:14px 0 6px;">
+          <span style="font-size:12.5px;font-weight:700;color:#1E293B;">Pasada a editar / mover</span>
+          <span style="font-size:11px;color:#64748B;">Cambia entre 1ª y 2ª para editar o mover cada una por separado</span>
+        </div>
+        <div class="ios-segmented-switch" id="edit-pasada-switch" style="width:100%;display:grid;grid-template-columns:1fr 1fr;margin-bottom:12px;">
+          <button class="ios-seg-btn active" data-edit-pas="1">1ª Pasada</button>
+          <button class="ios-seg-btn" data-edit-pas="2">2ª Pasada</button>
+        </div>
+
+        <div style="display:flex;justify-content:space-between;align-items:baseline;margin:10px 0 6px;">
+          <span style="font-size:12.5px;font-weight:600;color:#1E293B;">Día de cosecha programado</span>
+          <span style="font-size:11px;color:#64748B;">Puedes mover solo esta pasada a otro día de la semana</span>
+        </div>
+        <div class="ios-segmented-switch" id="edit-day-switch" style="width:100%;display:grid;grid-template-columns:repeat(6,1fr);margin-bottom:14px;">
+          <button class="ios-seg-btn" data-edit-dia="Lunes">Lunes</button>
+          <button class="ios-seg-btn" data-edit-dia="Martes">Martes</button>
+          <button class="ios-seg-btn" data-edit-dia="Miércoles">Miércoles</button>
+          <button class="ios-seg-btn" data-edit-dia="Jueves">Jueves</button>
+          <button class="ios-seg-btn" data-edit-dia="Viernes">Viernes</button>
+          <button class="ios-seg-btn" data-edit-dia="Sábado">Sábado</button>
+        </div>
+
+        <div style="font-size:12.5px;font-weight:600;color:#1E293B;margin-bottom:6px;">Forma de ingreso</div>
+        <div class="ios-segmented-switch" style="width:100%;display:grid;grid-template-columns:1fr 1fr;margin-bottom:12px;">
+          <button class="ios-seg-btn active" id="mode-kg-btn">Kilos directos</button>
+          <button class="ios-seg-btn" id="mode-rend-btn">Rendimiento y hectáreas</button>
+        </div>
+        <div id="edit-mode-kg">
+          <div class="form-field">
+            <label id="edit-kg-label">Kilos para 1ª Pasada (kg)</label>
+            <input type="number" id="edit-kg-input" step="0.01" min="0" />
+          </div>
+          <div class="rc-implicit-box">
+            <div>
+              <div style="font-size:12.5px;font-weight:600;color:#334155;" id="edit-implicit-lbl">Rendimiento implícito (0.00 ha disponibles)</div>
+              <div style="font-size:11px;color:#64748B;margin-top:2px;">Se calcula con las hectáreas asignadas a esta pasada</div>
+            </div>
+            <div style="font-size:16px;font-weight:800;color:#0F172A;" id="edit-implicit-val">0.0 kg/ha</div>
+          </div>
+        </div>
+        <div id="edit-mode-rend" style="display:none;">
+          <div class="form-grid">
+            <div class="form-field">
+              <label>Rendimiento (kg/ha)</label>
+              <input type="number" id="edit-rend-input" step="0.1" min="0" />
+            </div>
+            <div class="form-field">
+              <label>Área a cosechar (ha)</label>
+              <input type="number" id="edit-ha-input" step="0.01" min="0" />
+            </div>
+          </div>
+          <div class="rc-implicit-box">
+            <div style="font-size:12.5px;font-weight:600;color:#334155;">Kilos calculados (kg/ha × ha)</div>
+            <div style="font-size:16px;font-weight:800;color:#007AFF;" id="edit-calc-kg">0 kg</div>
+          </div>
+        </div>
+
+        <div class="form-field" style="margin-top:12px;">
+          <label>Nota / motivo (opcional)</label>
+          <input type="text" id="edit-nota-input" placeholder="Ej: Ajuste por cuadrilla, proyección validada" />
+        </div>
+      </div>
+      <div class="modal-footer" style="justify-content:space-between;flex-wrap:wrap;gap:6px;">
+        <div style="display:flex;gap:6px;">
+          <button class="btn-deshacer-ajuste btn-borrar-manuales" id="btn-cell-clear-pasada">Eliminar 1ª Pasada</button>
+          <button class="btn-deshacer-ajuste btn-borrar-manuales" id="btn-cell-restore">Restaurar SAP</button>
+        </div>
+        <div style="display:flex;gap:6px;">
+          <button class="btn-deshacer-ajuste" onclick="closeModal('modal-edit-cell')">Cancelar</button>
+          <button class="btn-ajustar-semana" id="btn-cell-save">Guardar registro</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: AGRUPAR POR DIMENSIONES (7/7) -->
+  <div class="modal-backdrop" id="modal-agrupar">
+    <div class="modal-box" style="max-width:460px;">
+      <div class="modal-header">
+        <div style="font-weight:700;font-size:15px;">Agrupar por Dimensiones</div>
+        <button class="btn-deshacer-ajuste" style="height:28px;" onclick="closeModal('modal-agrupar')">✕</button>
+      </div>
+      <div class="modal-body">
+        <p style="font-size:12px;color:#6E6E73;margin-top:0;">Selecciona las dimensiones visibles para consolidar dinámicamente Detalle Semanal:</p>
+        <div id="agrupar-checks" style="display:grid;grid-template-columns:1fr 1fr;gap:10px;margin:12px 0;">
+          <label class="agrupar-chk"><input type="checkbox" value="Sector" checked /> Sector</label>
+          <label class="agrupar-chk"><input type="checkbox" value="Módulo" checked /> Módulo</label>
+          <label class="agrupar-chk"><input type="checkbox" value="Turno" checked /> Turno</label>
+          <label class="agrupar-chk"><input type="checkbox" value="Válvula" /> Válvula</label>
+          <label class="agrupar-chk"><input type="checkbox" value="Variedad" checked /> Variedad</label>
+          <label class="agrupar-chk"><input type="checkbox" value="Tipo" checked /> Tipo</label>
+          <label class="agrupar-chk"><input type="checkbox" value="Breeder" checked /> Breeder</label>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button class="btn-deshacer-ajuste" id="btn-agrupar-reset">Restablecer 7/7</button>
+        <button class="btn-ajustar-semana" id="btn-agrupar-aplicar">Aplicar</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: FRECUENCIAS DE COSECHA -->
+  <div class="modal-backdrop" id="modal-frecuencias">
+    <div class="modal-box" style="max-width:760px;">
+      <div class="modal-header">
+        <div style="font-weight:700;font-size:15px;">⏱ Configuración de Frecuencias de Cosecha</div>
+        <button class="btn-deshacer-ajuste" style="height:28px;" onclick="closeModal('modal-frecuencias')">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="form-grid" style="margin-bottom:12px;">
+          <div class="form-field">
+            <label>Modo de Frecuencia</label>
+            <select id="p-modo">
+              <option value="automatico">Automático (Por Válvula — Histórico 2 sem)</option>
+              <option value="manual">Manual (Por Módulo y Variedad)</option>
+            </select>
+          </div>
+          <div class="form-field">
+            <label>Elasticidad de Frecuencia (%)</label>
+            <input type="number" id="p-elast" min="0" max="150" step="5" value="70" />
+          </div>
+        </div>
+        <div id="frec-sim-bar" style="padding:10px 12px;background:#F8FAFC;border:1px solid #E2E8F0;border-radius:10px;font-size:12px;color:#334155;margin-bottom:12px;"></div>
+        <div style="display:flex;gap:8px;margin-bottom:10px;flex-wrap:wrap;">
+          <button class="btn-reajustar-semana" id="btn-frec-hist">↻ Actualizar en base al histórico (S-2/S-1)</button>
+          <button class="btn-deshacer-ajuste" id="btn-frec-reset">Restablecer (Rocío 3d / Resto 7d)</button>
+        </div>
+        <div id="frec-mv-grid" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(175px,1fr));gap:8px;max-height:280px;overflow-y:auto;"></div>
+      </div>
+      <div class="modal-footer">
+        <button class="btn-deshacer-ajuste" onclick="closeModal('modal-frecuencias')">Cancelar</button>
+        <button class="btn-ajustar-semana" id="btn-save-frecuencias">Guardar Frecuencias</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: % 2ª PASADA ROCÍO -->
+  <div class="modal-backdrop" id="modal-rocio">
+    <div class="modal-box" style="max-width:680px;">
+      <div class="modal-header">
+        <div style="font-weight:700;font-size:15px;">🫐 Configuración % 2ª Pasada — Rocío</div>
+        <button class="btn-deshacer-ajuste" style="height:28px;" onclick="closeModal('modal-rocio')">✕</button>
+      </div>
+      <div class="modal-body">
+        <div style="display:flex;gap:8px;align-items:flex-end;margin-bottom:12px;flex-wrap:wrap;padding:10px;background:#FFFBEB;border-radius:10px;border:1px solid #FDE68A;">
+          <div class="form-field" style="width:140px;"><label>Aplicar a todos (%)</label><input type="number" id="rocio-bulk-pct" min="10" max="100" value="60" /></div>
+          <button class="btn-reajustar-semana" id="btn-rocio-apply-all">Aplicar a todos</button>
+          <button class="btn-deshacer-ajuste" id="btn-rocio-reset60">Restablecer 60%</button>
+        </div>
+        <div id="rocio-mod-grid" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:8px;max-height:300px;overflow-y:auto;"></div>
+      </div>
+      <div class="modal-footer">
+        <button class="btn-deshacer-ajuste" onclick="closeModal('modal-rocio')">Cancelar</button>
+        <button class="btn-ajustar-semana" id="btn-save-rocio">Guardar % Rocío</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: MADURACIÓN Y TENDENCIA FLORAL -->
+  <div class="modal-backdrop" id="modal-maduracion">
+    <div class="modal-box" style="max-width:760px;">
+      <div class="modal-header">
+        <div style="font-weight:700;font-size:15px;">🌸 Maduración y Tendencia Floral</div>
+        <button class="btn-deshacer-ajuste" style="height:28px;" onclick="closeModal('modal-maduracion')">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="form-grid" style="margin-bottom:12px;">
+          <div class="form-field">
+            <label>Sensibilidad de Tendencia Floral (%)</label>
+            <input type="number" id="p-sens" min="0" max="200" step="5" value="100" />
+          </div>
+          <div class="form-field">
+            <label>Umbral de Avance Semanal S-1 (%)</label>
+            <input type="number" id="p-umbral" min="5" max="90" step="1" value="15" />
+          </div>
+        </div>
+        <div style="display:flex;gap:8px;margin-bottom:12px;flex-wrap:wrap;align-items:center;">
+          <button class="btn-reajustar-semana" id="btn-calibrar-auto">⚡ Calibrar Todos los Turnos (Auto Pearson)</button>
+          <button class="btn-deshacer-ajuste btn-borrar-manuales" id="btn-limpiar-calibracion">Limpiar Turnos</button>
+          <span id="lbl-calibrados-count" style="font-size:11.5px;color:#6E6E73;"></span>
+        </div>
+        <div id="mad-mv-grid" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(175px,1fr));gap:8px;max-height:280px;overflow-y:auto;"></div>
+      </div>
+      <div class="modal-footer">
+        <button class="btn-deshacer-ajuste" onclick="closeModal('modal-maduracion')">Cancelar</button>
+        <button class="btn-ajustar-semana" id="btn-save-maduracion">Guardar Maduración</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL 1: AJUSTAR RENDIMIENTO POR PASADA (EXACTO A app.R) -->
+  <div class="modal-backdrop" id="modal-edit-kgha">
+    <div class="modal-box" style="max-width:560px;">
+      <div class="modal-header" style="align-items:flex-start;">
+        <div>
+          <div style="font-weight:700;font-size:16px;color:#0F172A;" id="kgha-modal-title">Ajustar Rendimiento • 1ª Pasada</div>
+          <div style="font-size:12px;color:#64748B;margin-top:2px;" id="kgha-modal-sub">Sector • Módulo • Turno</div>
+        </div>
+        <div style="display:flex;align-items:center;gap:8px;">
+          <span class="tag tag-amber" id="kgha-modal-badge" style="font-size:11px;">Ajuste automático</span>
+          <button class="btn-deshacer-ajuste" style="height:28px;" onclick="closeModal('modal-edit-kgha')">✕</button>
+        </div>
+      </div>
+      <div class="modal-body" style="max-height:76vh;overflow-y:auto;">
+        <div class="kgha-kpi-grid" id="kgha-kpi-cards"></div>
+        <div style="display:flex;justify-content:space-between;align-items:baseline;margin:14px 0 6px;">
+          <label for="kgha-modal-input" style="font-size:12.5px;font-weight:600;color:#1E293B;">Nuevo rendimiento objetivo (kg/ha)</label>
+          <a href="#" id="kgha-usar-proy-link" style="font-size:12px;font-weight:600;color:#2563EB;text-decoration:none;">Usar proyección (0.00)</a>
+        </div>
+        <input type="number" id="kgha-modal-input" step="0.01" min="0" style="width:100%;height:38px;border:1px solid #CBD5E1;border-radius:10px;padding:0 12px;font-size:14px;font-weight:600;" />
+
+        <div class="kgha-dist-box">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+            <div style="display:flex;align-items:center;gap:6px;">
+              <span style="font-size:12px;font-weight:700;color:#1E293B;">Distribución proporcional estimada</span>
+              <span class="tag tag-green" id="kgha-pct-sum-badge" style="font-size:10.5px;">100.0%</span>
+            </div>
+            <div style="font-size:12.5px;font-weight:700;color:#0F172A;" id="kgha-total-preview">Total: 0.00 kg</div>
+          </div>
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
+            <span style="font-size:11.5px;color:#475569;font-weight:600;">Días asignados para cosecha</span>
+            <span style="font-size:11px;color:#64748B;" id="kgha-days-count">1 día seleccionado</span>
+          </div>
+          <div class="kgha-days-bar" id="kgha-days-bar"></div>
+          <div id="kgha-day-rows" style="display:flex;flex-direction:column;gap:6px;margin-top:10px;"></div>
+          <div style="font-size:11px;color:#64748B;margin-top:10px;line-height:1.45;">
+            Nota: Puedes <b>asignar o remover días</b> con los botones superiores y editar los <b>porcentajes</b>. Al guardar, los valores de estos días se convertirán en <span style="color:#7C3AED;font-weight:600;">ediciones manuales</span> y el rendimiento ajustado del turno se actualizará al nuevo objetivo.
+          </div>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button class="btn-deshacer-ajuste" onclick="closeModal('modal-edit-kgha')">Cancelar</button>
+        <button class="btn-ajustar-semana" id="btn-save-kgha">Aplicar y Guardar como Manual</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: EXPORTAR TODOS (PNG) EN RESUMEN -->
+  <div class="modal-backdrop" id="modal-png-todos">
+    <div class="modal-box" style="max-width:480px;">
+      <div class="modal-header">
+        <div style="font-weight:700;font-size:15px;">🖼 Exportar Resúmenes (PNG)</div>
+        <button class="btn-deshacer-ajuste" style="height:28px;" onclick="closeModal('modal-png-todos')">✕</button>
+      </div>
+      <div class="modal-body" style="display:flex;flex-direction:column;gap:10px;">
+        <button class="btn-ajustar-semana" id="btn-png-opt-consolidado" style="width:100%;justify-content:center;">1. Reporte Consolidado (1 Sola Imagen)</button>
+        <button class="btn-reajustar-semana" id="btn-png-opt-individuales" style="width:100%;justify-content:center;">2. 3 Imágenes Individuales</button>
+        <button class="btn-deshacer-ajuste" id="btn-png-opt-todo" style="width:100%;justify-content:center;color:#15803d;border-color:rgba(52,199,89,0.4);">3. Descargar Todo (Consolidado + 3 Individuales)</button>
+      </div>
+      <div class="modal-footer">
+        <button class="btn-deshacer-ajuste" onclick="closeModal('modal-png-todos')">Cerrar</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: ESCENARIOS -->
+  <div class="modal-backdrop" id="modal-escenarios">
+    <div class="modal-box" style="max-width:740px;">
+      <div class="modal-header">
+        <div style="font-weight:700;font-size:15px;">Escenarios de Ajuste Semanal</div>
+        <button class="btn-deshacer-ajuste" style="height:28px;" onclick="closeModal('modal-escenarios')">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="form-grid" style="margin-bottom:12px;">
+          <div class="form-field">
+            <label>Nombre del Nuevo Escenario</label>
+            <input type="text" id="esc-nombre" placeholder="Ej. Ajuste Miércoles V1" />
+          </div>
+          <div class="form-field">
+            <label>Descripción</label>
+            <input type="text" id="esc-desc" placeholder="Notas o supuestos aplicados" />
+          </div>
+        </div>
+        <button class="btn-ajustar-semana" id="btn-save-esc" style="margin-bottom:14px;">+ Guardar Escenario Actual</button>
+        <div class="table-wrap" style="max-height:300px;">
+          <table class="data-table" id="tbl-escenarios"></table>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button class="btn-deshacer-ajuste" onclick="closeModal('modal-escenarios')">Cerrar</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL 3: EXPLICACIÓN Y AUDITORÍA DEL TURNO (EXACTO A app.R) -->
+  <div class="modal-backdrop" id="modal-diag">
+    <div class="modal-box" style="max-width:780px;">
+      <div class="modal-header">
+        <div id="diag-title" style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-size:13px;"></div>
+        <button class="btn-deshacer-ajuste" style="height:28px;" onclick="closeModal('modal-diag')">✕</button>
+      </div>
+      <div class="modal-body" id="diag-body" style="max-height:78vh;overflow-y:auto;"></div>
+      <div class="modal-footer">
+        <button class="btn-deshacer-ajuste" onclick="closeModal('modal-diag')">Cerrar</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="toast" id="toast"></div>
+  <script src="js/app.js"></script>
+</body>
+</html>

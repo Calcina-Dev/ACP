@@ -1,0 +1,7 @@
+library(httr)
+r <- GET("http://127.0.0.1:7868")
+content_txt <- content(r, "text", encoding = "UTF-8")
+cat("Status:", status_code(r), "\n")
+cat("Has dropzone_loader_overlay:", grepl("dropzone_loader_overlay", content_txt), "\n")
+cat("Has dropzone_loader_step:", grepl("dropzone_loader_step", content_txt), "\n")
+cat("Has dropzone-progress-bar:", grepl("dropzone-progress-bar", content_txt), "\n")

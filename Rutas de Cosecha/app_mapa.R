@@ -96,8 +96,9 @@ particiones_multivariedad_default <- tibble::tribble(
 )
 
 aplicar_particiones_multivariedad <- function(df) {
-  ruta_part <- "D:/modulo_mapa_valvulas/particiones_multivariedad.rds"
-  if (!file.exists(ruta_part) && exists("ruta_raiz_arandano")) ruta_part <- file.path(ruta_raiz_arandano, "particiones_multivariedad.rds")
+  ruta_part <- if (exists("ruta_estado_apps")) file.path(ruta_estado_apps, "RUTAS_particiones_multivariedad.rds") else ""
+  if (!nzchar(ruta_part) || !file.exists(ruta_part)) ruta_part <- "D:/modulo_mapa_valvulas/particiones_multivariedad.rds"
+  if (!file.exists(ruta_part) && exists("ruta_raiz_arandano")) ruta_part <- file.path(ruta_raiz_arandano, "Proyectos R", "estado_apps", "RUTAS_particiones_multivariedad.rds")
   if (!file.exists(ruta_part)) ruta_part <- "particiones_multivariedad.rds"
   
   parts_def <- if (file.exists(ruta_part)) {
@@ -148,14 +149,43 @@ aplicar_particiones_multivariedad <- function(df) {
   df
 }
 
-# 1. Definir rutas de persistencia (Google Drive + Respaldo Local + Google Sheets Webhook)
-ruta_raiz_arandano   <- "G:/Unidades compartidas/Compartido Proyecciones/3.- Arándano"
-ruta_rutas_principal <- file.path(ruta_raiz_arandano, "rutas_cosecha_mapa.rds")
+# 1. Definir rutas de persistencia (OneDrive dinámico por usuario + Respaldo Local + Google Sheets Webhook)
+resolver_raiz_arandano <- function() {
+  subruta <- file.path("Proyecciones Agrícolas ACP - General", "3.- Arándano")
+  candidatos <- character(0)
+  env_custom <- Sys.getenv("ACP_ARANDANO_ROOT", unset = "")
+  if (nzchar(env_custom)) candidatos <- c(candidatos, env_custom)
+  for (v in c("OneDriveCommercial", "OneDrive")) {
+    od <- Sys.getenv(v, unset = "")
+    if (nzchar(od)) candidatos <- c(candidatos, file.path(od, subruta))
+  }
+  up <- Sys.getenv("USERPROFILE", unset = "")
+  if (nzchar(up)) {
+    candidatos <- c(
+      candidatos,
+      file.path(up, "OneDrive - AGRICOLA CERRO PRIETO S.A", subruta),
+      file.path(up, "AGRICOLA CERRO PRIETO S.A", subruta)
+    )
+    od_dirs <- tryCatch(list.dirs(up, full.names = TRUE, recursive = FALSE), error = function(e) character(0))
+    od_dirs <- od_dirs[grepl("OneDrive", basename(od_dirs), ignore.case = TRUE)]
+    if (length(od_dirs) > 0) candidatos <- c(candidatos, file.path(od_dirs, subruta))
+  }
+  candidatos <- unique(gsub("\\\\", "/", candidatos[nzchar(candidatos)]))
+  for (p in candidatos) {
+    if (dir.exists(p)) return(p)
+  }
+  if (length(candidatos) > 0) candidatos[1] else file.path(path.expand("~"), "OneDrive - AGRICOLA CERRO PRIETO S.A", subruta)
+}
+
+ruta_raiz_arandano   <- resolver_raiz_arandano()
+ruta_proyectos_r     <- file.path(ruta_raiz_arandano, "Proyectos R")
+ruta_estado_apps     <- file.path(ruta_proyectos_r, "estado_apps")
+ruta_rutas_principal <- file.path(ruta_estado_apps, "RUTAS_mapa_cosecha.rds")
 ruta_rutas_local     <- "D:/modulo_mapa_valvulas/rutas_cosecha_mapa.rds"
 url_webhook_sheets   <- "https://script.google.com/macros/s/AKfycby6wa7fNcT-ofGLceojaX_HraGwZrJj4GzLyEZHTg-hQ8OrfzMjf-kUOHYz8PLfXKdubA/exec"
 
-# Detectar si estamos ejecutando en la nube (shinyapps.io / servidor sin unidades G: ni D:)
-es_entorno_nube <- !dir.exists("G:/") && !dir.exists("D:/")
+# Detectar si estamos ejecutando en la nube (shinyapps.io / servidor sin OneDrive sincronizado ni D:)
+es_entorno_nube <- !dir.exists(ruta_raiz_arandano) && !dir.exists("D:/")
 
 # ID o enlace compartido de Google Drive de datos_maestros_cosecha_2026.RData (para shinyapps.io)
 id_drive_data_maestra <- "1W2OXKfCIXtuOesplFXp4nzLrPpTvkeRc"
@@ -206,7 +236,7 @@ descargar_data_maestra_drive <- function(id_archivo, destino = "datos_maestros_c
 }
 
 # Carga de datos maestros unificados (RData): en la nube se conecta DIRECTAMENTE a Google Drive
-ruta_rdata_drive_g <- file.path(ruta_raiz_arandano, "datos_maestros_cosecha_2026.RData")
+ruta_rdata_drive_g <- file.path(ruta_proyectos_r, "MASTER_datos_arandano_2026.RData")
 ruta_rdata_local_1 <- "D:/modulo_mapa_valvulas/datos_maestros_cosecha_2026.RData"
 ruta_rdata_local_2 <- "D:/datos_maestros_cosecha_2026.RData"
 
@@ -282,8 +312,8 @@ refrescar_data_maestra_en_caliente <- function(forzar_nube = FALSE) {
         if (exists("df_valvulas", envir = .GlobalEnv) && exists("asignar_grupo_modulo", envir = .GlobalEnv)) {
           .GlobalEnv$df_valvulas <- .GlobalEnv$df_valvulas %>%
             mutate(
-              Variedad   = ifelse(norm_codigo_valvula(codigo) == "M11-T15-V74", "SEKOYA BEAUTY", limpiar_variedad(Variedad)),
-              color_base = if ("color_base" %in% names(.)) ifelse(norm_codigo_valvula(codigo) == "M11-T15-V74", "#E0F2FE", color_base) else "#E0F2FE"
+              Variedad   = case_when(norm_codigo_valvula(codigo) == "M11-T15-V74" ~ "SEKOYA BEAUTY", norm_codigo_valvula(codigo) == "M11-T19-V55" ~ "SEKOYA POP", TRUE ~ limpiar_variedad(Variedad)),
+              color_base = if ("color_base" %in% names(.)) case_when(norm_codigo_valvula(codigo) == "M11-T15-V74" ~ "#E0F2FE", norm_codigo_valvula(codigo) == "M11-T19-V55" ~ "#FDE68A", TRUE ~ color_base) else "#E0F2FE"
             )
           .GlobalEnv$df_valvulas <- aplicar_particiones_multivariedad(.GlobalEnv$df_valvulas)
           if (!"Grupo" %in% names(.GlobalEnv$df_valvulas)) {
@@ -489,8 +519,8 @@ df_valvulas <- df_valvulas %>%
     id         = as.character(id),
     Módulo     = as.character(suppressWarnings(as.numeric(sub("\\..*", "", as.character(Módulo))))),
     Turno      = as.character(suppressWarnings(as.numeric(Turno))),
-    Variedad   = ifelse(norm_codigo_valvula(codigo) == "M11-T15-V74", "SEKOYA BEAUTY", limpiar_variedad(Variedad)),
-    color_base = if ("color_base" %in% names(.)) ifelse(norm_codigo_valvula(codigo) == "M11-T15-V74", "#E0F2FE", color_base) else "#E0F2FE",
+    Variedad   = case_when(norm_codigo_valvula(codigo) == "M11-T15-V74" ~ "SEKOYA BEAUTY", norm_codigo_valvula(codigo) == "M11-T19-V55" ~ "SEKOYA POP", TRUE ~ limpiar_variedad(Variedad)),
+    color_base = if ("color_base" %in% names(.)) case_when(norm_codigo_valvula(codigo) == "M11-T15-V74" ~ "#E0F2FE", norm_codigo_valvula(codigo) == "M11-T19-V55" ~ "#FDE68A", TRUE ~ color_base) else "#E0F2FE",
     Área       = suppressWarnings(as.numeric(Área))
   )
 
@@ -864,26 +894,27 @@ obtener_rutas_google_sheets <- function(sem_num = NULL) {
     }
     
     df_clean <- tibble(
-      Campaña        = get_chr("^campa[nñ]a$", "2026"),
-      Semana         = get_num("^semana$", NA_real_),
-      Modo_Raw       = get_chr("^modo$", "Proyeccion"),
-      Num_Pasada     = get_num("^pasada$", 1),
-      Codigo_Valvula = get_chr("^codigo.*valvula$|^codigo$", ""),
-      Variedad_Sheet = get_chr("^variedad$", ""),
-      Area_Sheet     = round(get_num("^area.*fisica|^area", 0), 2),
-      Lunes          = get_num("pct.*lun", 0),
-      Martes         = get_num("pct.*mar", 0),
-      Miércoles      = get_num("pct.*mie", 0),
-      Jueves         = get_num("pct.*jue", 0),
-      Viernes        = get_num("pct.*vie", 0),
-      Sábado         = get_num("pct.*sab", 0),
-      Kg_Lunes       = get_num("kg.*lun", 0),
-      Kg_Martes      = get_num("kg.*mar", 0),
-      Kg_Miércoles   = get_num("kg.*mie", 0),
-      Kg_Jueves      = get_num("kg.*jue", 0),
-      Kg_Viernes     = get_num("kg.*vie", 0),
-      Kg_Sábado      = get_num("kg.*sab", 0),
-      Cells_Str_Sheet = get_chr("^cells.*str$", ""),
+      Campaña          = get_chr("^campa[nñ]a$", "2026"),
+      Semana           = get_num("^semana$", NA_real_),
+      Modo_Raw         = get_chr("^modo$", "Proyeccion"),
+      Num_Pasada       = get_num("^pasada$", 1),
+      Version_Raw      = get_chr("^version$", ""),
+      Codigo_Valvula   = get_chr("^codigo.*valvula$|^codigo$", ""),
+      Variedad_Sheet   = get_chr("^variedad$", ""),
+      Area_Sheet       = round(get_num("^area.*fisica|^area", 0), 2),
+      Lunes            = get_num("pct.*lun", 0),
+      Martes           = get_num("pct.*mar", 0),
+      Miércoles        = get_num("pct.*mie", 0),
+      Jueves           = get_num("pct.*jue", 0),
+      Viernes          = get_num("pct.*vie", 0),
+      Sábado           = get_num("pct.*sab", 0),
+      Kg_Lunes         = get_num("kg.*lun", 0),
+      Kg_Martes        = get_num("kg.*mar", 0),
+      Kg_Miércoles     = get_num("kg.*mie", 0),
+      Kg_Jueves        = get_num("kg.*jue", 0),
+      Kg_Viernes       = get_num("kg.*vie", 0),
+      Kg_Sábado        = get_num("kg.*sab", 0),
+      Cells_Str_Sheet  = get_chr("^cells.*str$", ""),
       Fecha_Hora_Sheet = get_chr("^fecha.*hora$", "")
     ) %>%
       filter(!is.na(Semana), nzchar(Codigo_Valvula)) %>%
@@ -895,7 +926,9 @@ obtener_rutas_google_sheets <- function(sem_num = NULL) {
           TRUE ~ "Proyeccion"
         ),
         codigo_norm   = norm_codigo_valvula(Codigo_Valvula),
-        variedad_norm = limpiar_variedad(Variedad_Sheet)
+        variedad_norm = limpiar_variedad(Variedad_Sheet),
+        Version_Num   = coalesce(suppressWarnings(as.numeric(gsub("[^0-9]", "", Version_Raw))), 0),
+        Row_Ord_Sheet = row_number()
       )
     
     if (nrow(df_clean) == 0) return(esquema_vacio_rutas())
@@ -971,6 +1004,7 @@ obtener_rutas_google_sheets <- function(sem_num = NULL) {
         cells_str           = coalesce(as.character(Cells_Str_Sheet), ""),
         Fecha_Actualizacion = parse_fecha_sheet(Fecha_Hora_Sheet)
       ) %>%
+      arrange(Version_Num, Row_Ord_Sheet) %>%
       group_by(Campaña, Semana, Tipo_Registro, Num_Pasada, id) %>%
       slice_tail(n = 1) %>%
       ungroup() %>%
@@ -3710,16 +3744,21 @@ ui <- fluidPage(
       }
     }
     
-    function handleDayKgCommit(diaNombre, valStr, el, force = false) {
-      if (activeMode === 'CosechaOficial' || (window.USER_PERMISOS && window.USER_PERMISOS.es_visualizador)) return;
+    function handleDayKgCommit(diaNombre, valStr, el, force = false, modeOverride = null) {
+      const targetMode = modeOverride || activeMode;
+      if (targetMode === 'CosechaOficial' || (window.USER_PERMISOS && window.USER_PERMISOS.es_visualizador)) return;
       const rawVal = (valStr || '').replace(/[^0-9.]/g, '');
       const kgNum = Math.round(parseFloat(rawVal) || 0);
       
       const prevVal = el && el.dataset.lastVal !== undefined ? Math.round(parseFloat(el.dataset.lastVal) || 0) : null;
-      if (!force && prevVal !== null && kgNum === prevVal) {
+      if (!force && prevVal !== null && kgNum === prevVal && !(el && el.dataset.dirtyForSave === '1')) {
         return;
       }
-      if (el) el.dataset.lastVal = String(kgNum);
+      if (el) {
+        el.dataset.lastVal = String(kgNum);
+        el.dataset.dirtyForSave = '1';
+        el.dataset.dirtyMode = targetMode;
+      }
       
       // Sincronizar inmediatamente trazos/áreas del canvas con Shiny antes de solicitar prorrateo
       syncStateToShiny(true);
@@ -3728,7 +3767,7 @@ ui <- fluidPage(
         Shiny.setInputValue('ingresar_kg_dia', {
           dia: diaNombre,
           kg: isNaN(kgNum) ? 0 : kgNum,
-          modo: activeMode,
+          modo: targetMode,
           pasada: activePass,
           ts: Date.now()
         }, { priority: 'event' });
@@ -3953,8 +3992,73 @@ ui <- fluidPage(
       updateMenuIndicator();
     }
     
+    function refreshDayInputsFromLocalSlots(modeName) {
+      const idToKeyMap = {
+        input_kg_lunes: 'lunes',
+        input_kg_martes: 'martes',
+        input_kg_miercoles: 'miercoles',
+        input_kg_jueves: 'jueves',
+        input_kg_viernes: 'viernes',
+        input_kg_sabado: 'sabado'
+      };
+      const totals = { lunes: 0, martes: 0, miercoles: 0, jueves: 0, viernes: 0, sabado: 0 };
+      const k1 = slotKey(modeName, 1);
+      const k2 = slotKey(modeName, 2);
+      for (let i = 0; i < VALVES_DATA.length; i++) {
+        const v = VALVES_DATA[i];
+        if (filteredIds !== null && !filteredIds.has(v.id)) continue;
+        const s1 = v.slots && v.slots[k1];
+        const s2 = v.slots && v.slots[k2];
+        for (let d of DAY_KEYS) {
+          if (s1 && s1.kg) totals[d] += (Number(s1.kg[d]) || 0);
+          if (s2 && s2.kg) totals[d] += (Number(s2.kg[d]) || 0);
+        }
+      }
+      Object.keys(idToKeyMap).forEach(inpId => {
+        const el = document.getElementById(inpId);
+        if (!el) return;
+        const dKey = idToKeyMap[inpId];
+        const val = Math.round(totals[dKey] || 0);
+        el.value = val > 0 ? val.toLocaleString('en-US') : '';
+        el.dataset.lastVal = String(val);
+        el.dataset.dirtyForSave = '0';
+        el.dataset.dirtyMode = modeName;
+      });
+    }
+
+    function commitPendingDayKgInputsForMode(prevMode) {
+      if (!prevMode || prevMode === 'CosechaOficial' || (window.USER_PERMISOS && window.USER_PERMISOS.es_visualizador)) return;
+      const idToColMap = {
+        input_kg_lunes: 'Lunes',
+        input_kg_martes: 'Martes',
+        input_kg_miercoles: 'Miércoles',
+        input_kg_jueves: 'Jueves',
+        input_kg_viernes: 'Viernes',
+        input_kg_sabado: 'Sábado'
+      };
+      document.querySelectorAll('.day-kg-input').forEach(inp => {
+        const colName = idToColMap[inp.id];
+        if (!colName) return;
+        const v = Math.round(parseFloat((inp.value || '').replace(/[^0-9.]/g, '')) || 0);
+        const lastV = Math.round(parseFloat(inp.dataset.lastVal || '0') || 0);
+        if (Math.abs(v - lastV) >= 1) {
+          handleDayKgCommit(colName, inp.value, inp, true, prevMode);
+        }
+        inp.dataset.dirtyForSave = '0';
+        if (document.activeElement === inp) {
+          inp.dataset.committedByEnter = '1';
+          inp.blur();
+          inp.dataset.committedByEnter = '0';
+        }
+      });
+    }
+
     function setMode(modeName) {
+      if (activeMode && activeMode !== modeName) {
+        commitPendingDayKgInputsForMode(activeMode);
+      }
       activeMode = modeName;
+      refreshDayInputsFromLocalSlots(modeName);
       document.getElementById('btn-mode-proy').classList.toggle('active', modeName === 'Proyeccion');
       const btnCosCampo = document.getElementById('btn-mode-cos-campo');
       if (btnCosCampo) btnCosCampo.classList.toggle('active-cosecha', modeName === 'CosechaCampo' || modeName === 'Cosecha');
@@ -4117,6 +4221,9 @@ ui <- fluidPage(
       // Asegurar que todos los inputs de kilos guarden su valor actual y pierdan foco
       // para evitar que un evento de blur posterior active cambios pendientes falsos
       const kgsEdited = {};
+      const kgs = {
+        Lunes: 0, Martes: 0, Miércoles: 0, Jueves: 0, Viernes: 0, Sábado: 0
+      };
       const idToColMap = {
         input_kg_lunes: 'Lunes',
         input_kg_martes: 'Martes',
@@ -4128,12 +4235,17 @@ ui <- fluidPage(
       document.querySelectorAll('.day-kg-input').forEach(inp => {
         const v = Math.round(parseFloat((inp.value || '').replace(/[^0-9.]/g, '')) || 0);
         const lastV = parseFloat(inp.dataset.lastVal || '0') || 0;
+        const wasDirty = (inp.dataset.dirtyForSave === '1' && (!inp.dataset.dirtyMode || inp.dataset.dirtyMode === activeMode));
         const colName = idToColMap[inp.id];
         if (colName) {
-          kgsEdited[colName] = (Math.abs(v - lastV) >= 1);
+          kgs[colName] = v;
+          kgsEdited[colName] = wasDirty || (Math.abs(v - lastV) >= 1);
         }
         inp.dataset.lastVal = String(v);
+        inp.dataset.dirtyForSave = '0';
+        inp.dataset.committedByEnter = '1';
         inp.blur();
+        inp.dataset.committedByEnter = '0';
       });
       
       // Feedback visual inmediato: pasar a azul y mostrar estado de guardado
@@ -4149,14 +4261,6 @@ ui <- fluidPage(
       syncStateToShiny(true);
       
       showIosLoader('Guardando Ruta...', 'Sincronizando con Google Sheets y Disco');
-      const kgs = {
-        Lunes:     parseFloat(($('#input_kg_lunes').val() || '').replace(/[^0-9.]/g, '')) || 0,
-        Martes:    parseFloat(($('#input_kg_martes').val() || '').replace(/[^0-9.]/g, '')) || 0,
-        Miércoles: parseFloat(($('#input_kg_miercoles').val() || '').replace(/[^0-9.]/g, '')) || 0,
-        Jueves:    parseFloat(($('#input_kg_jueves').val() || '').replace(/[^0-9.]/g, '')) || 0,
-        Viernes:   parseFloat(($('#input_kg_viernes').val() || '').replace(/[^0-9.]/g, '')) || 0,
-        Sábado:    parseFloat(($('#input_kg_sabado').val() || '').replace(/[^0-9.]/g, '')) || 0
-      };
       if (window.Shiny && window.Shiny.setInputValue) {
         Shiny.setInputValue('guardar_ruta_con_kilos', {
           modo:             activeMode,
@@ -5893,9 +5997,9 @@ ui <- fluidPage(
       const maxAvailablePctPre = getMaxAvailablePctForDay(v, slot, activeDay);
       if (maxAvailablePctPre <= 0) {
         if (activePass === 2) {
-          showMapToast(🔒 Válvula  no tiene área cosechada en 1ª Pasada previa a .);
+          showMapToast(`🔒 Válvula ${v.codigo} no tiene área cosechada en 1ª Pasada previa a ${DAY_NAMES[activeDay]}.`);
         } else {
-          showMapToast(🔒 Válvula  ya está al 100% con otros días en ª Pasada.);
+          showMapToast(`🔒 Válvula ${v.codigo} ya está al 100% con otros días en ${activePass}ª Pasada.`);
         }
         return;
       }
@@ -7150,6 +7254,7 @@ ui <- fluidPage(
         });
         
         Shiny.addCustomMessageHandler('actualizar_kilos_ui', function(message) {
+          const msgMode = message.modo || activeMode;
           const dayTotals = message.day_totals || {};
           const mapInputIds = {
             'Lunes':     'input_kg_lunes',
@@ -7160,14 +7265,20 @@ ui <- fluidPage(
             'Sábado':    'input_kg_sabado'
           };
           
-          Object.keys(mapInputIds).forEach(dName => {
-            const el = document.getElementById(mapInputIds[dName]);
-            if (el && document.activeElement !== el) {
-              const val = Math.round(Number(dayTotals[dName]) || 0);
-              el.value = val > 0 ? val.toLocaleString('en-US') : '';
-              el.dataset.lastVal = String(val);
-            }
-          });
+          if (msgMode === activeMode) {
+            Object.keys(mapInputIds).forEach(dName => {
+              const el = document.getElementById(mapInputIds[dName]);
+              if (el && document.activeElement !== el) {
+                const isPendingSameMode = (el.dataset.dirtyForSave === '1' && (!el.dataset.dirtyMode || el.dataset.dirtyMode === activeMode));
+                const val = Math.round(Number(dayTotals[dName]) || 0);
+                if (!isPendingSameMode || val > 0) {
+                  el.value = val > 0 ? val.toLocaleString('en-US') : '';
+                  el.dataset.lastVal = String(val);
+                  if (val > 0) el.dataset.dirtyForSave = '0';
+                }
+              }
+            });
+          }
           
           const valveKilos = message.valve_kilos || [];
           const byId = new Map(VALVES_DATA.map(v => [String(v.id), v]));
@@ -7204,6 +7315,24 @@ ui <- fluidPage(
               b.dataset.rawKg = String(kgSugerido);
             }
           });
+        });
+        
+        Shiny.addCustomMessageHandler('reset_kg_lastval', function(message) {
+          const mapInputIds = {
+            'Lunes':     'input_kg_lunes',
+            'Martes':    'input_kg_martes',
+            'Miércoles': 'input_kg_miercoles',
+            'Jueves':    'input_kg_jueves',
+            'Viernes':   'input_kg_viernes',
+            'Sábado':    'input_kg_sabado'
+          };
+          const elId = message && message.dia ? mapInputIds[message.dia] : null;
+          const el = elId ? document.getElementById(elId) : null;
+          if (el) {
+            el.dataset.lastVal = '0';
+            el.dataset.dirtyForSave = '1';
+            el.dataset.dirtyMode = message.modo || activeMode;
+          }
         });
         
         Shiny.addCustomMessageHandler('limpiar_dia_activo', function(message) {
@@ -7507,6 +7636,14 @@ ui <- fluidPage(
       $(document).on('click', '#btn_sincronizar_sheets', function() {
         const s = $('#sel_semana').val() || '';
         showIosLoader('Sincronizando' + (s ? (' Semana ' + s) : '') + '...', 'Descargando rutas vigentes desde Google Sheets y Data Maestra');
+      });
+      
+      // Marcar cambios pendientes apenas el usuario edita cualquier casilla de kilos
+      $(document).on('input', '.day-kg-input', function() {
+        if (activeMode === 'CosechaOficial' || (window.USER_PERMISOS && window.USER_PERMISOS.es_visualizador)) return;
+        this.dataset.dirtyForSave = '1';
+        this.dataset.dirtyMode = activeMode;
+        marcarCambiosPendientes(true);
       });
     }
     registerShinyHandlers();
@@ -8042,8 +8179,15 @@ server <- function(input, output, session) {
     if (is.na(sem_num)) sem_num <- suppressWarnings(as.numeric(isolate(input$sel_semana)))
     if (is.na(sem_num)) return(FALSE)
     
-    m_act <- if (!is.null(modo)) modo else modo_activo()
-    p_acts <- if (!is.null(pasada)) as.numeric(pasada) else pasada_activa()
+    modos_editables <- c("Proyeccion", "CosechaCampo", "Rectificacion")
+    modos_proc <- if (is.null(modo) || any(modo == "TODOS")) {
+      modos_editables
+    } else {
+      m_norm <- ifelse(as.character(modo) == "Cosecha", "CosechaCampo", as.character(modo))
+      res_m  <- intersect(modos_editables, unique(m_norm))
+      if (length(res_m) == 0) modos_editables else res_m
+    }
+    p_acts <- if (!is.null(pasada)) as.numeric(pasada) else c(1, 2)
     
     usr <- usuario_autenticado_rv()
     if (!is.null(usr) && usr$rol == "Visualizador") {
@@ -8066,7 +8210,7 @@ server <- function(input, output, session) {
       hay_filtro_activo <- length(ids_alcance) > 0 && length(ids_alcance) < nrow(df_valvulas)
     }
     
-    # Solo persistir rutas editables (Proyección y Cosecha Campo), sin sobreescribir Cosecha Oficial
+    # Solo persistir rutas editables (Proyección, Cosecha Campo y Rectificaciones), sin sobreescribir Cosecha Oficial
     df_guardar_sem <- df_prog_semana %>%
       filter(Tipo_Registro %in% c("Proyeccion", "CosechaCampo", "Cosecha", "Rectificacion")) %>%
       mutate(Tipo_Registro = as.character(ifelse(Tipo_Registro == "Cosecha", "CosechaCampo", Tipo_Registro))) %>%
@@ -8094,23 +8238,29 @@ server <- function(input, output, session) {
         cells_str, Fecha_Actualizacion
       )
     
-    # ALCANCE DE ENVÍO Y PROTECCIÓN MULTI-CAMBIO:
-    # Detectamos todas las válvulas modificadas por el usuario comparando contra:
-    # 1) base_cliente_semana_rv() (lo que el usuario tenía en pantalla antes de editar)
-    # 2) rutas_disco_rv() (lo último persistido en disco local)
-    # Y las acumulamos en ids_modificados_sesion_rv para que si el usuario guarda varias veces seguidas
-    # (o cambia de filtro entre guardados), NUNCA se borren sus cambios previos al fusionar con Google Sheets.
+    # ALCANCE DE ENVÍO Y PROTECCIÓN MULTI-MODO / MULTI-CAMBIO:
+    # Evaluamos SIEMPRE los tres modos editables (Proyección, Cosecha Campo y Rectificaciones) para que,
+    # si el usuario pintó en Rectificaciones y luego volvió a Cosecha Campo antes de presionar "Guardar Ruta"
+    # (o viceversa), NUNCA se descarten ni se pisen las rectificaciones con el estado remoto de Google Sheets.
     if (!exists("ids_usuario", inherits = FALSE)) ids_usuario <- df_valvulas$id
     
-    base_cli <- isolate(base_cliente_semana_rv()) %>%
-      filter(Tipo_Registro == m_act, Num_Pasada %in% p_acts) %>%
-      select(id, Num_Pasada, Lunes_c = Lunes, Martes_c = Martes, Miercoles_c = Miércoles, Jueves_c = Jueves, Viernes_c = Viernes, Sabado_c = Sábado,
+    expandir_por_codigo <- function(ids_vec) {
+      if (length(ids_vec) == 0) return(character(0))
+      cods <- unique(df_valvulas$codigo[df_valvulas$id %in% ids_vec])
+      intersect(df_valvulas$id[df_valvulas$codigo %in% cods], ids_usuario)
+    }
+    
+    base_cli_all <- isolate(base_cliente_semana_rv()) %>%
+      mutate(Tipo_Registro = as.character(ifelse(Tipo_Registro == "Cosecha", "CosechaCampo", Tipo_Registro))) %>%
+      filter(Tipo_Registro %in% modos_editables, Num_Pasada %in% c(1, 2)) %>%
+      select(Tipo_Registro, id, Num_Pasada, Lunes_c = Lunes, Martes_c = Martes, Miercoles_c = Miércoles, Jueves_c = Jueves, Viernes_c = Viernes, Sabado_c = Sábado,
              Kg_Lun_c = Kg_Lunes, Kg_Mar_c = Kg_Martes, Kg_Mie_c = Kg_Miércoles, Kg_Jue_c = Kg_Jueves, Kg_Vie_c = Kg_Viernes, Kg_Sab_c = Kg_Sábado,
              cells_str_c = cells_str)
     
-    diff_cliente <- df_prog_semana %>%
-      filter(Tipo_Registro == m_act, Num_Pasada %in% p_acts) %>%
-      left_join(base_cli, by = c("id", "Num_Pasada")) %>%
+    diff_cliente_all <- df_prog_semana %>%
+      mutate(Tipo_Registro = as.character(ifelse(Tipo_Registro == "Cosecha", "CosechaCampo", Tipo_Registro))) %>%
+      filter(Tipo_Registro %in% modos_editables, Num_Pasada %in% c(1, 2)) %>%
+      left_join(base_cli_all, by = c("Tipo_Registro", "id", "Num_Pasada")) %>%
       mutate(
         across(c(Lunes_c, Martes_c, Miercoles_c, Jueves_c, Viernes_c, Sabado_c,
                  Kg_Lun_c, Kg_Mar_c, Kg_Mie_c, Kg_Jue_c, Kg_Vie_c, Kg_Sab_c), ~ coalesce(as.numeric(.), 0)),
@@ -8124,15 +8274,17 @@ server <- function(input, output, session) {
         coalesce(as.character(cells_str), "") != cells_str_c
       )
     
-    prev_disco <- isolate(rutas_disco_rv()) %>%
-      filter(Campaña == "2026", Semana == sem_num, Tipo_Registro == m_act, Num_Pasada %in% p_acts) %>%
-      select(id, Num_Pasada, Lunes_p = Lunes, Martes_p = Martes, Miercoles_p = Miércoles, Jueves_p = Jueves, Viernes_p = Viernes, Sabado_p = Sábado,
+    prev_disco_all <- isolate(rutas_disco_rv()) %>%
+      mutate(Tipo_Registro = as.character(ifelse(Tipo_Registro == "Cosecha", "CosechaCampo", Tipo_Registro))) %>%
+      filter(Campaña == "2026", Semana == sem_num, Tipo_Registro %in% modos_editables, Num_Pasada %in% c(1, 2)) %>%
+      select(Tipo_Registro, id, Num_Pasada, Lunes_p = Lunes, Martes_p = Martes, Miercoles_p = Miércoles, Jueves_p = Jueves, Viernes_p = Viernes, Sabado_p = Sábado,
              Kg_Lun_p = Kg_Lunes, Kg_Mar_p = Kg_Martes, Kg_Mie_p = Kg_Miércoles, Kg_Jue_p = Kg_Jueves, Kg_Vie_p = Kg_Viernes, Kg_Sab_p = Kg_Sábado,
              cells_str_p = cells_str)
     
-    act_modo <- df_prog_semana %>%
-      filter(Tipo_Registro == m_act, Num_Pasada %in% p_acts) %>%
-      left_join(prev_disco, by = c("id", "Num_Pasada")) %>%
+    act_disco_all <- df_prog_semana %>%
+      mutate(Tipo_Registro = as.character(ifelse(Tipo_Registro == "Cosecha", "CosechaCampo", Tipo_Registro))) %>%
+      filter(Tipo_Registro %in% modos_editables, Num_Pasada %in% c(1, 2)) %>%
+      left_join(prev_disco_all, by = c("Tipo_Registro", "id", "Num_Pasada")) %>%
       mutate(
         across(c(Lunes_p, Martes_p, Miercoles_p, Jueves_p, Viernes_p, Sabado_p,
                  Kg_Lun_p, Kg_Mar_p, Kg_Mie_p, Kg_Jue_p, Kg_Vie_p, Kg_Sab_p), ~ coalesce(as.numeric(.), 0)),
@@ -8146,66 +8298,35 @@ server <- function(input, output, session) {
         coalesce(as.character(cells_str), "") != cells_str_p
       )
     
-    ids_tocados_ahora <- intersect(unique(c(diff_cliente$id, act_modo$id)), ids_usuario)
-    
-    # Acumular en el historial de modificados de la sesión para esta semana y modo
-    key_mod_sem <- paste(sem_num, m_act, sep = "|")
     mods_actuales <- isolate(ids_modificados_sesion_rv())
-    ids_sesion_modo <- unique(c(as.character(mods_actuales[[key_mod_sem]]), ids_tocados_ahora))
-    ids_sesion_modo <- intersect(ids_sesion_modo, ids_usuario)
-    mods_actuales[[key_mod_sem]] <- ids_sesion_modo
+    pend_all      <- isolate(sheets_pendientes_rv())
+    ids_protegidos_por_modo <- list()
+    
+    for (m_iter in modos_editables) {
+      ids_diff_cli <- diff_cliente_all$id[diff_cliente_all$Tipo_Registro == m_iter]
+      # Usar diff_cliente_all como fuente primaria (exactamente lo que cambió en pantalla en esta sesión);
+      # solo incluir act_disco_all para válvulas que también difieren del cliente o si el modo está en modos_proc y fue editado.
+      ids_tocados_m <- intersect(unique(ids_diff_cli), ids_usuario)
+      if (length(ids_tocados_m) == 0 && (m_iter %in% modos_proc) && !es_entorno_nube) {
+        ids_act_d <- act_disco_all$id[act_disco_all$Tipo_Registro == m_iter]
+        ids_tocados_m <- intersect(unique(ids_act_d), ids_usuario)
+      }
+      
+      key_mod_sem <- paste(sem_num, m_iter, sep = "|")
+      ids_sesion_m <- unique(c(as.character(mods_actuales[[key_mod_sem]]), ids_tocados_m))
+      ids_sesion_m <- intersect(ids_sesion_m, ids_usuario)
+      mods_actuales[[key_mod_sem]] <- ids_sesion_m
+      
+      ids_pend_m <- unique(as.character(unlist(pend_all[paste(sem_num, m_iter, c(1, 2), sep = "|")], use.names = FALSE)))
+      ids_pend_m <- intersect(ids_pend_m[ids_pend_m != "__pendiente__"], ids_usuario)
+      
+      ids_protegidos_por_modo[[m_iter]] <- expandir_por_codigo(unique(c(ids_sesion_m, ids_pend_m)))
+    }
     ids_modificados_sesion_rv(mods_actuales)
     
-    # Si un mismo código de válvula tiene múltiples sub-polígonos/variedades (codigos_multi),
-    # incluir todos los ids que comparten el mismo código de válvula para que eliminarCodigosPrevios
-    # en Google Sheets reciba el conjunto completo de esa válvula y no borre su otra variedad.
-    expandir_por_codigo <- function(ids_vec) {
-      if (length(ids_vec) == 0) return(character(0))
-      cods <- unique(df_valvulas$codigo[df_valvulas$id %in% ids_vec])
-      intersect(df_valvulas$id[df_valvulas$codigo %in% cods], ids_usuario)
-    }
-    
-    ids_sesion_modo_exp <- expandir_por_codigo(ids_sesion_modo)
-    ids_tocados_exp     <- expandir_por_codigo(ids_tocados_ahora)
-    ids_alcance_exp     <- expandir_por_codigo(ids_alcance)
-    
-    ids_scope_envio <- NULL
-    ids_protegidos_locales <- unique(c(ids_alcance_exp, ids_sesion_modo_exp))
-    
-    if (sincronizar_sheets) {
-      filtro_es_especifico <- length(ids_alcance) < length(ids_usuario)
-      ids_protegidos_locales <- if (filtro_es_especifico) {
-        unique(c(ids_alcance_exp, ids_sesion_modo_exp))
-      } else {
-        if (length(ids_sesion_modo_exp) > 0) ids_sesion_modo_exp else ids_alcance_exp
-      }
-      ids_protegidos_locales <- intersect(ids_protegidos_locales, ids_usuario)
-      
-      # ALCANCE DEL ENVÍO AL WEBHOOK DE GOOGLE SHEETS:
-      # Enviar siempre como actualización parcial focalizada en las válvulas que realmente cambiaron
-      # (o las pendientes de reenvío), evitando borrar o pisar válvulas de otros turnos/módulos.
-      ids_scope_envio <- if (length(ids_tocados_exp) > 0) {
-        ids_tocados_exp
-      } else if (filtro_es_especifico) {
-        ids_alcance_exp
-      } else {
-        ids_sesion_modo_exp
-      }
-      
-      # Reincluir válvulas cuyo envío anterior a Google Sheets falló (para que se reenvíen con su valor local)
-      pend_all <- isolate(sheets_pendientes_rv())
-      ids_pend <- unique(as.character(unlist(pend_all[paste(sem_num, m_act, p_acts, sep = "|")], use.names = FALSE)))
-      ids_pend <- intersect(ids_pend[ids_pend != "__pendiente__"], ids_usuario)
-      if (length(ids_pend) > 0) {
-        ids_pend_exp <- expandir_por_codigo(ids_pend)
-        ids_protegidos_locales <- unique(c(ids_protegidos_locales, ids_pend_exp))
-        ids_scope_envio <- unique(c(ids_scope_envio, ids_pend_exp))
-      }
-    }
-    
-    # MERGE MULTI-USUARIO: Al sincronizar con Google Sheets, descargar el estado remoto actual de la semana
+    # MERGE MULTI-USUARIO Y MULTI-MODO: Al sincronizar con Google Sheets, descargar el estado remoto actual de la semana
     # para no pisar otros grupos/módulos que otro usuario haya guardado, pero conservando SIEMPRE intactas
-    # todas las válvulas protegidas localmente (tanto el filtro activo como todas las válvulas editadas en esta sesión).
+    # las válvulas modificadas localmente en CADA modo (Proyección, Cosecha Campo y Rectificaciones).
     if (sincronizar_sheets) {
       df_remoto <- obtener_rutas_google_sheets(sem_num)
       if (!is.null(df_remoto) && nrow(df_remoto) > 0) {
@@ -8231,21 +8352,22 @@ server <- function(input, output, session) {
           mutate(
             cells_str = ifelse(!is.na(cells_str) & nzchar(cells_str), cells_str, generar_cells_str_vec(Lunes, Martes, Miércoles, Jueves, Viernes, Sábado))
           )
-        if (length(ids_protegidos_locales) > 0) {
-          # Conservar de Google Sheets: (a) otros modos/pasadas, y (b) en el mismo modo/pasada, las válvulas que este usuario NO tocó
-          remoto_conservar <- df_remoto %>%
-            filter(!(Tipo_Registro == m_act & Num_Pasada %in% p_acts & id %in% ids_protegidos_locales))
-          local_alcance <- df_guardar_sem %>%
-            filter(Tipo_Registro == m_act, Num_Pasada %in% p_acts, id %in% ids_protegidos_locales)
-          df_guardar_sem <- bind_rows(remoto_conservar, local_alcance)
-        } else {
-          # Sin filtro ni ediciones específicas: conservar otros modos/pasadas de Google Sheets y actualizar este modo/pasada completo
-          remoto_otros <- df_remoto %>%
-            filter(!(Tipo_Registro == m_act & Num_Pasada %in% p_acts))
-          local_modo <- df_guardar_sem %>%
-            filter(Tipo_Registro == m_act, Num_Pasada %in% p_acts)
-          df_guardar_sem <- bind_rows(remoto_otros, local_modo)
+        
+        partes_merged <- list()
+        for (m_iter in modos_editables) {
+          ids_prot_m <- ids_protegidos_por_modo[[m_iter]]
+          rem_m <- df_remoto %>% filter(Tipo_Registro == m_iter)
+          loc_m <- df_guardar_sem %>% filter(Tipo_Registro == m_iter)
+          if (length(ids_prot_m) > 0) {
+            rem_keep <- rem_m %>% filter(!(id %in% ids_prot_m))
+            loc_keep <- loc_m %>% filter(id %in% ids_prot_m)
+            partes_merged[[m_iter]] <- bind_rows(rem_keep, loc_keep)
+          } else {
+            partes_merged[[m_iter]] <- rem_m
+          }
         }
+        otros_rem <- df_remoto %>% filter(!(Tipo_Registro %in% modos_editables))
+        df_guardar_sem <- bind_rows(c(partes_merged, list(otros_rem)))
       }
     }
     
@@ -8271,10 +8393,8 @@ server <- function(input, output, session) {
       }
     }
     
-    # Sincronización con Google Sheets Webhook (sincroniza inserciones, modificaciones y eliminaciones)
+    # Sincronización con Google Sheets Webhook para TODOS los modos editables con cambios o pendientes
     if (sincronizar_sheets) {
-      modo_label_sheet <- if (m_act == "Proyeccion") "Proyección" else if (m_act == "Rectificacion") "Rectificación" else "Cosecha Campo"
-      
       construir_rutas_json <- function(df_r) {
         # Versión vectorizada: construye todas las filas de una sola vez (mucho más rápido que un bucle por fila)
         if (is.null(df_r) || nrow(df_r) == 0) return(list())
@@ -8323,107 +8443,123 @@ server <- function(input, output, session) {
         )
       }
       
-      es_parcial <- !is.null(ids_scope_envio) && length(ids_scope_envio) > 0
-      
-      for (p_act in p_acts) {
-        # Identificar qué válvulas cambiaron específicamente en esta pasada p_act
-        ids_cambiados_pasada <- character(0)
-        if (exists("diff_cliente", inherits = FALSE) && !is.null(diff_cliente) && nrow(diff_cliente) > 0) {
-          ids_cambiados_pasada <- union(ids_cambiados_pasada, diff_cliente$id[diff_cliente$Num_Pasada == p_act])
-        }
-        if (exists("act_modo", inherits = FALSE) && !is.null(act_modo) && nrow(act_modo) > 0) {
-          ids_cambiados_pasada <- union(ids_cambiados_pasada, act_modo$id[act_modo$Num_Pasada == p_act])
-        }
-        ids_cambiados_pasada <- expandir_por_codigo(intersect(ids_cambiados_pasada, ids_usuario))
+      modos_envio <- unique(c(modos_proc, modos_editables))
+      for (m_act in modos_envio) {
+        modo_label_sheet <- if (m_act == "Proyeccion") "Proyección" else if (m_act == "Rectificacion") "Rectificación" else "Cosecha Campo"
         
-        key_pend <- paste(sem_num, m_act, p_act, sep = "|")
-        pend_pasada <- isolate(sheets_pendientes_rv())[[key_pend]]
-        es_pendiente <- !is.null(pend_pasada)
-        if (es_pendiente) {
-          ids_pend_p <- expandir_por_codigo(intersect(as.character(pend_pasada[pend_pasada != "__pendiente__"]), ids_usuario))
-          ids_cambiados_pasada <- union(ids_cambiados_pasada, ids_pend_p)
-        }
-        
-        # Si esta pasada no tiene ninguna válvula modificada ni envíos pendientes, omitir su POST
-        if (!es_pendiente && length(ids_cambiados_pasada) == 0) {
-          next
-        }
-        
-        ids_envio_pasada <- if (length(ids_cambiados_pasada) > 0) ids_cambiados_pasada else ids_scope_envio
-        es_parcial_pasada <- length(ids_envio_pasada) > 0
-        
-        rutas_modo <- if (nrow(df_guardar_sem) > 0) {
-          df_guardar_sem %>% filter(Tipo_Registro == m_act, Num_Pasada == p_act)
-        } else {
-          tibble()
-        }
-        
-        lista_rutas_json <- construir_rutas_json(rutas_modo)
-        
-        rutas_usuario_df <- rutas_modo
-        if (es_parcial_pasada && nrow(rutas_modo) > 0) {
-          rutas_usuario_df <- rutas_modo %>% filter(id %in% ids_envio_pasada)
-        }
-        n_envio <- if (es_parcial_pasada) nrow(rutas_usuario_df) else nrow(rutas_modo)
-        
-        ids_marcar_pend <- if (es_parcial_pasada) as.character(ids_envio_pasada) else character(0)
-        
-        payload <- list(
-          campana   = "2026",
-          semana    = sem_num,
-          modo      = modo_label_sheet,
-          pasada    = p_act,
-          evaluador = if (!is.null(usr)) usr$nombre else Sys.getenv("USERNAME", "Evaluador"),
-          rutas     = lista_rutas_json
-        )
-        if (es_parcial_pasada) {
-          payload$parcial         <- TRUE
-          payload$alcance_codigos <- as.list(unique(as.character(df_valvulas$codigo[df_valvulas$id %in% ids_envio_pasada])))
-          payload$rutas_usuario   <- construir_rutas_json(rutas_usuario_df)
-        }
-        
-        tryCatch({
-          res <- httr::POST(
-            url_webhook_sheets,
-            body = jsonlite::toJSON(payload, auto_unbox = TRUE),
-            httr::content_type_json(),
-            httr::timeout(35)
-          )
-          resp_txt_chk <- if (httr::status_code(res) == 200) httr::content(res, as = "text", encoding = "UTF-8") else ""
-          resp_json_chk <- tryCatch(jsonlite::fromJSON(resp_txt_chk), error = function(e) NULL)
-          envio_ok <- httr::status_code(res) == 200 &&
-            !(is.list(resp_json_chk) && identical(as.character(resp_json_chk$status), "error"))
-          if (envio_ok) {
-            pend_tmp <- isolate(sheets_pendientes_rv())
-            pend_tmp[[key_pend]] <- NULL
-            sheets_pendientes_rv(pend_tmp)
+        for (p_act in p_acts) {
+          # Identificar qué válvulas cambiaron específicamente en este modo m_act y pasada p_act
+          ids_cambiados_pasada <- character(0)
+          if (nrow(diff_cliente_all) > 0) {
+            ids_cambiados_pasada <- union(
+              ids_cambiados_pasada,
+              diff_cliente_all$id[diff_cliente_all$Tipo_Registro == m_act & diff_cliente_all$Num_Pasada == p_act]
+            )
+          }
+          if (!es_entorno_nube && length(ids_cambiados_pasada) == 0 && nrow(act_disco_all) > 0 && (m_act %in% modos_proc)) {
+            ids_cambiados_pasada <- union(
+              ids_cambiados_pasada,
+              act_disco_all$id[act_disco_all$Tipo_Registro == m_act & act_disco_all$Num_Pasada == p_act]
+            )
+          }
+          ids_cambiados_pasada <- expandir_por_codigo(intersect(ids_cambiados_pasada, ids_usuario))
+          
+          key_pend <- paste(sem_num, m_act, p_act, sep = "|")
+          pend_pasada <- isolate(sheets_pendientes_rv())[[key_pend]]
+          es_pendiente <- !is.null(pend_pasada)
+          if (es_pendiente) {
+            ids_pend_p <- expandir_por_codigo(intersect(as.character(pend_pasada[pend_pasada != "__pendiente__"]), ids_usuario))
+            ids_cambiados_pasada <- union(ids_cambiados_pasada, ids_pend_p)
+          }
+          
+          # Si esta pasada no tiene ninguna válvula modificada ni envíos pendientes, omitir su POST
+          if (!es_pendiente && length(ids_cambiados_pasada) == 0) {
+            next
+          }
+          
+          ids_envio_pasada <- if (length(ids_cambiados_pasada) > 0) {
+            ids_cambiados_pasada
           } else {
+            ids_protegidos_por_modo[[m_act]]
+          }
+          
+          # Protección absoluta: NUNCA enviar un POST sin alcance parcial (evita que eliminarVersionPrevia borre datos de otros usuarios)
+          if (length(ids_envio_pasada) == 0) {
+            if (es_pendiente) {
+              pend_tmp <- isolate(sheets_pendientes_rv())
+              pend_tmp[[key_pend]] <- NULL
+              sheets_pendientes_rv(pend_tmp)
+            }
+            next
+          }
+          es_parcial_pasada <- TRUE
+          
+          rutas_modo <- if (nrow(df_guardar_sem) > 0) {
+            df_guardar_sem %>% filter(Tipo_Registro == m_act, Num_Pasada == p_act)
+          } else {
+            tibble()
+          }
+          
+          lista_rutas_json <- construir_rutas_json(rutas_modo)
+          rutas_usuario_df <- if (nrow(rutas_modo) > 0) rutas_modo %>% filter(id %in% ids_envio_pasada) else rutas_modo
+          n_envio <- nrow(rutas_usuario_df)
+          ids_marcar_pend <- as.character(ids_envio_pasada)
+          
+          payload <- list(
+            campana         = "2026",
+            semana          = sem_num,
+            modo            = modo_label_sheet,
+            pasada          = p_act,
+            evaluador       = if (!is.null(usr)) usr$nombre else Sys.getenv("USERNAME", "Evaluador"),
+            rutas           = lista_rutas_json,
+            parcial         = TRUE,
+            alcance_codigos = as.list(unique(as.character(df_valvulas$codigo[df_valvulas$id %in% ids_envio_pasada]))),
+            rutas_usuario   = construir_rutas_json(rutas_usuario_df)
+          )
+          
+          tryCatch({
+            res <- httr::POST(
+              url_webhook_sheets,
+              body = jsonlite::toJSON(payload, auto_unbox = TRUE),
+              httr::content_type_json(),
+              httr::timeout(35)
+            )
+            resp_txt_chk <- if (httr::status_code(res) == 200) httr::content(res, as = "text", encoding = "UTF-8") else ""
+            resp_json_chk <- tryCatch(jsonlite::fromJSON(resp_txt_chk), error = function(e) NULL)
+            envio_ok <- httr::status_code(res) == 200 &&
+              !(is.list(resp_json_chk) && identical(as.character(resp_json_chk$status), "error"))
+            if (envio_ok) {
+              pend_tmp <- isolate(sheets_pendientes_rv())
+              pend_tmp[[key_pend]] <- NULL
+              sheets_pendientes_rv(pend_tmp)
+            } else {
+              pend_tmp <- isolate(sheets_pendientes_rv())
+              pend_tmp[[key_pend]] <- unique(c(as.character(pend_tmp[[key_pend]]), ids_marcar_pend, "__pendiente__"))
+              sheets_pendientes_rv(pend_tmp)
+            }
+            if (envio_ok) {
+              resp_txt <- resp_txt_chk
+              resp_json <- resp_json_chk
+              v_tag <- if (!is.null(resp_json$version)) resp_json$version else "OK"
+              if (mostrar_notif) {
+                if (n_envio > 0) {
+                  showNotification(sprintf("☁️ Google Sheets actualizado (%s - Pasada %d - %s - %d válvulas%s).", modo_label_sheet, p_act, v_tag, n_envio, if (es_parcial_pasada) " propias" else ""), type = "message", duration = 4)
+                } else {
+                  showNotification(sprintf("☁️ Google Sheets actualizado (%s - Pasada %d).", modo_label_sheet, p_act), type = "message", duration = 4)
+                }
+              }
+            } else {
+              showNotification(sprintf("⚠️ No se sincronizó con Google Sheets (%s - Pasada %d, HTTP %d). Se guardó en disco. Vuelve a presionar 'Guardar Ruta'.",
+                                       modo_label_sheet, p_act, httr::status_code(res)), type = "warning", duration = 8)
+            }
+          }, error = function(e) {
             pend_tmp <- isolate(sheets_pendientes_rv())
             pend_tmp[[key_pend]] <- unique(c(as.character(pend_tmp[[key_pend]]), ids_marcar_pend, "__pendiente__"))
             sheets_pendientes_rv(pend_tmp)
-          }
-          if (envio_ok) {
-            resp_txt <- resp_txt_chk
-            resp_json <- resp_json_chk
-            v_tag <- if (!is.null(resp_json$version)) resp_json$version else "OK"
-            if (mostrar_notif) {
-              if (n_envio > 0) {
-                showNotification(sprintf("☁️ Google Sheets actualizado (%s - Pasada %d - %s - %d válvulas%s).", modo_label_sheet, p_act, v_tag, n_envio, if (es_parcial_pasada) " propias" else ""), type = "message", duration = 4)
-              } else {
-                showNotification(sprintf("☁️ Google Sheets actualizado (%s - Pasada %d).", modo_label_sheet, p_act), type = "message", duration = 4)
-              }
-            }
-          } else {
-            showNotification(sprintf("⚠️ No se sincronizó con Google Sheets (%s - Pasada %d, HTTP %d). Se guardó en disco. Vuelve a presionar 'Guardar Ruta'.",
-                                     modo_label_sheet, p_act, httr::status_code(res)), type = "warning", duration = 8)
-          }
-        }, error = function(e) {
-          pend_tmp <- isolate(sheets_pendientes_rv())
-          pend_tmp[[key_pend]] <- unique(c(as.character(pend_tmp[[key_pend]]), ids_marcar_pend, "__pendiente__"))
-          sheets_pendientes_rv(pend_tmp)
-          showNotification(sprintf("⚠️ No se sincronizó con Google Sheets (%s - Pasada %d). Se guardó en disco. Vuelve a presionar 'Guardar Ruta'.",
-                                   modo_label_sheet, p_act), type = "warning", duration = 8)
-        })
+            showNotification(sprintf("⚠️ No se sincronizó con Google Sheets (%s - Pasada %d). Se guardó en disco. Vuelve a presionar 'Guardar Ruta'.",
+                                     modo_label_sheet, p_act), type = "warning", duration = 8)
+          })
+        }
       }
     }
     
@@ -8545,7 +8681,12 @@ server <- function(input, output, session) {
     dia_col <- as.character(info$dia)
     kg_val  <- max(0, suppressWarnings(as.numeric(info$kg)), na.rm = TRUE)
     
-    m_act   <- modo_activo()
+    m_act <- if (!is.null(info$modo) && nzchar(as.character(info$modo))) {
+      m_in <- as.character(info$modo)
+      if (m_in == "Cosecha") "CosechaCampo" else m_in
+    } else {
+      modo_activo()
+    }
     if (m_act == "CosechaOficial") {
       showNotification("🔒 En Cosecha Oficial los kilos son oficiales de balanza y no se pueden modificar.", type = "warning", duration = 4)
       return()
@@ -8564,6 +8705,7 @@ server <- function(input, output, session) {
     
     tot_ha_dia <- sum(sub_dia$Ha_Dia, na.rm = TRUE)
     if (tot_ha_dia <= 0 && kg_val > 0) {
+      session$sendCustomMessage("reset_kg_lastval", list(dia = dia_col, modo = m_act))
       showNotification(
         sprintf("⚠️ Primero pinta al menos una válvula en %s dentro del filtro actual (%s) para repartir los kilos.",
                 dia_col, if (m_act == "Proyeccion") "Proyección" else if (m_act == "Rectificacion") "Rectificaciones" else "Cosecha Campo"),
@@ -8649,9 +8791,22 @@ server <- function(input, output, session) {
       }
     }
     
-    persistir_semana_actual(df_prog, modo = m_act, pasada = c(1, 2), mostrar_notif = TRUE, sincronizar_sheets = TRUE, ids_scope = ids_filtro)
+    persistir_semana_actual(
+      df_prog,
+      modo               = c("Proyeccion", "CosechaCampo", "Rectificacion"),
+      pasada             = c(1, 2),
+      mostrar_notif      = TRUE,
+      sincronizar_sheets = TRUE,
+      ids_scope          = ids_filtro
+    )
     sem_g <- suppressWarnings(as.numeric(isolate(semana_activa_rv())))
-    claves_g <- paste(sem_g, m_act, c(1, 2), sep = "|")
+    comb_g <- expand.grid(
+      sem  = sem_g,
+      modo = c("Proyeccion", "CosechaCampo", "Rectificacion"),
+      pas  = c(1, 2),
+      stringsAsFactors = FALSE
+    )
+    claves_g <- paste(comb_g$sem, comb_g$modo, comb_g$pas, sep = "|")
     quedan_pend <- any(claves_g %in% names(isolate(sheets_pendientes_rv())))
     session$sendCustomMessage("ocultar_loader", list())
     if (quedan_pend) {
@@ -9141,6 +9296,7 @@ server <- function(input, output, session) {
       select(id, Tipo_Registro, Num_Pasada, Kg_Lunes, Kg_Martes, Kg_Miércoles, Kg_Jueves, Kg_Viernes, Kg_Sábado)
     
     session$sendCustomMessage("actualizar_kilos_ui", list(
+      modo        = m_act,
       day_totals  = day_totals,
       valve_kilos = purrr::transpose(filas_kg)
     ))

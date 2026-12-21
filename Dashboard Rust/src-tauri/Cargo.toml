@@ -1,0 +1,26 @@
+[package]
+name = "dashboard-rust"
+version = "0.1.0"
+description = "ACP Dashboard General — Plataforma Ejecutiva en Rust (Windows / Android / iOS)"
+authors = ["Agrícola Cerro Prieto"]
+edition = "2021"
+
+[lib]
+name = "dashboard_rust_lib"
+# Para Android/iOS agregar "staticlib", "cdylib" en Fase 4
+crate-type = ["rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+flate2 = "1"
+anyhow = "1"
+chrono = { version = "0.4", features = ["serde"] }
+rust_xlsxwriter = "0.84"
+ureq = { version = "2", default-features = false, features = ["tls"] }
+dirs = "6"
+base64 = "0.22"

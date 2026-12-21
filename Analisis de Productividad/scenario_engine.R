@@ -30,16 +30,46 @@ HIST_CAMPAIGN_COLORS <- c(
   "2026/2027" = "#06B6D4"
 )
 
-PATH_HISTORICAL_YIELDS <- "G:/Unidades compartidas/Compartido Proyecciones/3.- Arándano/Data Histórica/Productividad/KgPlanta por Campaña.xlsx"
+if (!exists("resolver_raiz_arandano", mode = "function")) {
+  resolver_raiz_arandano <- function() {
+    subruta <- file.path("Proyecciones Agrícolas ACP - General", "3.- Arándano")
+    candidatos <- character(0)
+    env_custom <- Sys.getenv("ACP_ARANDANO_ROOT", unset = "")
+    if (nzchar(env_custom)) candidatos <- c(candidatos, env_custom)
+    for (v in c("OneDriveCommercial", "OneDrive")) {
+      od <- Sys.getenv(v, unset = "")
+      if (nzchar(od)) candidatos <- c(candidatos, file.path(od, subruta))
+    }
+    up <- Sys.getenv("USERPROFILE", unset = "")
+    if (nzchar(up)) {
+      candidatos <- c(
+        candidatos,
+        file.path(up, "OneDrive - AGRICOLA CERRO PRIETO S.A", subruta),
+        file.path(up, "AGRICOLA CERRO PRIETO S.A", subruta)
+      )
+      od_dirs <- tryCatch(list.dirs(up, full.names = TRUE, recursive = FALSE), error = function(e) character(0))
+      od_dirs <- od_dirs[grepl("OneDrive", basename(od_dirs), ignore.case = TRUE)]
+      if (length(od_dirs) > 0) candidatos <- c(candidatos, file.path(od_dirs, subruta))
+    }
+    candidatos <- unique(gsub("\\\\", "/", candidatos[nzchar(candidatos)]))
+    for (p in candidatos) {
+      if (dir.exists(p)) return(p)
+    }
+    if (length(candidatos) > 0) candidatos[1] else file.path(path.expand("~"), "OneDrive - AGRICOLA CERRO PRIETO S.A", subruta)
+  }
+}
+
+RUTA_RAIZ_ARANDANO <- resolver_raiz_arandano()
+PATH_HISTORICAL_YIELDS <- file.path(RUTA_RAIZ_ARANDANO, "Data Histórica", "Productividad", "KgPlanta por Campaña.xlsx")
 PATH_HISTORICAL_COSECHA <- "D:/ACP/Actualizacion data maestra/datos_historicos_arandano.RData"
-PATH_HISTORICAL_COSECHA_DRIVE <- "G:/Unidades compartidas/Compartido Proyecciones/3.- Arándano/datos_historicos_arandano.RData"
+PATH_HISTORICAL_COSECHA_DRIVE <- file.path(RUTA_RAIZ_ARANDANO, "datos_historicos_arandano.RData")
 
 # Load Historical Cosecha from Consolidated Master Data
 load_historical_cosecha <- function() {
   path <- PATH_HISTORICAL_COSECHA
   if (!file.exists(path)) path <- PATH_HISTORICAL_COSECHA_DRIVE
   if (!file.exists(path)) {
-    path_alt <- "G:/Unidades compartidas/Compartido Proyecciones/3.- Arándano/datos_maestros_cosecha_2026.RData"
+    path_alt <- file.path(RUTA_RAIZ_ARANDANO, "Proyectos R", "MASTER_datos_arandano_2026.RData")
     if (file.exists(path_alt)) path <- path_alt else return(NULL)
   }
   

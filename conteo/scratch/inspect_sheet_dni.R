@@ -1,0 +1,10 @@
+excel_path <- "d:/ACP/conteo/PROGRAMACIONES_SEMANA_ACTUAL.xlsx"
+df_dni <- readxl::read_excel(excel_path, sheet = "DNI")
+cat("Dimensions:", nrow(df_dni), "x", ncol(df_dni), "\n")
+print(head(df_dni, 20))
+cat("\nSummary of EQUIPO:\n")
+print(table(df_dni$EQUIPO, useNA = "always"))
+cat("\nUnique values of EQUIPO:\n")
+print(unique(df_dni$EQUIPO))
+cat("\nCheck DNI type and sample:\n")
+print(str(df_dni))
