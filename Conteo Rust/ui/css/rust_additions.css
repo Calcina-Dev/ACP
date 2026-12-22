@@ -1234,3 +1234,99 @@ body {
   margin-left: 3px;
   opacity: 0.85;
 }
+
+/* Combobox buscable para filtros globales (Módulo, Turno, Válvula, Variedad, Evaluador) */
+.ek-combo {
+  position: relative;
+  width: 100%;
+}
+.ek-combo-input {
+  width: 100%;
+  padding-right: 34px !important;
+  text-overflow: ellipsis;
+  cursor: text;
+}
+.ek-combo.has-value .ek-combo-input {
+  border-color: #93c5fd;
+  background-color: #eff6ff;
+  font-weight: 600;
+  color: #1e3a8a;
+}
+.ek-combo-chev {
+  position: absolute;
+  right: 9px;
+  top: 50%;
+  transform: translateY(-50%);
+  font-size: 11px;
+  color: #64748b;
+  pointer-events: none;
+}
+.ek-combo.has-value .ek-combo-chev {
+  display: none;
+}
+.ek-combo-clear {
+  position: absolute;
+  right: 6px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 18px;
+  height: 18px;
+  border-radius: 999px;
+  border: none;
+  background: #dbeafe;
+  color: #1d4ed8;
+  font-size: 13px;
+  line-height: 1;
+  display: none;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  padding: 0;
+}
+.ek-combo-clear:hover {
+  background: #bfdbfe;
+}
+.ek-combo-menu {
+  display: none;
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: calc(100% + 4px);
+  max-height: 240px;
+  overflow-y: auto;
+  background: #ffffff;
+  border: 1px solid #cbd5e1;
+  border-radius: 10px;
+  box-shadow: 0 10px 28px rgba(15, 23, 42, 0.14);
+  z-index: 4500;
+  padding: 4px;
+}
+.ek-combo-menu.is-open {
+  display: block;
+}
+.ek-combo-item {
+  padding: 6px 9px;
+  font-size: 12px;
+  color: #1e293b;
+  border-radius: 7px;
+  cursor: pointer;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ek-combo-item:hover,
+.ek-combo-item.is-hi {
+  background: #f1f5f9;
+  color: #0f172a;
+}
+.ek-combo-item.is-selected {
+  background: #eff6ff;
+  color: #1d4ed8;
+  font-weight: 600;
+}
+.ek-combo-empty {
+  padding: 10px;
+  font-size: 12px;
+  color: #94a3b8;
+  text-align: center;
+}

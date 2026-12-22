@@ -202,6 +202,189 @@ async function refreshFilterOptions(preserveSelection = true) {
       vars.map((vr) => `<option value="${esc(vr)}">${esc(vr)}</option>`).join("");
     if (curVar && vars.includes(curVar)) fVar.value = curVar;
   }
+  syncSearchableSelects();
+}
+
+/* ==========================================================================
+   COMBOBOX BUSCABLE PARA FILTROS GLOBALES (Módulo, Turno, Válvula, Variedad, Evaluador)
+   ========================================================================== */
+const SEARCHABLE_SELECT_IDS = ["f_modulo", "f_turno", "f_valvula", "f_variedad", "f_trabajador"];
+const COMBO_SYNCERS = new Map();
+
+function normSearchStr(s) {
+  return String(s || "")
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .trim();
+}
+
+function initSearchableSelects() {
+  SEARCHABLE_SELECT_IDS.forEach((id) => {
+    const sel = document.getElementById(id);
+    if (!sel || sel.dataset.comboEnhanced === "1") return;
+    sel.dataset.comboEnhanced = "1";
+    sel.style.display = "none";
+
+    const wrap = document.createElement("div");
+    wrap.className = "ek-combo";
+    const inp = document.createElement("input");
+    inp.type = "text";
+    inp.className = "form-control ek-combo-input";
+    inp.autocomplete = "off";
+    inp.spellcheck = false;
+
+    const btnClr = document.createElement("button");
+    btnClr.type = "button";
+    btnClr.className = "ek-combo-clear";
+    btnClr.title = "Limpiar filtro";
+    btnClr.textContent = "×";
+
+    const chev = document.createElement("span");
+    chev.className = "ek-combo-chev";
+    chev.textContent = "▾";
+
+    const menu = document.createElement("div");
+    menu.className = "ek-combo-menu";
+
+    wrap.appendChild(inp);
+    wrap.appendChild(btnClr);
+    wrap.appendChild(chev);
+    wrap.appendChild(menu);
+    sel.parentNode.insertBefore(wrap, sel.nextSibling);
+
+    let open = false;
+    let hiIdx = 0;
+    let currentFiltered = [];
+
+    const getOptions = () =>
+      Array.from(sel.options).map((o) => ({ value: o.value, label: o.textContent || "" }));
+
+    const syncInputFromSelect = () => {
+      const opts = getOptions();
+      const firstLbl = opts[0]?.label || "Todos";
+      const found = opts.find((o) => o.value === sel.value);
+      inp.placeholder = firstLbl;
+      inp.value = sel.value ? (found ? found.label : sel.value) : "";
+      btnClr.style.display = sel.value ? "flex" : "none";
+      wrap.classList.toggle("has-value", Boolean(sel.value));
+    };
+
+    const closeMenu = (restore = true) => {
+      if (!open) return;
+      open = false;
+      menu.classList.remove("is-open");
+      if (restore) syncInputFromSelect();
+    };
+
+    const pickOption = (opt) => {
+      if (!opt) return;
+      const changed = sel.value !== opt.value;
+      sel.value = opt.value;
+      syncInputFromSelect();
+      closeMenu(false);
+      if (changed) {
+        sel.dispatchEvent(new Event("change", { bubbles: true }));
+      }
+    };
+
+    const renderMenu = (query) => {
+      const q = normSearchStr(query);
+      const opts = getOptions();
+      currentFiltered = q
+        ? opts.filter((o) => normSearchStr(o.label).includes(q) || normSearchStr(o.value).includes(q))
+        : opts;
+      hiIdx = 0;
+      if (!currentFiltered.length) {
+        menu.innerHTML = `<div class="ek-combo-empty">Sin coincidencias</div>`;
+        return;
+      }
+      menu.innerHTML = currentFiltered
+        .map(
+          (o, idx) =>
+            `<div class="ek-combo-item ${o.value === sel.value ? "is-selected" : ""} ${idx === hiIdx ? "is-hi" : ""}" data-cidx="${idx}">${esc(o.label)}</div>`
+        )
+        .join("");
+      menu.querySelectorAll(".ek-combo-item").forEach((el) => {
+        el.onmousedown = (e) => {
+          e.preventDefault();
+          const i = parseInt(el.dataset.cidx, 10);
+          pickOption(currentFiltered[i]);
+        };
+      });
+    };
+
+    const updateHighlight = () => {
+      const items = menu.querySelectorAll(".ek-combo-item");
+      items.forEach((el, i) => {
+        el.classList.toggle("is-hi", i === hiIdx);
+        if (i === hiIdx) el.scrollIntoView({ block: "nearest" });
+      });
+    };
+
+    const openMenu = (selectAll = false) => {
+      open = true;
+      renderMenu("");
+      menu.classList.add("is-open");
+      if (selectAll && inp.value) inp.select();
+    };
+
+    inp.addEventListener("focus", () => openMenu(true));
+    inp.addEventListener("click", () => {
+      if (!open) openMenu(true);
+    });
+    inp.addEventListener("input", () => {
+      if (!open) {
+        open = true;
+        menu.classList.add("is-open");
+      }
+      renderMenu(inp.value);
+    });
+    inp.addEventListener("keydown", (e) => {
+      if (e.key === "ArrowDown") {
+        e.preventDefault();
+        if (!open) openMenu(false);
+        else if (currentFiltered.length) {
+          hiIdx = (hiIdx + 1) % currentFiltered.length;
+          updateHighlight();
+        }
+      } else if (e.key === "ArrowUp") {
+        e.preventDefault();
+        if (open && currentFiltered.length) {
+          hiIdx = (hiIdx - 1 + currentFiltered.length) % currentFiltered.length;
+          updateHighlight();
+        }
+      } else if (e.key === "Enter") {
+        if (open) {
+          e.preventDefault();
+          if (currentFiltered.length) pickOption(currentFiltered[hiIdx] || currentFiltered[0]);
+          else closeMenu(true);
+        }
+      } else if (e.key === "Escape") {
+        if (open) {
+          e.preventDefault();
+          e.stopPropagation();
+          closeMenu(true);
+          inp.blur();
+        }
+      }
+    });
+    inp.addEventListener("blur", () => {
+      setTimeout(() => closeMenu(true), 130);
+    });
+    btnClr.addEventListener("mousedown", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      pickOption({ value: "", label: "" });
+    });
+
+    COMBO_SYNCERS.set(id, syncInputFromSelect);
+    syncInputFromSelect();
+  });
+}
+
+function syncSearchableSelects() {
+  COMBO_SYNCERS.forEach((fn) => fn());
 }
 
 /* ==========================================================================
@@ -4001,6 +4184,9 @@ function bindEvents() {
       }
     };
   }
+
+  // Inicializar comboboxes buscables para filtros globales
+  initSearchableSelects();
 
   // Filtros en cascada
   ["f_semana", "f_modulo", "f_turno"].forEach((id) => {
