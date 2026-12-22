@@ -1239,18 +1239,45 @@ body {
 .ek-combo {
   position: relative;
   width: 100%;
+  display: flex;
+  align-items: center;
 }
 .ek-combo-input {
   width: 100%;
-  padding-right: 34px !important;
+  min-height: 34px !important;
+  height: 34px !important;
+  padding: 5px 28px 5px 10px !important;
+  font-size: 12.5px !important;
+  font-weight: 500 !important;
+  font-family: inherit !important;
+  line-height: 1.3 !important;
+  border-radius: var(--radius-md, 8px) !important;
+  border: 1px solid var(--border-subtle, #e2e8f0) !important;
+  background: #ffffff !important;
+  color: var(--text-main, #0f172a) !important;
+  box-sizing: border-box;
+  outline: none;
   text-overflow: ellipsis;
   cursor: text;
+  transition: border-color 0.14s ease, box-shadow 0.14s ease, background-color 0.14s ease;
+}
+.ek-combo-input::placeholder {
+  color: var(--text-main, #0f172a);
+  opacity: 1;
+  font-weight: 500;
+}
+.ek-combo-input:hover {
+  border-color: var(--border-strong, #cbd5e1) !important;
+}
+.ek-combo-input:focus {
+  border-color: #09090b !important;
+  box-shadow: 0 0 0 2px rgba(9, 9, 11, 0.08) !important;
 }
 .ek-combo.has-value .ek-combo-input {
-  border-color: #93c5fd;
-  background-color: #eff6ff;
-  font-weight: 600;
-  color: #1e3a8a;
+  border-color: #93c5fd !important;
+  background-color: #eff6ff !important;
+  font-weight: 600 !important;
+  color: #1e3a8a !important;
 }
 .ek-combo-chev {
   position: absolute;
