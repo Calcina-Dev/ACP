@@ -261,8 +261,10 @@ pub fn calcular_evaluadores(
     }
 
     resumen.sort_by(|a, b| {
-        b.total_errores
-            .cmp(&a.total_errores)
+        b.tasa_error_pct
+            .partial_cmp(&a.tasa_error_pct)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| b.total_errores.cmp(&a.total_errores))
             .then_with(|| b.puntos_evaluados.cmp(&a.puntos_evaluados))
     });
 
