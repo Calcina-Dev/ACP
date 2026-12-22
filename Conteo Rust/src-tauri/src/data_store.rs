@@ -163,6 +163,12 @@ impl AppState {
         self.registro_errores =
             load_json_gz(&self.data_dir.join(format!("registro_errores_{}.json.gz", env_suf)))
                 .unwrap_or_default();
+        // Normalizar y deduplicar registros antiguos (ej. "Digitación" corregida junto a "Error de Digitación" sin corregir)
+        let before_dedup = self.registro_errores.len();
+        self.registro_errores = deduplicar_registro_errores(std::mem::take(&mut self.registro_errores));
+        if self.registro_errores.len() != before_dedup {
+            let _ = self.persist_errores();
+        }
         self.papelera_borrados =
             load_json_gz(&self.data_dir.join(format!("papelera_borrados_{}.json.gz", env_suf)))
                 .unwrap_or_default();
@@ -682,3 +688,46 @@ impl AppState {
 }
 
 pub type SharedState = RwLock<AppState>;
+
+/// Normaliza categorías equivalentes ("Digitación" -> "Error de Digitación") y deduplica filas del mismo
+/// `(semana, módulo, turno, válvula, punto, labor, dni, categoría)` priorizando siempre la fila corregida.
+pub fn deduplicar_registro_errores(rows: Vec<RegistroErrorRow>) -> Vec<RegistroErrorRow> {
+    let mut order: Vec<String> = Vec::with_capacity(rows.len());
+    let mut map: HashMap<String, RegistroErrorRow> = HashMap::with_capacity(rows.len());
+
+    for mut r in rows {
+        if r.categoria_error.trim().eq_ignore_ascii_case("digitación")
+            || r.categoria_error.trim().eq_ignore_ascii_case("digitacion")
+        {
+            r.categoria_error = "Error de Digitación".to_string();
+        }
+        let lab_k = if r.labor.to_lowercase().contains("flor") { "FL" } else { "FA" };
+        let key = format!(
+            "{}|{}|{}|{}|{}|{}|{}|{}",
+            r.semana_num.unwrap_or(0),
+            r.modulo.trim(),
+            r.turno.unwrap_or(0),
+            r.valvula.unwrap_or(0),
+            r.punto.unwrap_or(0),
+            lab_k,
+            r.dni.trim(),
+            r.categoria_error.trim().to_lowercase()
+        );
+        let es_corr = r.estado_error.to_lowercase().contains("corregido")
+            || !r.valores_corregidos.trim().is_empty();
+        if let Some(existing) = map.get_mut(&key) {
+            let ex_corr = existing.estado_error.to_lowercase().contains("corregido")
+                || !existing.valores_corregidos.trim().is_empty();
+            if es_corr && !ex_corr {
+                *existing = r;
+            } else if es_corr && ex_corr && r.fecha_hora_registro >= existing.fecha_hora_registro {
+                *existing = r;
+            }
+        } else {
+            order.push(key.clone());
+            map.insert(key, r);
+        }
+    }
+
+    order.into_iter().filter_map(|k| map.remove(&k)).collect()
+}

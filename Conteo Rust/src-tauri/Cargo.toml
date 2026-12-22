@@ -1,6 +1,6 @@
 [package]
 name = "conteo-rust"
-version = "0.1.18"
+version = "0.1.19"
 description = "ACP Conteo de Fruta & Auditoría de Programación — Plataforma Operativa en Rust"
 authors = ["Agrícola Cerro Prieto"]
 edition = "2021"

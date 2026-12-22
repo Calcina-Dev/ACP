@@ -1196,10 +1196,22 @@ fn exportar_reporte_evaluadores_xlsx(
     .into_iter()
     .map(String::from)
     .collect();
-    let r_det: Vec<Vec<serde_json::Value>> = ev
-        .registro_originales
+    let det_limpio = crate::data_store::deduplicar_registro_errores(ev.registro_originales);
+    let r_det: Vec<Vec<serde_json::Value>> = det_limpio
         .iter()
         .map(|r| {
+            let val_corr_txt = if !r.valores_corregidos.trim().is_empty() {
+                r.valores_corregidos.clone()
+            } else {
+                let cat_l = r.categoria_error.to_lowercase();
+                if cat_l.contains("fuera") {
+                    "No aplica (retraso de subida)".to_string()
+                } else if cat_l.contains("mala programaci") {
+                    "No aplica (error de programación)".to_string()
+                } else {
+                    "Sin edición (punto par / revisado)".to_string()
+                }
+            };
             vec![
                 serde_json::Value::String(r.fecha_hora_registro.clone()),
                 serde_json::Value::String(r.semana.clone()),
@@ -1216,7 +1228,7 @@ fn exportar_reporte_evaluadores_xlsx(
                 serde_json::Value::String(r.severidad.clone()),
                 serde_json::Value::String(r.detalle_error_original.clone()),
                 serde_json::Value::String(r.valores_originales.clone()),
-                serde_json::Value::String(r.valores_corregidos.clone()),
+                serde_json::Value::String(val_corr_txt),
                 serde_json::Value::String(r.observacion_datos.clone()),
                 serde_json::Value::String(r.estado_error.clone()),
             ]
