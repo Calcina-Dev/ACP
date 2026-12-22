@@ -2648,6 +2648,47 @@ function openExportErroresPngModal({ fase, semana, f1, f2Rows }) {
 
     const subDetalles = [];
     if (totFalt > 0) {
+      const faltGrp = new Map();
+      f1.faltante.forEach((r) => {
+        const valv = `M${r.modulo}-T${r.turno}-V${r.valvula}`;
+        const ev = r.evaluador_programado || r.dni_programado || "—";
+        const lid = r.lider_modulo || "—";
+        const dia = r.dia_programado || "—";
+        const k = `${ev}|${lid}|${valv}|${dia}`;
+        if (!faltGrp.has(k)) {
+          faltGrp.set(k, {
+            ev,
+            lid,
+            valv,
+            dia,
+            flFalt: 0,
+            flProg: 0,
+            flExec: 0,
+            faFalt: 0,
+            faProg: 0,
+            faExec: 0,
+            estados: new Set(),
+          });
+        }
+        const g = faltGrp.get(k);
+        if ((r.labor || "").toLowerCase().includes("flor")) {
+          g.flFalt += Number(r.pts_faltantes || 0);
+          g.flProg += Number(r.pts_programados || 0);
+          g.flExec += Number(r.pts_ejecutados || 0);
+        } else {
+          g.faFalt += Number(r.pts_faltantes || 0);
+          g.faProg += Number(r.pts_programados || 0);
+          g.faExec += Number(r.pts_ejecutados || 0);
+        }
+        if (r.estado) g.estados.add(r.estado);
+      });
+      const faltList = [...faltGrp.values()];
+      const fmtFaltCell = (falt, exec, prog) => {
+        if (!falt && !prog) return `<span style="color:#cbd5e1;">·</span>`;
+        if (!falt) return `<span style="color:#10b981;font-weight:600;">✓</span>`;
+        const hint = prog > 0 ? ` <span style="color:#94a3b8;font-size:10.5px;">(${exec}/${prog})</span>` : "";
+        return `<b style="color:#dc2626;">${falt}</b>${hint}`;
+      };
       subDetalles.push(`
         <div style="margin-top:14px;">
           <div style="display:flex;align-items:center;gap:6px;font-size:12px;font-weight:600;color:#3f3f46;margin-bottom:6px;">
@@ -2655,8 +2696,8 @@ function openExportErroresPngModal({ fase, semana, f1, f2Rows }) {
             Detalle Faltantes por Válvula
           </div>
           <table class="ek-f1-table" style="border:1px solid #e4e4e7;border-radius:8px;overflow:hidden;">
-            <thead><tr><th>Evaluador</th><th>Líder Módulo</th><th>Válvula</th><th>Día Prog.</th><th>Labor</th><th class="is-num">Prog.</th><th class="is-num">Ejec.</th><th>Estado</th></tr></thead>
-            <tbody>${f1.faltante.slice(0, 25).map((r) => `<tr><td style="font-weight:600;">${esc(r.evaluador_programado || r.dni_programado)}</td><td>${esc(r.lider_modulo || "—")}</td><td class="is-code">M${esc(r.modulo)}-T${r.turno}-V${r.valvula}</td><td class="is-code">${esc(r.dia_programado)}</td><td>${esc(r.labor)}</td><td class="is-num">${r.pts_programados}</td><td class="is-num">${r.pts_ejecutados}</td><td>${esc(r.estado)}</td></tr>`).join("")}</tbody>
+            <thead><tr><th>Evaluador</th><th>Líder Módulo</th><th>Válvula</th><th>Día Prog.</th><th class="is-num">Falt. Conteo</th><th class="is-num">Falt. Fases</th><th>Estado</th></tr></thead>
+            <tbody>${faltList.slice(0, 35).map((g) => `<tr><td style="font-weight:600;">${esc(g.ev)}</td><td>${esc(g.lid)}</td><td class="is-code">${esc(g.valv)}</td><td class="is-code">${esc(g.dia)}</td><td class="is-num">${fmtFaltCell(g.flFalt, g.flExec, g.flProg)}</td><td class="is-num">${fmtFaltCell(g.faFalt, g.faExec, g.faProg)}</td><td>${esc([...g.estados].join(" / "))}</td></tr>`).join("")}</tbody>
           </table>
         </div>`);
     }
