@@ -954,20 +954,25 @@ pub fn calcular_validacion_f1(
         }
     }
 
-    // 6. RESUMEN FASE 1 POR EVALUADOR
+    // 6. RESUMEN FASE 1 POR EVALUADOR (conteo por VÁLVULA única M-T-V en cada categoría; el detalle conserva labor/punto)
+    type ValvKey = (String, i32, i32);
     let mut res_map: HashMap<String, ResumenF1Row> = HashMap::new();
     let mut mods_map: HashMap<String, HashSet<String>> = HashMap::new();
     let mut liders_map: HashMap<String, std::collections::BTreeSet<String>> = HashMap::new();
+    let mut falt_valvs: HashMap<String, HashSet<ValvKey>> = HashMap::new();
+    let mut sobr_valvs: HashMap<String, HashSet<ValvKey>> = HashMap::new();
+    let mut ff_valvs: HashMap<String, HashSet<ValvKey>> = HashMap::new();
+    let mut ubic_valvs: HashMap<String, HashSet<ValvKey>> = HashMap::new();
 
-    fn touch<'a>(
-        res_map: &'a mut HashMap<String, ResumenF1Row>,
+    fn touch(
+        res_map: &mut HashMap<String, ResumenF1Row>,
         mods_map: &mut HashMap<String, HashSet<String>>,
         liders_map: &mut HashMap<String, std::collections::BTreeSet<String>>,
         dni: &str,
         nom: &str,
         m: &str,
         lid: &str,
-    ) -> &'a mut ResumenF1Row {
+    ) -> String {
         let key = if dni.is_empty() { nom.to_string() } else { dni.to_string() };
         if !m.is_empty() {
             mods_map.entry(key.clone()).or_default().insert(m.to_string());
@@ -975,7 +980,7 @@ pub fn calcular_validacion_f1(
         if es_lider_valido(lid) {
             liders_map.entry(key.clone()).or_default().insert(lid.trim().to_string());
         }
-        res_map.entry(key).or_insert_with(|| ResumenF1Row {
+        res_map.entry(key.clone()).or_insert_with(|| ResumenF1Row {
             dni: dni.to_string(),
             evaluador: if nom.is_empty() { dni.to_string() } else { nom.to_string() },
             lider_modulo: String::new(),
@@ -987,12 +992,13 @@ pub fn calcular_validacion_f1(
             valv_sin_prog: 0,
             eval_no_asignado: 0,
             total_incidencias: 0,
-        })
+        });
+        key
     }
 
     for f in &faltante {
-        let r = touch(&mut res_map, &mut mods_map, &mut liders_map, &f.dni_programado, &f.evaluador_programado, &f.modulo, &f.lider_modulo);
-        r.faltantes += 1;
+        let k_ev = touch(&mut res_map, &mut mods_map, &mut liders_map, &f.dni_programado, &f.evaluador_programado, &f.modulo, &f.lider_modulo);
+        falt_valvs.entry(k_ev).or_default().insert((f.modulo.clone(), f.turno, f.valvula));
     }
     for s in &sobrante {
         let k = (s.modulo.clone(), s.turno, s.valvula, normalizar_variedad_clave(&s.variedad), s.labor.clone());
@@ -1003,15 +1009,15 @@ pub fn calcular_validacion_f1(
                 let nom = r.nombres.as_deref().unwrap_or("").trim();
                 let ek = if dni.is_empty() { nom.to_string() } else { dni.to_string() };
                 if seen_evals.insert(ek) {
-                    let row_res = touch(&mut res_map, &mut mods_map, &mut liders_map, dni, nom, &s.modulo, &s.lider_modulo);
-                    row_res.sobrantes += 1;
+                    let k_ev = touch(&mut res_map, &mut mods_map, &mut liders_map, dni, nom, &s.modulo, &s.lider_modulo);
+                    sobr_valvs.entry(k_ev).or_default().insert((s.modulo.clone(), s.turno, s.valvula));
                 }
             }
         }
     }
     for ff in &fuera_fecha {
-        let r = touch(&mut res_map, &mut mods_map, &mut liders_map, &ff.dni, &ff.nombres, &ff.modulo, &ff.lider_modulo);
-        r.fuera_fecha += 1;
+        let k_ev = touch(&mut res_map, &mut mods_map, &mut liders_map, &ff.dni, &ff.nombres, &ff.modulo, &ff.lider_modulo);
+        ff_valvs.entry(k_ev).or_default().insert((ff.modulo.clone(), ff.turno, ff.valvula));
     }
     for vs in &mut valv_futuro {
         vs.lider_modulo = resolver_lider(Some(&vs.lider_modulo), &vs.modulo, &lider_by_mod);
@@ -1024,10 +1030,14 @@ pub fn calcular_validacion_f1(
         ) {
             continue;
         }
-        let r = touch(&mut res_map, &mut mods_map, &mut liders_map, &vs.dni, &vs.nombres, &vs.modulo, &vs.lider_modulo);
-        r.valv_sin_prog += 1;
+        let k_ev = touch(&mut res_map, &mut mods_map, &mut liders_map, &vs.dni, &vs.nombres, &vs.modulo, &vs.lider_modulo);
+        ubic_valvs.entry(k_ev).or_default().insert((vs.modulo.clone(), vs.turno, vs.valvula));
     }
     for (k, row) in &mut res_map {
+        row.faltantes = falt_valvs.get(k).map(|s| s.len()).unwrap_or(0);
+        row.sobrantes = sobr_valvs.get(k).map(|s| s.len()).unwrap_or(0);
+        row.fuera_fecha = ff_valvs.get(k).map(|s| s.len()).unwrap_or(0);
+        row.valv_sin_prog = ubic_valvs.get(k).map(|s| s.len()).unwrap_or(0);
         row.total_incidencias =
             row.faltantes + row.sobrantes + row.fuera_fecha + row.valv_sin_prog;
         if let Some(ms) = mods_map.get(k) {

@@ -1343,32 +1343,59 @@ leer_rds_seguro <- function(rutas) {
 }
 
 ruta_conteo_bd_rds_drive <- file.path(ruta_drive_raiz, "Campaña 26-27", "Conteo de Fruta", "conteo_bd_produccion.rds")
+ruta_conteo_bd_rds_g     <- "G:/Unidades compartidas/Compartido Proyecciones/3.- Arándano/Campaña 26-27/Conteo de Fruta/conteo_bd_produccion.rds"
 ruta_conteo_bd_rds_local <- "D:/ACP/conteo/conteo_bd_produccion.rds"
-ruta_conteo_bd_xlsx      <- file.path(ruta_drive_raiz, "Campaña 26-27", "Conteo de Fruta", "Conteo_de_Fruta_2026.xlsx")
+ruta_conteo_bd_xlsx_od   <- file.path(ruta_drive_raiz, "Campaña 26-27", "Conteo de Fruta", "Conteo_de_Fruta_2026.xlsx")
+ruta_conteo_bd_xlsx_g    <- "G:/Unidades compartidas/Compartido Proyecciones/3.- Arándano/Campaña 26-27/Conteo de Fruta/Conteo_de_Fruta_2026.xlsx"
 
 df_conteo_bd_prod <- tryCatch({
+  od_ok <- file.exists(ruta_conteo_bd_xlsx_od)
+  g_ok  <- file.exists(ruta_conteo_bd_xlsx_g)
+  # Comparar OneDrive vs G: y elegir automáticamente el Conteo_de_Fruta_2026.xlsx más reciente
+  ruta_conteo_bd_xlsx <- if (od_ok && g_ok) {
+    if (file.info(ruta_conteo_bd_xlsx_g)$mtime > file.info(ruta_conteo_bd_xlsx_od)$mtime) {
+      cat("   🔄 Conteo_de_Fruta_2026.xlsx más reciente en G:; replicando hacia OneDrive...\n")
+      tryCatch(file.copy(ruta_conteo_bd_xlsx_g, ruta_conteo_bd_xlsx_od, overwrite = TRUE), error = function(e) NULL)
+      ruta_conteo_bd_xlsx_g
+    } else {
+      ruta_conteo_bd_xlsx_od
+    }
+  } else if (g_ok) {
+    ruta_conteo_bd_xlsx_g
+  } else {
+    ruta_conteo_bd_xlsx_od
+  }
+
   xlsx_ok <- file.exists(ruta_conteo_bd_xlsx)
   rds_ok  <- file.exists(ruta_conteo_bd_rds_drive)
   leer_desde_xlsx <- xlsx_ok && (!rds_ok || file.info(ruta_conteo_bd_xlsx)$mtime > file.info(ruta_conteo_bd_rds_drive)$mtime)
   if (leer_desde_xlsx) {
-    cat(sprintf("   🔄 Leyendo Conteo actualizado desde Excel (más reciente que RDS): %s\n", basename(ruta_conteo_bd_xlsx)))
-    df_bd_new <- suppressWarnings(readxl::read_excel(ruta_conteo_bd_xlsx, sheet = "BD", guess_max = 10000))
+    cat(sprintf("   🔄 Leyendo Conteo actualizado desde Excel (más reciente que RDS): %s\n", ruta_conteo_bd_xlsx))
+    # Leer desde copia temporal para no fallar si Excel lo tiene abierto
+    tmp_xl <- tempfile(fileext = ".xlsx")
+    on.exit(unlink(tmp_xl), add = TRUE)
+    copied_ok <- isTRUE(tryCatch(file.copy(ruta_conteo_bd_xlsx, tmp_xl, overwrite = TRUE), error = function(e) FALSE))
+    src_xl <- if (copied_ok && file.exists(tmp_xl)) tmp_xl else ruta_conteo_bd_xlsx
+    df_bd_new <- suppressWarnings(readxl::read_excel(src_xl, sheet = "BD", guess_max = 10000))
     if (!is.null(df_bd_new) && is.data.frame(df_bd_new) && nrow(df_bd_new) > 0) {
       tryCatch(saveRDS(df_bd_new, ruta_conteo_bd_rds_drive), error = function(e) NULL)
+      tryCatch({
+        if (dir.exists(dirname(ruta_conteo_bd_rds_g))) saveRDS(df_bd_new, ruta_conteo_bd_rds_g)
+      }, error = function(e) NULL)
       tryCatch({
         if (dir.exists(dirname(ruta_conteo_bd_rds_local))) saveRDS(df_bd_new, ruta_conteo_bd_rds_local)
       }, error = function(e) NULL)
       cat(sprintf("   ✔ conteo_bd_produccion.rds sincronizado (%s filas)\n", format(nrow(df_bd_new), big.mark = ",")))
       df_bd_new
     } else {
-      leer_rds_seguro(c(ruta_conteo_bd_rds_drive, ruta_conteo_bd_rds_local))
+      leer_rds_seguro(c(ruta_conteo_bd_rds_drive, ruta_conteo_bd_rds_g, ruta_conteo_bd_rds_local))
     }
   } else {
-    leer_rds_seguro(c(ruta_conteo_bd_rds_drive, ruta_conteo_bd_rds_local))
+    leer_rds_seguro(c(ruta_conteo_bd_rds_drive, ruta_conteo_bd_rds_g, ruta_conteo_bd_rds_local))
   }
 }, error = function(e) {
   cat(sprintf("   ⚠️ Error leyendo Conteo_de_Fruta_2026.xlsx (%s); usando RDS previo.\n", e$message))
-  leer_rds_seguro(c(ruta_conteo_bd_rds_drive, ruta_conteo_bd_rds_local))
+  leer_rds_seguro(c(ruta_conteo_bd_rds_drive, ruta_conteo_bd_rds_g, ruta_conteo_bd_rds_local))
 })
 estado_rutas_cosecha <- leer_rds_seguro(c(
   file.path(ruta_estado_apps, "RUTAS_mapa_cosecha.rds"),

@@ -2595,9 +2595,14 @@ function openExportErroresPngModal({ fase, semana, f1, f2Rows }) {
     headerBadgeTxt = `${totEjec} ejecución · ${totLider} líderes`;
     headerDotCol = totEjec + totLider > 0 ? "#ef4444" : "#10b981";
 
-    // Bloque 01: Resumen por Evaluador (Ejecución en Campo — sin "Sin Programación", que es del Líder)
+    // Bloque 01: Resumen por Evaluador contado por VÁLVULA única (M-T-V); los sub-detalles conservan el desglose completo
     const resRows = (f1.resumen_f1 || []).filter((r) => r.total_incidencias > 0);
     const sumCols = (fn) => resRows.reduce((a, r) => a + fn(r), 0);
+    const totFaltValv = sumCols((r) => r.faltantes);
+    const totSobrValv = sumCols((r) => r.sobrantes);
+    const totFFValv = sumCols((r) => r.fuera_fecha);
+    const totUbicValv = sumCols((r) => r.valv_sin_prog);
+    const totEjecValv = sumCols((r) => r.total_incidencias);
     const tblEval = resRows.length
       ? `<table class="ek-f1-table" style="border:1px solid #e4e4e7;border-radius:10px;overflow:hidden;">
           <thead><tr><th>DNI</th><th>Evaluador</th><th>Líder Módulo</th><th class="is-num">Faltantes</th><th class="is-num">Sobrantes</th><th class="is-num">Fuera Fecha</th><th class="is-num">Ubic. / Futuro</th><th class="is-num">Total</th></tr></thead>
@@ -2831,22 +2836,22 @@ function openExportErroresPngModal({ fase, semana, f1, f2Rows }) {
         : `<div style="padding:12px;text-align:center;color:#047857;font-size:12px;background:#ecfdf5;border-radius:8px;">✓ Sin errores de Mala Programación ni válvulas sin programar.</div>`;
 
     const block01Html = `
-      <div style="margin-top:16px;border:1px solid ${totEjec > 0 ? "#fecaca" : "#e4e4e7"};border-radius:14px;padding:16px 18px;background:#ffffff;">
+      <div style="margin-top:16px;border:1px solid ${totEjecValv > 0 ? "#fecaca" : "#e4e4e7"};border-radius:14px;padding:16px 18px;background:#ffffff;">
         <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:12px;">
           <div style="display:flex;align-items:center;gap:10px;">
-            <span style="width:8px;height:8px;border-radius:999px;background:${totEjec > 0 ? "#ef4444" : "#10b981"};display:inline-block;"></span>
+            <span style="width:8px;height:8px;border-radius:999px;background:${totEjecValv > 0 ? "#ef4444" : "#10b981"};display:inline-block;"></span>
             <div>
               <div style="font-size:14px;font-weight:650;color:#09090b;">01 · Errores de Evaluadores (Ejecución en Campo)</div>
-              <div style="font-size:11.5px;color:#71717a;">Faltantes, sobrantes, cierres fuera de hora y errores de ubicación/variedad</div>
+              <div style="font-size:11.5px;color:#71717a;">Resumen por válvula única · Faltantes, sobrantes, cierres fuera de hora y ubicación/variedad</div>
             </div>
           </div>
-          <span style="border:1px solid #e4e4e7;background:#fafafa;border-radius:999px;padding:3px 10px;font-size:11.5px;font-weight:600;color:#18181b;">${totEjec} incidencias</span>
+          <span style="border:1px solid #e4e4e7;background:#fafafa;border-radius:999px;padding:3px 10px;font-size:11.5px;font-weight:600;color:#18181b;">${totEjecValv} válvula(s)</span>
         </div>
         <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin-bottom:12px;">
-          ${kpiMini("Faltantes", totFalt, "#ef4444")}
-          ${kpiMini("Sobrantes", totSobr, "#f97316")}
-          ${kpiMini("Fuera Fecha", totFF, "#f59e0b")}
-          ${kpiMini("Ubic. / Futuro", totUbic, "#8b5cf6")}
+          ${kpiMini("Faltantes", totFaltValv, "#ef4444")}
+          ${kpiMini("Sobrantes", totSobrValv, "#f97316")}
+          ${kpiMini("Fuera Fecha", totFFValv, "#f59e0b")}
+          ${kpiMini("Ubic. / Futuro", totUbicValv, "#8b5cf6")}
         </div>
         ${tblEval}
         ${subDetalles.join("")}
@@ -2876,11 +2881,11 @@ function openExportErroresPngModal({ fase, semana, f1, f2Rows }) {
     // Guardar 2 imágenes independientes para que sean nítidas y legibles al compartir en WhatsApp/Teams
     window.__ekErrPngSlides = [
       {
-        label: `Imagen 1 · Ejecución en Campo (${totEjec})`,
+        label: `Imagen 1 · Ejecución en Campo (${totEjecValv})`,
         suffix: "Evaluadores",
         titulo: "Resumen de Errores · Fase 1 (Evaluadores)",
-        badge: `${totEjec} incidencias`,
-        dot: totEjec > 0 ? "#ef4444" : "#10b981",
+        badge: `${totEjecValv} válvula(s)`,
+        dot: totEjecValv > 0 ? "#ef4444" : "#10b981",
         bodyHtml: block01Html,
       },
       {
