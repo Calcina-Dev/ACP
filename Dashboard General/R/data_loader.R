@@ -871,13 +871,19 @@ cargar_datos_dashboard <- function(
               TRUE ~ "Otro"
             ),
             Puntos_Prog = suppressWarnings(as.numeric(Puntos_Programados)),
+            Muestras_Prog = if ("Muestras_Programadas" %in% names(.)) suppressWarnings(as.numeric(Muestras_Programadas)) else NA_real_,
+            Muestra_Prog  = if ("Muestra_Programada" %in% names(.)) trimws(as.character(Muestra_Programada)) else NA_character_,
             Fecha_Prog  = suppressWarnings(as.Date(Fecha_Programada)),
-            Tiene_Equipo_Flg = dplyr::coalesce(as.logical(Tiene_Equipo), FALSE)
+            Tiene_Equipo_Flg = dplyr::coalesce(as.logical(Tiene_Equipo), FALSE),
+            Equipo_Txt  = if ("Equipo" %in% names(.)) trimws(as.character(Equipo)) else ifelse(dplyr::coalesce(as.logical(Tiene_Equipo), FALSE), "Si", "No"),
+            Lider_Modulo_Txt = if ("Lider_Modulo" %in% names(.)) trimws(as.character(Lider_Modulo)) else NA_character_,
+            Trabajador_Txt   = if ("Trabajador" %in% names(.)) trimws(as.character(Trabajador)) else NA_character_
           ) %>%
           dplyr::filter(!is.na(Semana_Num), !is.na(codigo_norm)) %>%
           dplyr::select(Semana = Semana_Num, Modulo, Turno, Valvula, codigo_norm, Variedad,
                         Breeder, Programa, Labor, Dia_Prog, Fecha_Prog, Tiene_Equipo = Tiene_Equipo_Flg,
-                        Puntos_Prog, DNI_Prog = DNI_o_Codigo)
+                        Equipo = Equipo_Txt, Lider_Modulo = Lider_Modulo_Txt, Trabajador = Trabajador_Txt,
+                        Puntos_Prog, Muestras_Prog, Muestra_Prog, DNI_Prog = DNI_o_Codigo)
       } else {
         tibble::tibble()
       }

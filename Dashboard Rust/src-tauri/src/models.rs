@@ -375,6 +375,8 @@ pub struct EvalConteoRow {
     pub fecha_subida_dt: Option<String>,
     #[serde(rename = "DNI")]
     pub dni: Option<String>,
+    #[serde(rename = "Nombres", default)]
+    pub nombres: Option<String>,
     #[serde(rename = "Modulo")]
     pub modulo: Option<String>,
     #[serde(rename = "Turno")]
@@ -441,10 +443,22 @@ pub struct ProgConteoRow {
     pub dia_prog: Option<String>,
     #[serde(rename = "Fecha_Prog")]
     pub fecha_prog: Option<String>,
-    #[serde(rename = "Tiene_Equipo")]
+    #[serde(rename = "Tiene_Equipo", default)]
     pub tiene_equipo: Option<bool>,
-    #[serde(rename = "Puntos_Prog")]
+    #[serde(rename = "Equipo", default)]
+    pub equipo: Option<String>,
+    #[serde(rename = "Lider_Modulo", default)]
+    pub lider_modulo: Option<String>,
+    #[serde(rename = "Trabajador", default)]
+    pub trabajador: Option<String>,
+    #[serde(rename = "Puntos_Prog", default)]
     pub puntos_prog: Option<f64>,
+    #[serde(rename = "Muestras_Prog", default)]
+    pub muestras_prog: Option<f64>,
+    #[serde(rename = "Muestra_Prog", default)]
+    pub muestra_prog: Option<String>,
+    #[serde(rename = "DNI_Prog", default)]
+    pub dni_prog: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -639,6 +653,8 @@ pub struct MapStyleEntry {
     pub fill: String,
     pub op: f64,
     pub dim: bool,
+    #[serde(default)]
+    pub hide: bool,
     pub cells: Option<Vec<String>>,
     pub html: String,
 }

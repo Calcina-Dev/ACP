@@ -1801,6 +1801,7 @@ pub fn compute_resumen_view(bundle: &DashboardBundle, req: &ResumenRequest) -> R
                     fill,
                     op,
                     dim,
+                    hide: false,
                     cells: if m.es_valvula && !dim {
                         vm.and_then(|x| x.cells.clone())
                     } else {
@@ -1838,6 +1839,7 @@ pub fn compute_resumen_view(bundle: &DashboardBundle, req: &ResumenRequest) -> R
                     fill,
                     op,
                     dim,
+                    hide: false,
                     cells: None,
                     html,
                 },
@@ -1872,6 +1874,7 @@ pub fn compute_resumen_view(bundle: &DashboardBundle, req: &ResumenRequest) -> R
                     fill,
                     op,
                     dim,
+                    hide: false,
                     cells: None,
                     html,
                 },

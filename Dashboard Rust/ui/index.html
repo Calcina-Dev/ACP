@@ -497,19 +497,8 @@
               <select id="sel-eval-metrica" class="rust-select" style="width:245px;">
                 <option value="cumplimiento">Estado de Cumplimiento</option>
                 <option value="prog_dia">Programación por Día</option>
-                <option value="Total_Org_Pl">Total Órganos / Planta</option>
-                <option value="Total_Floral_n">Total Floral (Botón + Flor)</option>
-                <option value="Botones_n">Botones Florales</option>
-                <option value="Flores_n">Flores</option>
-                <option value="Pequenas_n">Bayas Pequeñas</option>
-                <option value="Verdes_n">Bayas Grandes Verdes</option>
-                <option value="Fase1_n">Fase 1</option>
-                <option value="Fase2_n">Fase 2</option>
-                <option value="Cremas_n">Bayas Cremas</option>
-                <option value="Maduras_n">Bayas Maduras</option>
-                <option value="Cosech_n">Bayas Cosechables</option>
-                <option value="Yemas_n">Yemas Hinchadas</option>
-                <option value="n_puntos">N° Puntos Evaluados</option>
+                <option value="Total_Org_Pl">Órganos / Planta</option>
+                <option value="Total_Floral_n">Órganos Florales (Botón + Flor)</option>
               </select>
             </div>
           </div>
@@ -535,25 +524,62 @@
           </div>
         </div>
 
-        <div>
-          <div class="surface-card" style="margin-bottom:14px;">
-            <div class="card-head">
-              <div>
-                <h2 class="card-title">Jornales por Día &amp; Frecuencia Acumulada</h2>
-                <p class="card-subtitle">Distribución de evaluadores en campo (Lun–Sáb)</p>
+        <div id="eval-side-panel">
+          <!-- Panel lateral para Estado de Cumplimiento -->
+          <div id="eval-side-cumplimiento">
+            <div class="surface-card" style="margin-bottom:14px;">
+              <div class="card-head">
+                <div>
+                  <h2 class="card-title">Válvulas Evaluadas vs. Programadas</h2>
+                  <p class="card-subtitle">Avance diario de válvulas ejecutadas frente a la programación (Lun–Sáb)</p>
+                </div>
               </div>
+              <div id="plot-eval-valvulas" style="width:100%;height:235px;"></div>
             </div>
-            <div id="plot-eval-jornales" style="width:100%;height:245px;"></div>
+
+            <div class="surface-card" style="margin-bottom:0;">
+              <div class="card-head">
+                <div>
+                  <h2 class="card-title">Resumen de Conteo</h2>
+                  <p class="card-subtitle">Indicadores operativos, órganos/planta y estadios/planta</p>
+                </div>
+                <div id="seg-eval-resumen-modo" class="rust-seg">
+                  <button type="button" data-val="operativo" class="is-active">Operativo</button>
+                  <button type="button" data-val="organos">Órg./pl</button>
+                  <button type="button" data-val="estadios">Estadios/pl</button>
+                </div>
+              </div>
+              <div id="tbl-eval-resumen" class="rust-table-wrap" style="overflow-x:auto;"></div>
+            </div>
           </div>
 
-          <div class="surface-card" style="margin-bottom:0;">
-            <div class="card-head">
-              <div>
-                <h2 class="card-title">Resumen Diario de Conteo</h2>
-                <p class="card-subtitle">Jornales, plantas evaluadas, válvulas y productividad</p>
+          <!-- Panel lateral para Programación por Día (y Resultados Órganos/Florales) -->
+          <div id="eval-side-prog-dia" style="display:none;">
+            <div class="surface-card" style="margin-bottom:14px;">
+              <div class="card-head" style="align-items:flex-start;">
+                <div>
+                  <h2 class="card-title">Correlación Órganos / Planta vs. Avance en Conteos</h2>
+                  <p id="eval-corr-sub" class="card-subtitle">Relación entre carga de órganos/planta y rendimiento operativo (plts/jr)</p>
+                </div>
+                <span id="badge-eval-corr" class="status-pill tabular" style="font-size:11px;padding:3px 9px;white-space:nowrap;flex-shrink:0;">r = —</span>
               </div>
+              <div id="plot-eval-correlacion" style="width:100%;height:255px;"></div>
             </div>
-            <div id="tbl-eval-diario" class="rust-table-wrap"></div>
+
+            <div class="surface-card" style="margin-bottom:0;">
+              <div class="card-head">
+                <div>
+                  <h2 class="card-title">Resumen Diario de Conteo</h2>
+                  <p class="card-subtitle">Evolución Lun–Sáb en vista operativa, órganos/planta o estadios/planta</p>
+                </div>
+                <div id="seg-eval-diario-modo" class="rust-seg">
+                  <button type="button" data-val="operativo" class="is-active">Operativo</button>
+                  <button type="button" data-val="organos">Órg./pl</button>
+                  <button type="button" data-val="estadios">Estadios/pl</button>
+                </div>
+              </div>
+              <div id="tbl-eval-diario" class="rust-table-wrap" style="overflow-x:auto;"></div>
+            </div>
           </div>
         </div>
       </div>

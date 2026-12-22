@@ -34,6 +34,71 @@
   let mapReady = false;
   let lastFocusSigM1 = "";
 
+  function getFeatureModulo(f) {
+    if (!f || !f.properties) return "";
+    if (f.properties.Modulo !== undefined && f.properties.Modulo !== null && String(f.properties.Modulo).trim() !== "") {
+      return String(f.properties.Modulo).trim();
+    }
+    const cod = String(f.properties.codigo_norm || "");
+    const m = cod.match(/^M([^-]+)-/i);
+    return m ? m[1] : "";
+  }
+
+  function getRingCoords(f) {
+    if (!f || !f.geometry) return null;
+    if (f.geometry.type === "Polygon") return f.geometry.coordinates[0];
+    if (f.geometry.type === "MultiPolygon") return f.geometry.coordinates[0][0];
+    return null;
+  }
+
+  function computeBbox(features) {
+    let minLng = Infinity, minLat = Infinity, maxLng = -Infinity, maxLat = -Infinity;
+    for (let i = 0; i < features.length; i++) {
+      const coords = getRingCoords(features[i]);
+      if (!coords) continue;
+      for (let k = 0; k < coords.length; k++) {
+        const pt = coords[k];
+        if (pt[0] < minLng) minLng = pt[0];
+        if (pt[0] > maxLng) maxLng = pt[0];
+        if (pt[1] < minLat) minLat = pt[1];
+        if (pt[1] > maxLat) maxLat = pt[1];
+      }
+    }
+    if (!isFinite(minLng)) return null;
+    return {
+      bounds: [[minLng, minLat], [maxLng, maxLat]],
+      center: [(minLng + maxLng) / 2, (minLat + maxLat) / 2]
+    };
+  }
+
+  function focusValveWithModuleView(targetMap, gj, clickedFeature) {
+    if (!targetMap || !gj || !clickedFeature) return;
+    const valveBox = computeBbox([clickedFeature]);
+    if (!valveBox) return;
+    const mod = getFeatureModulo(clickedFeature);
+    let targetZoom = 14.35;
+    if (mod) {
+      const modFeats = gj.features.filter(f => f.properties && f.properties.es_valvula && getFeatureModulo(f) === mod);
+      const modBox = computeBbox(modFeats);
+      if (modBox && typeof targetMap.cameraForBounds === "function") {
+        const cam = targetMap.cameraForBounds(modBox.bounds, {
+          padding: 48,
+          bearing: targetMap.getBearing(),
+          maxZoom: 14.7
+        });
+        if (cam && isFinite(cam.zoom)) {
+          targetZoom = Math.min(Math.max(cam.zoom, 13.4), 14.7);
+        }
+      }
+    }
+    targetMap.easeTo({
+      center: valveBox.center,
+      zoom: targetZoom,
+      bearing: targetMap.getBearing(),
+      duration: 340
+    });
+  }
+
   function fitMapToIdxs(targetMap, gj, focusIdxs, prevSig) {
     if (!targetMap || !gj) return prevSig;
     const arr = Array.isArray(focusIdxs) ? focusIdxs : [];
@@ -44,30 +109,47 @@
       return sig;
     }
     const setIds = new Set(arr.map(x => String(x)));
-    let minLng = Infinity, minLat = Infinity, maxLng = -Infinity, maxLat = -Infinity;
+    const matched = [];
+    const mods = new Set();
     for (let i = 0; i < gj.features.length; i++) {
       const f = gj.features[i];
       if (!f.properties || !f.properties.es_valvula || !f.geometry) continue;
       if (!setIds.has(String(f.properties.idx))) continue;
-      const coords = f.geometry.type === "Polygon" ? f.geometry.coordinates[0]
-                   : (f.geometry.type === "MultiPolygon" ? f.geometry.coordinates[0][0] : null);
-      if (!coords) continue;
-      for (let k = 0; k < coords.length; k++) {
-        const pt = coords[k];
-        if (pt[0] < minLng) minLng = pt[0];
-        if (pt[0] > maxLng) maxLng = pt[0];
-        if (pt[1] < minLat) minLat = pt[1];
-        if (pt[1] > maxLat) maxLat = pt[1];
+      matched.push(f);
+      const m = getFeatureModulo(f);
+      if (m) mods.add(m);
+    }
+    const selBox = computeBbox(matched);
+    if (!selBox) return sig;
+
+    // Si el filtro apunta a una o pocas válvulas dentro de un mismo módulo, centrar en la selección con vista al módulo
+    if (mods.size === 1 && matched.length > 0 && matched.length <= 12) {
+      const onlyMod = Array.from(mods)[0];
+      const modFeats = gj.features.filter(f => f.properties && f.properties.es_valvula && getFeatureModulo(f) === onlyMod);
+      const modBox = computeBbox(modFeats);
+      if (modBox && typeof targetMap.cameraForBounds === "function") {
+        const cam = targetMap.cameraForBounds(modBox.bounds, {
+          padding: 48,
+          bearing: targetMap.getBearing(),
+          maxZoom: 14.7
+        });
+        const z = cam && isFinite(cam.zoom) ? Math.min(Math.max(cam.zoom, 13.4), 14.7) : 14.3;
+        targetMap.easeTo({
+          center: selBox.center,
+          zoom: z,
+          bearing: targetMap.getBearing(),
+          duration: 260
+        });
+        return sig;
       }
     }
-    if (minLng < Infinity) {
-      targetMap.fitBounds([[minLng, minLat], [maxLng, maxLat]], {
-        padding: 46,
-        bearing: targetMap.getBearing(),
-        maxZoom: 15.2,
-        duration: 200
-      });
-    }
+
+    targetMap.fitBounds(selBox.bounds, {
+      padding: 46,
+      bearing: targetMap.getBearing(),
+      maxZoom: 14.8,
+      duration: 240
+    });
     return sig;
   }
 
@@ -550,6 +632,7 @@
     map.on("click", "acp-kmz-fill", function(e) {
       if (!e.features || !e.features.length) return;
       const f = e.features[0];
+      focusValveWithModuleView(map, baseGeojson, f);
       if (f.properties.codigo_norm && typeof window.acpOnValveClick === "function") {
         window.acpOnValveClick(f.properties.codigo_norm);
       }
@@ -711,7 +794,7 @@
 
   function syncEvalBearingInput(deg) {
     const norm = ((Math.round(deg) % 360) + 360) % 360;
-    const inp = document.getElementById("eval-ml-deg-input");
+    const inp = document.getElementById("eval-deg-input") || document.getElementById("eval-ml-deg-input");
     if (inp && document.activeElement !== inp) inp.value = norm;
   }
 
@@ -721,14 +804,16 @@
     for (let i = 0; i < evalGeojson.features.length; i++) {
       const f = evalGeojson.features[i];
       const st = stylesByIdx[String(f.properties.idx)];
-      if (st) {
+      if (st && !st.hide) {
         f.properties._fill = st.fill || "#CBD5E1";
-        f.properties._op   = st.op !== undefined ? st.op : 0.2;
+        f.properties._op   = st.op !== undefined ? st.op : 0.84;
+        f.properties._hide = 0;
         f.properties._html = st.html || f.properties.codigo_norm;
       } else {
         f.properties._fill = "#CBD5E1";
-        f.properties._op   = 0.14;
-        f.properties._html = f.properties.codigo_norm;
+        f.properties._op   = 0.0;
+        f.properties._hide = 1;
+        f.properties._html = "";
       }
     }
     lastFocusSigM2 = fitMapToIdxs(mapEval, evalGeojson, payload.focus_idxs, lastFocusSigM2);
@@ -737,13 +822,14 @@
 
     const leg = document.getElementById("eval-ml-legend");
     if (leg && payload.legend) {
-      if (payload.legend.type === "cats") {
-        const items = payload.legend.items.map(it =>
-          `<div style="display:flex;align-items:center;gap:6px;margin-top:2px;">
-            <span style="width:10px;height:10px;border-radius:2px;background:${it.color};display:inline-block;"></span>
+      if (payload.legend.type === "cats" || payload.legend.type === "days") {
+        const items = (payload.legend.items || []).map(it => {
+          const bdr = it.border ? `border:1px solid ${it.border};` : "";
+          return `<div style="display:flex;align-items:center;gap:6px;margin-top:2px;">
+            <span style="width:10px;height:10px;border-radius:2px;background:${it.color};${bdr}display:inline-block;"></span>
             <span>${it.label}</span>
-          </div>`
-        ).join("");
+          </div>`;
+        }).join("");
         leg.innerHTML = `<div style="font-weight:700;margin-bottom:4px;color:#0F172A;">${payload.legend.title}</div>${items}`;
       } else {
         const grad = `linear-gradient(90deg, ${payload.legend.colors.join(", ")})`;
@@ -799,8 +885,14 @@
           type: "line",
           source: "eval-kmz",
           paint: {
-            "line-color": ["case", ["boolean", ["feature-state", "hover"], false], "#0F172A", "rgba(255,255,255,0.82)"],
-            "line-width": ["case", ["boolean", ["feature-state", "hover"], false], 2.2, 0.75]
+            "line-color": [
+              "case",
+              ["boolean", ["feature-state", "hover"], false], "#0F172A",
+              ["==", ["get", "_fill"], "#F1F5F9"], "#64748B",
+              "rgba(255,255,255,0.82)"
+            ],
+            "line-width": ["case", ["boolean", ["feature-state", "hover"], false], 2.2, 0.85],
+            "line-opacity": ["case", ["==", ["get", "_hide"], 1], 0, 0.9]
           }
         });
         if (modGj) {
@@ -845,8 +937,17 @@
 
     mapEval.on("mousemove", "eval-kmz-fill", function(e) {
       if (!e.features || !e.features.length) return;
-      mapEval.getCanvas().style.cursor = "pointer";
       const f = e.features[0];
+      if (f.properties._hide === 1) {
+        mapEval.getCanvas().style.cursor = "";
+        if (evalHoverIdx !== null) {
+          mapEval.setFeatureState({ source: "eval-kmz", id: evalHoverIdx }, { hover: false });
+          evalHoverIdx = null;
+        }
+        if (tip) tip.style.display = "none";
+        return;
+      }
+      mapEval.getCanvas().style.cursor = "pointer";
       const idx = f.properties.idx;
       if (evalHoverIdx !== null && evalHoverIdx !== idx) {
         mapEval.setFeatureState({ source: "eval-kmz", id: evalHoverIdx }, { hover: false });
@@ -857,7 +958,7 @@
         tip.innerHTML = f.properties._html || f.properties.codigo_norm;
         tip.style.display = "block";
         const rect = container.getBoundingClientRect();
-        tip.style.left = Math.min(rect.width - 260, e.point.x + 14) + "px";
+        tip.style.left = Math.min(rect.width - 280, e.point.x + 14) + "px";
         tip.style.top = Math.max(8, e.point.y - 10) + "px";
       }
     });
@@ -869,6 +970,13 @@
         evalHoverIdx = null;
       }
       if (tip) tip.style.display = "none";
+    });
+
+    mapEval.on("click", "eval-kmz-fill", function(e) {
+      if (!e.features || !e.features.length) return;
+      const f = e.features[0];
+      if (f.properties._hide === 1) return;
+      focusValveWithModuleView(mapEval, evalGeojson, f);
     });
   }
 
@@ -921,6 +1029,14 @@
     mapEval.easeTo({ center: [-79.559, -7.026], zoom: 12.55, bearing: BEARING_POLIGONOS, duration: 380 });
     syncEvalBearingInput(BEARING_POLIGONOS);
   };
+
+  // Aliases usados directamente por los botones HTML del mapa de Evaluaciones
+  window.evalSetBearing = window.acpSetEvalBearing;
+  window.evalStepBearing = window.acpStepEvalBearing;
+  window.evalToggleModulos = window.acpToggleEvalModulos;
+  window.evalToggleSatelite = window.acpToggleEvalSatelite;
+  window.evalToggleFullscreen = window.acpToggleEvalFullscreen;
+  window.evalRecenterMap = window.acpRecenterEvalMap;
 
   window.acpResizeMaps = function() {
     setTimeout(() => {

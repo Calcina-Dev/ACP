@@ -1,6 +1,6 @@
 [package]
 name = "dashboard-rust"
-version = "0.1.0"
+version = "0.1.2"
 description = "ACP Dashboard General — Plataforma Ejecutiva en Rust (Windows / Android / iOS)"
 authors = ["Agrícola Cerro Prieto"]
 edition = "2021"

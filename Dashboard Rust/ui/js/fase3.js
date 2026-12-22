@@ -7,7 +7,10 @@
     nivelDestrabe: "todas",
     faseMaduracion: "VERDE_F1",
     evalTipo: "todos",
-    evalMetrica: "cumplimiento"
+    evalMetrica: "cumplimiento",
+    evalResumenModo: "operativo",
+    evalDiarioModo: "operativo",
+    lastEvalData: null
   };
 
   function fmt(v, dec = 1) {
@@ -359,92 +362,365 @@
     if (window.acpEnhanceTable) window.acpEnhanceTable(rankTblEl);
   }
 
+  function renderEvalResumenTable() {
+    const data = f3.lastEvalData;
+    const el = document.getElementById("tbl-eval-resumen");
+    if (!el || !data) return;
+    const rows = data.resumen_conteo || [];
+    const modo = f3.evalResumenModo || "operativo";
+
+    if (rows.length === 0) {
+      el.innerHTML = '<div style="text-align:center;color:#94A3B8;padding:18px;font-size:12px;">Sin datos de conteo para esta selección</div>';
+      return;
+    }
+
+    if (modo === "operativo") {
+      const body = rows.map((r) => {
+        const isTot = r.categoria === "Total General";
+        const st = isTot ? 'style="font-weight:700;background:#F8FAFC;"' : "";
+        const plJ = r.pl_jornal_prog !== null && r.pl_jornal_prog !== undefined
+          ? `${fmt(r.pl_jornal, 1)} / ${fmt(r.pl_jornal_prog, 1)}`
+          : fmt(r.pl_jornal, 1);
+        return `
+          <tr ${st}>
+            <td style="font-weight:700;">${r.categoria}</td>
+            <td class="num">${r.jornales}${r.jornales_prog > 0 ? ` / ${r.jornales_prog}` : ""}</td>
+            <td class="num">${fmt(r.puntos_eval, 0)} / ${fmt(r.puntos_prog, 0)}</td>
+            <td class="num">${fmt(r.plantas, 0)} / ${fmt(r.plantas_prog, 0)}</td>
+            <td class="num">${plJ}</td>
+            <td class="num">${r.cumpl_pct !== null && r.cumpl_pct !== undefined ? `${fmt(r.cumpl_pct, 1)}%` : "—"}</td>
+          </tr>`;
+      }).join("");
+      el.innerHTML = `
+        <table class="rust-table">
+          <thead><tr>
+            <th>Evaluación</th><th class="num">Jorn. R/P</th><th class="num">Puntos E/P</th>
+            <th class="num">Plantas E/P</th><th class="num">Plts/Jr R/P</th><th class="num">Cumpl. %</th>
+          </tr></thead>
+          <tbody>${body}</tbody>
+        </table>`;
+    } else if (modo === "organos") {
+      const body = rows.map((r) => {
+        const isTot = r.categoria === "Total General";
+        const st = isTot ? 'style="font-weight:700;background:#F8FAFC;"' : "";
+        return `
+          <tr ${st}>
+            <td style="font-weight:700;">${r.categoria}</td>
+            <td class="num"><strong>${fmt(r.org_pl, 1)}</strong></td>
+            <td class="num">${fmt(r.floral_pl, 1)}</td>
+            <td class="num">${fmt(r.fruto_pl, 1)}</td>
+            <td class="num">${fmt(r.plantas, 0)}</td>
+            <td class="num">${fmt(r.pl_jornal, 1)}</td>
+          </tr>`;
+      }).join("");
+      el.innerHTML = `
+        <table class="rust-table">
+          <thead><tr>
+            <th>Evaluación</th><th class="num">Órg./Planta</th><th class="num">Floral/pl</th>
+            <th class="num">Fruto/pl</th><th class="num">Plantas</th><th class="num">Plts/Jr</th>
+          </tr></thead>
+          <tbody>${body}</tbody>
+        </table>`;
+    } else {
+      const body = rows.map((r) => {
+        const isTot = r.categoria === "Total General";
+        const st = isTot ? 'style="font-weight:700;background:#F8FAFC;"' : "";
+        return `
+          <tr ${st}>
+            <td style="font-weight:700;white-space:nowrap;">${r.categoria}</td>
+            <td class="num">${fmt(r.botones_pl, 1)}</td>
+            <td class="num">${fmt(r.flores_pl, 1)}</td>
+            <td class="num">${fmt(r.pequenas_pl, 1)}</td>
+            <td class="num">${fmt(r.verdes_pl, 1)}</td>
+            <td class="num">${fmt(r.fase1_pl, 1)}</td>
+            <td class="num">${fmt(r.fase2_pl, 1)}</td>
+            <td class="num">${fmt(r.cremas_pl, 1)}</td>
+            <td class="num">${fmt(r.maduras_pl, 1)}</td>
+            <td class="num">${fmt(r.cosech_pl, 1)}</td>
+            <td class="num">${fmt(r.yemas_pl, 1)}</td>
+          </tr>`;
+      }).join("");
+      el.innerHTML = `
+        <table class="rust-table">
+          <thead><tr>
+            <th>Evaluación</th><th class="num">Bot.</th><th class="num">Flor</th>
+            <th class="num">Peq.</th><th class="num">Verd.</th><th class="num">F1</th>
+            <th class="num">F2</th><th class="num">Crem.</th><th class="num">Mad.</th>
+            <th class="num">Cos.</th><th class="num">Yem.</th>
+          </tr></thead>
+          <tbody>${body}</tbody>
+        </table>`;
+    }
+    if (window.acpEnhanceTable) window.acpEnhanceTable(el);
+  }
+
+  function renderEvalDiarioTable() {
+    const data = f3.lastEvalData;
+    const el = document.getElementById("tbl-eval-diario");
+    if (!el || !data) return;
+    const d = data.diario || [];
+    const modo = f3.evalDiarioModo || "operativo";
+
+    if (d.length === 0) {
+      el.innerHTML = '<div style="text-align:center;color:#94A3B8;padding:18px;font-size:12px;">Sin datos diarios</div>';
+      return;
+    }
+
+    const dayDot = (r) => {
+      const bdr = r.dia === "Viernes" ? "border:1px solid #64748B;" : "";
+      return `<span style="display:inline-block;width:8px;height:8px;border-radius:2px;background:${r.color};${bdr}margin-right:6px;"></span>${r.dia}`;
+    };
+
+    if (modo === "operativo") {
+      const body = d.map((r) => {
+        const plJ = r.pl_jornal_prog !== null && r.pl_jornal_prog !== undefined
+          ? `${fmt(r.pl_jornal, 1)} / ${fmt(r.pl_jornal_prog, 1)}`
+          : fmt(r.pl_jornal, 1);
+        return `
+          <tr>
+            <td style="font-weight:700;white-space:nowrap;">${dayDot(r)}</td>
+            <td class="num">${r.jornales}</td>
+            <td class="num">${fmt(r.puntos_eval, 0)} / ${fmt(r.puntos_prog, 0)}</td>
+            <td class="num">${fmt(r.plantas, 0)} / ${fmt(r.plantas_prog, 0)}</td>
+            <td class="num">${plJ}</td>
+            <td class="num">${fmt(r.frec_acum_pct, 1)}%</td>
+          </tr>`;
+      }).join("");
+      el.innerHTML = `
+        <table class="rust-table">
+          <thead><tr>
+            <th>Día</th><th class="num">Jorn.</th><th class="num">Puntos E/P</th>
+            <th class="num">Plantas E/P</th><th class="num">Plts/Jr R/P</th><th class="num">Acum %</th>
+          </tr></thead>
+          <tbody>${body}</tbody>
+        </table>`;
+    } else if (modo === "organos") {
+      const body = d.map((r) => `
+        <tr>
+          <td style="font-weight:700;white-space:nowrap;">${dayDot(r)}</td>
+          <td class="num"><strong>${fmt(r.org_pl, 1)}</strong></td>
+          <td class="num">${fmt(r.floral_pl, 1)}</td>
+          <td class="num">${fmt(r.fruto_pl, 1)}</td>
+          <td class="num">${fmt(r.plantas, 0)}</td>
+          <td class="num">${fmt(r.pl_jornal, 1)}</td>
+        </tr>`).join("");
+      el.innerHTML = `
+        <table class="rust-table">
+          <thead><tr>
+            <th>Día</th><th class="num">Órg./Planta</th><th class="num">Floral/pl</th>
+            <th class="num">Fruto/pl</th><th class="num">Plantas</th><th class="num">Plts/Jr</th>
+          </tr></thead>
+          <tbody>${body}</tbody>
+        </table>`;
+    } else {
+      const body = d.map((r) => `
+        <tr>
+          <td style="font-weight:700;white-space:nowrap;">${dayDot(r)}</td>
+          <td class="num">${fmt(r.botones_pl, 1)}</td>
+          <td class="num">${fmt(r.flores_pl, 1)}</td>
+          <td class="num">${fmt(r.pequenas_pl, 1)}</td>
+          <td class="num">${fmt(r.verdes_pl, 1)}</td>
+          <td class="num">${fmt(r.fase1_pl, 1)}</td>
+          <td class="num">${fmt(r.fase2_pl, 1)}</td>
+          <td class="num">${fmt(r.cremas_pl, 1)}</td>
+          <td class="num">${fmt(r.maduras_pl, 1)}</td>
+          <td class="num">${fmt(r.cosech_pl, 1)}</td>
+          <td class="num">${fmt(r.yemas_pl, 1)}</td>
+        </tr>`).join("");
+      el.innerHTML = `
+        <table class="rust-table">
+          <thead><tr>
+            <th>Día</th><th class="num">Bot.</th><th class="num">Flor</th>
+            <th class="num">Peq.</th><th class="num">Verd.</th><th class="num">F1</th>
+            <th class="num">F2</th><th class="num">Crem.</th><th class="num">Mad.</th>
+            <th class="num">Cos.</th><th class="num">Yem.</th>
+          </tr></thead>
+          <tbody>${body}</tbody>
+        </table>`;
+    }
+    if (window.acpEnhanceTable) window.acpEnhanceTable(el);
+  }
+
   function renderEvaluaciones(data) {
+    f3.lastEvalData = data;
     const k = data.kpis;
     const cumpCls = k.cumpl_pct !== null && k.cumpl_pct >= 85 ? "kpi-pos" : "kpi-warn";
+    const plPctTxt = k.plantas_pct !== null && k.plantas_pct !== undefined ? `${fmt(k.plantas_pct, 1)}%` : "—";
+    const ptPctTxt = k.puntos_pct !== null && k.puntos_pct !== undefined ? `${fmt(k.puntos_pct, 1)}%` : "—";
+    const plJornRealProy = k.pl_jornal_prog !== null && k.pl_jornal_prog !== undefined
+      ? `${fmt(k.pl_jornal, 1)} <span style="font-size:13px;font-weight:600;color:#64748B;">/ ${fmt(k.pl_jornal_prog, 1)}</span>`
+      : fmt(k.pl_jornal, 1);
+    const plJornDelta = k.pl_jornal_prog && k.pl_jornal_prog > 0
+      ? ((k.pl_jornal / k.pl_jornal_prog) * 100)
+      : null;
+    const plJornCls = plJornDelta !== null ? (plJornDelta >= 95 ? "kpi-pos" : "kpi-warn") : "";
+    const desglosePlJr = [
+      k.pl_jornal_fases !== null && k.pl_jornal_fases !== undefined ? `Fases: ${fmt(k.pl_jornal_fases, 0)}` : null,
+      k.pl_jornal_flores !== null && k.pl_jornal_flores !== undefined ? `Flores: ${fmt(k.pl_jornal_flores, 0)}` : null
+    ].filter(Boolean).join(" · ");
+
     document.getElementById("kpi-eval-conteo-strip").innerHTML = `
       <div class="kpi-card">
         <div class="kpi-label"><span>Jornales Evaluación</span><span>S${k.semana}</span></div>
-        <div class="kpi-value">${fmt(k.tot_jornales, 0)}</div>
-        <div class="kpi-sub">${k.n_dias_act} días activos</div>
+        <div class="kpi-value">${fmt(k.tot_jornales, 0)}${k.tot_jornales_prog > 0 ? ` <span style="font-size:13px;font-weight:600;color:#64748B;">/ ${fmt(k.tot_jornales_prog, 0)}</span>` : ""}</div>
+        <div class="kpi-sub">${k.n_dias_act} días activos · ${fmt(k.jorn_dia, 1)} jr/día</div>
       </div>
       <div class="kpi-card">
-        <div class="kpi-label"><span>Jornales / Día</span><span>Promedio</span></div>
-        <div class="kpi-value">${fmt(k.jorn_dia, 1)}</div>
-        <div class="kpi-sub">Evaluadores diarios</div>
+        <div class="kpi-label"><span>Plantas Eval. / Prog.</span><span>${plPctTxt}</span></div>
+        <div class="kpi-value">${fmt(k.tot_plantas, 0)} <span style="font-size:13px;font-weight:600;color:#64748B;">/ ${fmt(k.tot_plantas_prog, 0)}</span></div>
+        <div class="kpi-sub">${k.valv_eval} válv. eval. · ${fmt(k.pl_valv, 1)} pl/válv</div>
       </div>
       <div class="kpi-card">
-        <div class="kpi-label"><span>Plantas Evaluadas</span><span>Muestra</span></div>
-        <div class="kpi-value">${fmt(k.tot_plantas, 0)}</div>
-        <div class="kpi-sub">${k.valv_eval} válvulas eval.</div>
+        <div class="kpi-label"><span>Puntos Eval. / Prog.</span><span>${ptPctTxt}</span></div>
+        <div class="kpi-value">${fmt(k.n_puntos, 0)} <span style="font-size:13px;font-weight:600;color:#64748B;">/ ${fmt(k.n_puntos_prog, 0)}</span></div>
+        <div class="kpi-sub">Cobertura de puntos de conteo</div>
       </div>
       <div class="kpi-card">
-        <div class="kpi-label"><span>Plantas / Válvula</span><span>Cobertura</span></div>
-        <div class="kpi-value">${fmt(k.pl_valv, 1)}</div>
-        <div class="kpi-sub">${k.n_puntos} puntos totales</div>
-      </div>
-      <div class="kpi-card">
-        <div class="kpi-label"><span>Plantas / Jornal</span><span>Rendimiento</span></div>
-        <div class="kpi-value">${fmt(k.pl_jornal, 1)}</div>
-        <div class="kpi-sub">Productividad campo</div>
+        <div class="kpi-label"><span>Plantas / Jornal</span><span>Real / Proy.</span></div>
+        <div class="kpi-value ${plJornCls}">${plJornRealProy}</div>
+        <div class="kpi-sub">${plJornDelta !== null ? `${fmt(plJornDelta, 1)}% meta · ` : ""}${desglosePlJr || "Rendimiento campo"}</div>
       </div>
       <div class="kpi-card">
         <div class="kpi-label"><span>Cumplimiento</span><span>Prog: ${k.valv_prog}</span></div>
         <div class="kpi-value ${cumpCls}">${k.cumpl_pct !== null ? `${fmt(k.cumpl_pct, 1)}%` : "—"}</div>
-        <div class="kpi-sub">${k.valv_cumpl} / ${k.valv_prog} válv. prog.</div>
+        <div class="kpi-sub">${k.valv_cumpl} / ${k.valv_prog} válv. · ${k.n_a_tiempo} ok · ${k.n_fuera_fecha} FF</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label"><span>Indicadores Conteo</span><span>Plts/Jr</span></div>
+        <div class="kpi-value" style="font-size:18px;">${k.pl_jornal_fases !== null ? fmt(k.pl_jornal_fases, 0) : "—"} <span style="font-size:12px;color:#64748B;">Fa</span> · ${k.pl_jornal_flores !== null ? fmt(k.pl_jornal_flores, 0) : "—"} <span style="font-size:12px;color:#64748B;">Fl</span></div>
+        <div class="kpi-sub">Faltantes: ${k.n_faltante} · No prog: ${k.n_no_prog}</div>
       </div>`;
 
     if (typeof window.evalMapLibreUpdate === "function") {
       window.evalMapLibreUpdate(data.map_payload);
     }
 
-    const d = data.diario || [];
-    const elJ = document.getElementById("plot-eval-jornales");
-    if (d.length === 0) {
-      elJ.innerHTML = '<div style="padding:40px;text-align:center;color:#94A3B8;font-size:12px;">Sin registros de Conteo para esta selección</div>';
-    } else {
-      window.acpPlot(elJ, [
-        {
-          x: d.map((r) => r.dia), y: d.map((r) => r.jornales),
-          name: "Jornales", type: "bar",
-          marker: { color: d.map((r) => r.color) },
-          text: d.map((r) => r.jornales), textposition: "outside", cliponaxis: false
-        },
-        {
-          x: d.map((r) => r.dia), y: d.map((r) => r.frec_acum_pct),
-          name: "Frec. Acumulada (%)", yaxis: "y2", type: "scatter", mode: "lines+markers",
-          line: { color: "#0F172A", width: 2.2 }, marker: { size: 5, color: "#0F172A" }
-        }
-      ], {
-        xaxis: { title: "" },
-        yaxis: { title: "Jornales", gridcolor: "#F1F5F9" },
-        yaxis2: { title: "Acum. %", overlaying: "y", side: "right", range: [0, 108], showgrid: false },
-        legend: { orientation: "h", y: 1.18, x: 0, font: { size: 10 } },
-        margin: { l: 40, r: 40, t: 22, b: 30 },
-        paper_bgcolor: "transparent",
-        plot_bgcolor: "transparent"
-      }, { displayModeBar: false, responsive: true });
-    }
+    // Mostrar el panel lateral contextual según la métrica seleccionada
+    const isCumpl = f3.evalMetrica === "cumplimiento";
+    const sideCumpl = document.getElementById("eval-side-cumplimiento");
+    const sideProg = document.getElementById("eval-side-prog-dia");
+    if (sideCumpl) sideCumpl.style.display = isCumpl ? "" : "none";
+    if (sideProg) sideProg.style.display = isCumpl ? "none" : "";
 
-    const tblRows = d.map((r) => `
-      <tr>
-        <td style="font-weight:700;">${r.dia}</td>
-        <td class="num">${r.jornales}</td>
-        <td class="num">${fmt(r.plantas, 0)}</td>
-        <td class="num">${r.valvulas}</td>
-        <td class="num">${fmt(r.pl_jornal, 1)}</td>
-        <td class="num">${fmt(r.frec_acum_pct, 1)}%</td>
-      </tr>`).join("");
-    const evalTblEl = document.getElementById("tbl-eval-diario");
-    evalTblEl.innerHTML = `
-      <table class="rust-table">
-        <thead><tr>
-          <th>Día</th><th class="num">Jornales</th><th class="num">Plantas</th>
-          <th class="num">Válv.</th><th class="num">Pl/Jorn</th><th class="num">Acum %</th>
-        </tr></thead>
-        <tbody>${tblRows || '<tr><td colspan="6" style="text-align:center;color:#94A3B8;padding:16px;">Sin datos diarios</td></tr>'}</tbody>
-      </table>`;
-    if (window.acpEnhanceTable) window.acpEnhanceTable(evalTblEl);
+    const d = data.diario || [];
+
+    if (isCumpl) {
+      // Gráfica: Válvulas Evaluadas vs. Programadas por Día + % Cumplimiento
+      const elValv = document.getElementById("plot-eval-valvulas");
+      if (elValv) {
+        if (d.length === 0) {
+          elValv.innerHTML = '<div style="padding:40px;text-align:center;color:#94A3B8;font-size:12px;">Sin registros de Conteo para esta selección</div>';
+        } else {
+          const cumplDia = d.map((r) => (r.valv_prog > 0 ? Math.min(100, (r.valvulas / r.valv_prog) * 100) : null));
+          window.acpPlot(elValv, [
+            {
+              x: d.map((r) => r.dia), y: d.map((r) => r.valv_prog),
+              name: "Programadas", type: "bar",
+              marker: { color: "#CBD5E1" },
+              text: d.map((r) => r.valv_prog), textposition: "outside", cliponaxis: false
+            },
+            {
+              x: d.map((r) => r.dia), y: d.map((r) => r.valvulas),
+              name: "Evaluadas", type: "bar",
+              marker: { color: "#10B981" },
+              text: d.map((r) => r.valvulas), textposition: "outside", cliponaxis: false
+            },
+            {
+              x: d.map((r) => r.dia), y: cumplDia,
+              name: "Cumpl. (%)", yaxis: "y2", type: "scatter", mode: "lines+markers",
+              line: { color: "#0F172A", width: 2.2 }, marker: { size: 5, color: "#0F172A" }
+            }
+          ], {
+            barmode: "group",
+            xaxis: { title: "" },
+            yaxis: { title: "Válvulas", gridcolor: "#F1F5F9" },
+            yaxis2: { title: "Cumpl. %", overlaying: "y", side: "right", range: [0, 112], showgrid: false },
+            legend: { orientation: "h", y: 1.2, x: 0, font: { size: 10 } },
+            margin: { l: 42, r: 42, t: 24, b: 30 },
+            paper_bgcolor: "transparent",
+            plot_bgcolor: "transparent"
+          }, { displayModeBar: false, responsive: true });
+        }
+      }
+      renderEvalResumenTable();
+    } else {
+      // Gráfica: Correlación Órganos/Planta vs Avance en Conteos (plts/jr)
+      const corrPts = data.correlacion || [];
+      const elCorr = document.getElementById("plot-eval-correlacion");
+      const badgeCorr = document.getElementById("badge-eval-corr");
+      const subCorr = document.getElementById("eval-corr-sub");
+      if (subCorr) {
+        subCorr.textContent = `Por ${data.correlacion_eje || "Módulo"} · X: Órganos/planta vs Y: Avance operativo (plts/jr)`;
+      }
+      if (badgeCorr) {
+        if (data.correlacion_r !== null && data.correlacion_r !== undefined) {
+          badgeCorr.textContent = `r = ${fmt(data.correlacion_r, 2)} · R² = ${fmt(data.correlacion_r2, 2)}`;
+        } else {
+          badgeCorr.textContent = `${corrPts.length} ptos`;
+        }
+      }
+      if (elCorr) {
+        if (corrPts.length === 0) {
+          elCorr.innerHTML = '<div style="padding:40px;text-align:center;color:#94A3B8;font-size:12px;">Sin datos suficientes para correlación</div>';
+        } else {
+          const xs = corrPts.map((p) => p.organos_pl);
+          const ys = corrPts.map((p) => p.pl_jornal);
+          const minX = Math.min(...xs);
+          const maxX = Math.max(...xs);
+          const minY = Math.min(...ys);
+          const maxY = Math.max(...ys);
+          const spanX = Math.max(10, maxX - minX);
+          const spanY = Math.max(20, maxY - minY);
+          const xRange = [Math.max(0, minX - spanX * 0.14), maxX + spanX * 0.16];
+          const yRange = [Math.max(0, minY - spanY * 0.14), maxY + spanY * 0.24];
+
+          const tracesC = [];
+          if (data.correlacion_slope !== null && data.correlacion_slope !== undefined && xs.length >= 3) {
+            tracesC.push({
+              x: [minX, maxX],
+              y: [data.correlacion_slope * minX + data.correlacion_intercept, data.correlacion_slope * maxX + data.correlacion_intercept],
+              type: "scatter",
+              mode: "lines",
+              name: "Tendencia",
+              line: { color: "rgba(220, 38, 38, 0.72)", width: 1.8, dash: "dash" },
+              hoverinfo: "skip"
+            });
+          }
+          tracesC.push({
+            x: xs,
+            y: ys,
+            text: corrPts.map((p) => p.label),
+            hovertext: corrPts.map((p) =>
+              `<b>${p.label}</b><br>Órganos/planta: ${fmt(p.organos_pl, 1)}<br>Plantas/jornal: ${fmt(p.pl_jornal, 1)}<br>Puntos: ${p.puntos_eval} / ${fmt(p.puntos_prog, 0)}${p.avance_pts_pct !== null ? ` (${fmt(p.avance_pts_pct, 1)}%)` : ""}<br>Plantas: ${fmt(p.plantas, 0)} · Jornales: ${p.jornales}`
+            ),
+            hoverinfo: "text",
+            type: "scatter",
+            mode: "markers+text",
+            textposition: "top center",
+            cliponaxis: false,
+            textfont: { size: 10, color: "#0F172A" },
+            name: data.correlacion_eje || "Módulo",
+            marker: { size: 10, color: "#2563EB", opacity: 0.92, line: { color: "#FFFFFF", width: 1.4 } }
+          });
+          window.acpPlot(elCorr, tracesC, {
+            xaxis: { title: "Órganos / Planta", range: xRange, gridcolor: "#F1F5F9", zeroline: false },
+            yaxis: { title: "Avance (Plantas / Jornal)", range: yRange, gridcolor: "#F1F5F9", zeroline: false },
+            legend: { orientation: "h", y: 1.15, x: 0, font: { size: 10.5 } },
+            margin: { l: 52, r: 22, t: 30, b: 42 },
+            paper_bgcolor: "transparent",
+            plot_bgcolor: "transparent"
+          }, { displayModeBar: false, responsive: true });
+        }
+      }
+      // Si se selecciona una vista de resultados (Órganos/Planta o Florales), enfocar la tabla en Órg./pl
+      if ((f3.evalMetrica === "Total_Org_Pl" || f3.evalMetrica === "Total_Floral_n") && f3.evalDiarioModo === "operativo") {
+        f3.evalDiarioModo = "organos";
+        document.querySelectorAll("#seg-eval-diario-modo button").forEach((b) => {
+          b.classList.toggle("is-active", b.dataset.val === "organos");
+        });
+      }
+      renderEvalDiarioTable();
+    }
   }
 
   async function refreshDestrabe() {
@@ -506,6 +782,24 @@
     document.getElementById("sel-eval-metrica")?.addEventListener("change", (e) => {
       f3.evalMetrica = e.target.value;
       refreshEvaluaciones();
+    });
+
+    document.querySelectorAll("#seg-eval-resumen-modo button").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        document.querySelectorAll("#seg-eval-resumen-modo button").forEach((b) => b.classList.remove("is-active"));
+        btn.classList.add("is-active");
+        f3.evalResumenModo = btn.dataset.val;
+        renderEvalResumenTable();
+      });
+    });
+
+    document.querySelectorAll("#seg-eval-diario-modo button").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        document.querySelectorAll("#seg-eval-diario-modo button").forEach((b) => b.classList.remove("is-active"));
+        btn.classList.add("is-active");
+        f3.evalDiarioModo = btn.dataset.val;
+        renderEvalDiarioTable();
+      });
     });
 
     document.getElementById("btn-export-excel")?.addEventListener("click", async () => {
