@@ -198,11 +198,18 @@ pub fn editar_fila_bd(state: &mut AppState, patch: RowPatch) -> Result<ConteoBdR
         let _ = state.persist_papelera();
     }
 
-    // Registrar en historial inmutable de errores si corresponde
-    let cat = patch
+    // Registrar en historial inmutable de errores (normalizando "Digitación" -> "Error de Digitación" para actualizar el mismo registro original)
+    let cat_raw = patch
         .categoria_error
         .clone()
         .unwrap_or_else(|| "Edición Auditoría".to_string());
+    let cat = if cat_raw.trim().eq_ignore_ascii_case("digitación")
+        || cat_raw.trim().eq_ignore_ascii_case("digitacion")
+    {
+        "Error de Digitación".to_string()
+    } else {
+        cat_raw
+    };
     let sem_n = row_new.semana_num().unwrap_or(0);
     let id_err = generar_id_error_unico(
         sem_n,

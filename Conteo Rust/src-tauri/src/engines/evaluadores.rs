@@ -62,10 +62,12 @@ pub fn calcular_evaluadores(
         pts_flores: usize,
         pts_fases: usize,
         tot_organos: f64,
-        err_dig: usize,
-        err_mala: usize,
-        err_dup: usize,
-        err_ff: usize,
+        // Conjuntos deduplicados que combinan errores vivos + historial inmutable (`registro_errores`)
+        // para que los errores ya corregidos sigan reflejándose en el Consolidado de Errores del evaluador.
+        dig_keys: HashSet<String>,
+        mala_keys: HashSet<String>,
+        dup_keys: HashSet<String>,
+        ff_keys: HashSet<String>,
         err_hist: usize,
     }
 
@@ -79,10 +81,10 @@ pub fn calcular_evaluadores(
             pts_flores: 0,
             pts_fases: 0,
             tot_organos: 0.0,
-            err_dig: 0,
-            err_mala: 0,
-            err_dup: 0,
-            err_ff: 0,
+            dig_keys: HashSet::new(),
+            mala_keys: HashSet::new(),
+            dup_keys: HashSet::new(),
+            ff_keys: HashSet::new(),
             err_hist: 0,
         });
         if e.nombre.is_empty() && !nom.is_empty() {
@@ -93,6 +95,10 @@ pub fn calcular_evaluadores(
         }
         e
     }
+
+    let lab_key = |s: &str| -> &'static str {
+        if s.to_lowercase().contains("flor") { "FL" } else { "FA" }
+    };
 
     for r in datos {
         let dni = r.dni.as_deref().unwrap_or("");
@@ -109,24 +115,50 @@ pub fn calcular_evaluadores(
 
     for d in dig {
         let e = get_or_insert(&mut map, &d.dni, &d.nombres, &d.modulo);
-        e.err_dig += 1;
+        e.dig_keys.insert(format!(
+            "{}|{}|{}|{}|{}",
+            d.modulo,
+            d.turno,
+            d.valvula,
+            d.punto,
+            lab_key(&d.labor)
+        ));
     }
     for m in mala {
         for dni_part in m.dni.split('/') {
             let d = dni_part.trim();
             if !d.is_empty() && d != "-" {
                 let e = get_or_insert(&mut map, d, &m.nombres, &m.modulo);
-                e.err_mala += 1;
+                e.mala_keys.insert(format!(
+                    "{}|{}|{}|{}",
+                    m.modulo,
+                    m.turno,
+                    m.valvula,
+                    lab_key(&m.labor)
+                ));
             }
         }
     }
     for d in dup {
         let e = get_or_insert(&mut map, &d.dni, &d.nombres, &d.modulo);
-        e.err_dup += 1;
+        e.dup_keys.insert(format!(
+            "{}|{}|{}|{}|{}",
+            d.modulo,
+            d.turno,
+            d.valvula,
+            d.punto,
+            lab_key(&d.labor)
+        ));
     }
     for f in ff {
         let e = get_or_insert(&mut map, &f.dni, &f.nombres, &f.modulo);
-        e.err_ff += 1;
+        e.ff_keys.insert(format!(
+            "{}|{}|{}|{}",
+            f.modulo,
+            f.turno,
+            f.valvula,
+            lab_key(&f.labor)
+        ));
     }
 
     let reg_filtrado: Vec<RegistroErrorRow> = registro_errores
@@ -135,8 +167,29 @@ pub fn calcular_evaluadores(
         .cloned()
         .collect();
     for re in &reg_filtrado {
+        // Ignorar eventos de líderes (LIDER:...) o restauraciones al consolidar por evaluador
+        if re.dni.to_uppercase().starts_with("LIDER:") {
+            continue;
+        }
+        let cat_low = re.categoria_error.to_lowercase();
+        if cat_low.contains("restauraci") {
+            continue;
+        }
         let e = get_or_insert(&mut map, &re.dni, &re.nombres, &re.modulo);
         e.err_hist += 1;
+        let t = re.turno.unwrap_or(0);
+        let v = re.valvula.unwrap_or(0);
+        let pto = re.punto.unwrap_or(0);
+        let lk = lab_key(&re.labor);
+        if cat_low.contains("digitaci") {
+            e.dig_keys.insert(format!("{}|{}|{}|{}|{}", re.modulo, t, v, pto, lk));
+        } else if cat_low.contains("mala eval") {
+            e.mala_keys.insert(format!("{}|{}|{}|{}", re.modulo, t, v, lk));
+        } else if cat_low.contains("duplic") {
+            e.dup_keys.insert(format!("{}|{}|{}|{}|{}", re.modulo, t, v, pto, lk));
+        } else if cat_low.contains("fuera") {
+            e.ff_keys.insert(format!("{}|{}|{}|{}", re.modulo, t, v, lk));
+        }
     }
 
     let mut resumen: Vec<ResumenEvaluadorRow> = Vec::with_capacity(map.len());
@@ -147,7 +200,11 @@ pub fn calcular_evaluadores(
         mods.sort();
         let mod_str = mods.join(", ");
         let total_pts = acc.pts_flores + acc.pts_fases;
-        let total_err = acc.err_dig + acc.err_mala + acc.err_dup + acc.err_ff;
+        let err_dig = acc.dig_keys.len();
+        let err_mala = acc.mala_keys.len();
+        let err_dup = acc.dup_keys.len();
+        let err_ff = acc.ff_keys.len();
+        let total_err = err_dig + err_mala + err_dup + err_ff;
         let tasa = if total_pts > 0 {
             ((total_err as f64 / total_pts as f64) * 1000.0).round() / 10.0
         } else {
@@ -169,10 +226,10 @@ pub fn calcular_evaluadores(
             modulos: mod_str.clone(),
             puntos_evaluados: total_pts,
             total_organos: acc.tot_organos.round(),
-            err_digitacion: acc.err_dig,
-            err_mala_eval: acc.err_mala,
-            err_duplicidad: acc.err_dup,
-            err_fuera_fecha: acc.err_ff,
+            err_digitacion: err_dig,
+            err_mala_eval: err_mala,
+            err_duplicidad: err_dup,
+            err_fuera_fecha: err_ff,
             err_registro_hist: acc.err_hist,
             total_errores: total_err,
             tasa_error_pct: tasa,
