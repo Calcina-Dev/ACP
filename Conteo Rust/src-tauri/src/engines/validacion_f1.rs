@@ -25,6 +25,8 @@ pub struct FaltanteRow {
     pub pts_ejecutados: i32,
     pub pts_faltantes: i32,
     pub estado: String,
+    pub primer_envio: String,
+    pub ultimo_envio: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -42,6 +44,8 @@ pub struct SobranteRow {
     pub lider_modulo: String,
     pub fechas: String,
     pub dia: String,
+    pub primer_envio: String,
+    pub ultimo_envio: String,
     pub row_ids: Vec<usize>,
 }
 
@@ -368,6 +372,38 @@ pub fn calcular_validacion_f1(
         p.puntos_programados.filter(|&v| v > 0)
     };
 
+    let rango_envio = |rows_opt: Option<&Vec<&ConteoBdRow>>| -> (String, String) {
+        let Some(rows) = rows_opt else {
+            return (String::new(), String::new());
+        };
+        let mut parsed: Vec<(chrono::NaiveDateTime, String)> = Vec::new();
+        let mut raw_only: Vec<String> = Vec::new();
+        for r in rows {
+            let s = r.fecha_subida.as_deref().unwrap_or("").trim();
+            if s.is_empty() {
+                continue;
+            }
+            if let Some(dt) = parsear_fecha_hora_subida(s) {
+                parsed.push((dt, s.to_string()));
+            } else {
+                raw_only.push(s.to_string());
+            }
+        }
+        if !parsed.is_empty() {
+            parsed.sort_by_key(|(dt, _)| *dt);
+            let first = parsed.first().map(|(_, s)| s.clone()).unwrap_or_default();
+            let last = parsed.last().map(|(_, s)| s.clone()).unwrap_or_default();
+            return (first, last);
+        }
+        if !raw_only.is_empty() {
+            raw_only.sort();
+            let first = raw_only.first().cloned().unwrap_or_default();
+            let last = raw_only.last().cloned().unwrap_or_default();
+            return (first, last);
+        }
+        (String::new(), String::new())
+    };
+
     for p in &prog_corte {
         let var_k = normalizar_variedad_clave(p.variedad.as_deref().unwrap_or(""));
         let k = (
@@ -399,6 +435,7 @@ pub fn calcular_validacion_f1(
                 } else {
                     "Incompleta".to_string()
                 };
+                let (p_env, u_env) = rango_envio(exec_by_key.get(&k));
                 faltante.push(FaltanteRow {
                     semana: p.semana.clone().unwrap_or_else(|| format!("Sem {}", sem_eval)),
                     dia_programado: p.dia_programado.clone().unwrap_or_default(),
@@ -415,6 +452,8 @@ pub fn calcular_validacion_f1(
                     pts_ejecutados: pts_exec,
                     pts_faltantes: (pts_prog - pts_exec).max(0),
                     estado,
+                    primer_envio: p_env,
+                    ultimo_envio: u_env,
                 });
             }
         } else if pts_exec > 0 {
@@ -437,6 +476,8 @@ pub fn calcular_validacion_f1(
                 pts_ejecutados: 0,
                 pts_faltantes: 1,
                 estado: "No ejecutada (Muestra sin definir)".to_string(),
+                primer_envio: String::new(),
+                ultimo_envio: String::new(),
             });
         }
     }
@@ -467,6 +508,7 @@ pub fn calcular_validacion_f1(
             } else {
                 "Incompleta".to_string()
             };
+            let (p_env, u_env) = rango_envio(Some(rows));
             faltante.push(FaltanteRow {
                 semana: p0.semana.clone().unwrap_or_else(|| format!("Sem {}", sem_eval)),
                 dia_programado: p0.dia_programado.clone().unwrap_or_default(),
@@ -483,6 +525,8 @@ pub fn calcular_validacion_f1(
                 pts_ejecutados: pts_exec,
                 pts_faltantes: (pts_prog - pts_exec).max(0),
                 estado,
+                primer_envio: p_env,
+                ultimo_envio: u_env,
             });
         }
     }
@@ -530,6 +574,7 @@ pub fn calcular_validacion_f1(
                 .max_by_key(|p| p.fecha_programada.as_deref().and_then(extraer_solo_fecha))
                 .unwrap_or(plist[0]);
             let lid = resolver_lider(p_sobr.lider_modulo.as_deref(), &k.0, &lider_by_mod);
+            let (p_env, u_env) = rango_envio(Some(rows));
             sobrante.push(SobranteRow {
                 semana: rows[0].semana.clone().unwrap_or_else(|| format!("Sem {}", sem_eval)),
                 modulo: k.0.clone(),
@@ -544,6 +589,8 @@ pub fn calcular_validacion_f1(
                 lider_modulo: lid,
                 fechas: fechas.join(", "),
                 dia: dias.join(", "),
+                primer_envio: p_env,
+                ultimo_envio: u_env,
                 row_ids: rows.iter().filter_map(|r| r.row_id).collect(),
             });
         }

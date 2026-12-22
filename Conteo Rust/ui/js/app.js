@@ -2759,6 +2759,39 @@ function openExportErroresPngModal({ fase, semana, f1, f2Rows }) {
       if (r.dni && r.lider_modulo && r.lider_modulo !== "—") liderByDni.set(r.dni, r.lider_modulo);
     });
 
+    const parseSubTs = (s) => {
+      const str = String(s || "").trim();
+      if (!str) return null;
+      let m = str.match(/^(\d{2})\/(\d{2})\/(\d{4})\s+(\d{2}):(\d{2})(?::(\d{2}))?/);
+      if (m) return new Date(+m[3], +m[2] - 1, +m[1], +m[4], +m[5], +(m[6] || 0)).getTime();
+      m = str.match(/^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})(?::(\d{2}))?/);
+      if (m) return new Date(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], +(m[6] || 0)).getTime();
+      return null;
+    };
+    const fmtHoraCorta = (s, incluirFecha = false) => {
+      const str = String(s || "").trim();
+      if (!str) return "—";
+      let m = str.match(/^(\d{2})\/(\d{2})\/\d{4}\s+(\d{2}:\d{2})(?::(\d{2}))?/);
+      if (m) return incluirFecha ? `${m[1]}/${m[2]} ${m[3]}` : `${m[3]}${m[4] ? ":" + m[4] : ""}`;
+      m = str.match(/^\d{4}-(\d{2})-(\d{2})[ T](\d{2}:\d{2})(?::(\d{2}))?/);
+      if (m) return incluirFecha ? `${m[2]}/${m[1]} ${m[3]}` : `${m[3]}${m[4] ? ":" + m[4] : ""}`;
+      const hm = str.match(/\d{2}:\d{2}(:\d{2})?/);
+      return hm ? hm[0] : str;
+    };
+    const mergeEnvio = (g, s) => {
+      const str = String(s || "").trim();
+      if (!str) return;
+      const t = parseSubTs(str);
+      if (!g.minEnv || (t !== null && g.minTs !== null ? t < g.minTs : str < g.minEnv)) {
+        g.minEnv = str;
+        g.minTs = t;
+      }
+      if (!g.maxEnv || (t !== null && g.maxTs !== null ? t > g.maxTs : str > g.maxEnv)) {
+        g.maxEnv = str;
+        g.maxTs = t;
+      }
+    };
+
     const subDetalles = [];
     if (totFalt > 0) {
       const faltGrp = new Map();
@@ -2780,6 +2813,10 @@ function openExportErroresPngModal({ fase, semana, f1, f2Rows }) {
             faFalt: 0,
             faProg: 0,
             faExec: 0,
+            minEnv: "",
+            minTs: null,
+            maxEnv: "",
+            maxTs: null,
             estados: new Set(),
           });
         }
@@ -2793,6 +2830,8 @@ function openExportErroresPngModal({ fase, semana, f1, f2Rows }) {
           g.faProg += Number(r.pts_programados || 0);
           g.faExec += Number(r.pts_ejecutados || 0);
         }
+        mergeEnvio(g, r.primer_envio);
+        mergeEnvio(g, r.ultimo_envio);
         if (r.estado) g.estados.add(r.estado);
       });
       const faltList = [...faltGrp.values()];
@@ -2809,8 +2848,8 @@ function openExportErroresPngModal({ fase, semana, f1, f2Rows }) {
             Detalle Faltantes por Válvula
           </div>
           <table class="ek-f1-table" style="border:1px solid #e4e4e7;border-radius:8px;overflow:hidden;">
-            <thead><tr><th>Evaluador</th><th>Líder Módulo</th><th>Válvula</th><th>Día Prog.</th><th class="is-num">Falt. Conteo</th><th class="is-num">Falt. Fases</th><th>Estado</th></tr></thead>
-            <tbody>${faltList.slice(0, 35).map((g) => `<tr><td style="font-weight:600;">${esc(g.ev)}</td><td>${esc(g.lid)}</td><td class="is-code">${esc(g.valv)}</td><td class="is-code">${esc(g.dia)}</td><td class="is-num">${fmtFaltCell(g.flFalt, g.flExec, g.flProg)}</td><td class="is-num">${fmtFaltCell(g.faFalt, g.faExec, g.faProg)}</td><td>${esc([...g.estados].join(" / "))}</td></tr>`).join("")}</tbody>
+            <thead><tr><th>Evaluador</th><th>Líder Módulo</th><th>Válvula</th><th>Día Prog.</th><th class="is-num">Falt. Conteo</th><th class="is-num">Falt. Fases</th><th>1er Envío</th><th>Hora Fin</th><th>Estado</th></tr></thead>
+            <tbody>${faltList.slice(0, 35).map((g) => `<tr><td style="font-weight:600;">${esc(g.ev)}</td><td>${esc(g.lid)}</td><td class="is-code">${esc(g.valv)}</td><td class="is-code">${esc(g.dia)}</td><td class="is-num">${fmtFaltCell(g.flFalt, g.flExec, g.flProg)}</td><td class="is-num">${fmtFaltCell(g.faFalt, g.faExec, g.faProg)}</td><td class="is-code">${esc(fmtHoraCorta(g.minEnv, false))}</td><td class="is-code">${esc(fmtHoraCorta(g.maxEnv, false))}</td><td>${esc([...g.estados].join(" / "))}</td></tr>`).join("")}</tbody>
           </table>
         </div>`);
     }
@@ -2822,8 +2861,8 @@ function openExportErroresPngModal({ fase, semana, f1, f2Rows }) {
             Detalle Sobrantes por Válvula
           </div>
           <table class="ek-f1-table" style="border:1px solid #e4e4e7;border-radius:8px;overflow:hidden;">
-            <thead><tr><th>Evaluador</th><th>Líder Módulo</th><th>Válvula</th><th>Variedad</th><th>Labor</th><th class="is-num">Prog.</th><th class="is-num">Ejec.</th><th class="is-num">Exc.</th></tr></thead>
-            <tbody>${f1.sobrante.slice(0, 25).map((r) => `<tr><td style="font-weight:600;">${esc(r.evaluadores)}</td><td>${esc(r.lider_modulo || "—")}</td><td class="is-code">M${esc(r.modulo)}-T${r.turno}-V${r.valvula}</td><td>${esc(r.variedad)}</td><td>${esc(r.labor)}</td><td class="is-num">${r.pts_programados}</td><td class="is-num">${r.pts_ejecutados}</td><td class="is-num" style="font-weight:700;">+${r.excedente}</td></tr>`).join("")}</tbody>
+            <thead><tr><th>Evaluador</th><th>Líder Módulo</th><th>Válvula</th><th>Labor</th><th class="is-num">Prog.</th><th class="is-num">Ejec.</th><th class="is-num">Exc.</th><th>1er Envío</th><th>Hora Fin</th></tr></thead>
+            <tbody>${f1.sobrante.slice(0, 25).map((r) => `<tr><td style="font-weight:600;">${esc(r.evaluadores)}</td><td>${esc(r.lider_modulo || "—")}</td><td class="is-code">M${esc(r.modulo)}-T${r.turno}-V${r.valvula}</td><td>${esc(r.labor)}</td><td class="is-num">${r.pts_programados}</td><td class="is-num">${r.pts_ejecutados}</td><td class="is-num" style="font-weight:700;">+${r.excedente}</td><td class="is-code">${esc(fmtHoraCorta(r.primer_envio, false))}</td><td class="is-code">${esc(fmtHoraCorta(r.ultimo_envio, false))}</td></tr>`).join("")}</tbody>
           </table>
         </div>`);
     }
@@ -2839,7 +2878,10 @@ function openExportErroresPngModal({ fase, semana, f1, f2Rows }) {
             valv,
             fl: 0,
             fa: 0,
-            hora: r.fecha_subida,
+            minEnv: "",
+            minTs: null,
+            maxEnv: "",
+            maxTs: null,
             sumRetH: 0,
             cnt: 0,
           });
@@ -2849,7 +2891,7 @@ function openExportErroresPngModal({ fase, semana, f1, f2Rows }) {
         else g.fa += 1;
         g.sumRetH += Number(r.retraso_horas || 0);
         g.cnt += 1;
-        if (r.fecha_subida && r.fecha_subida > g.hora) g.hora = r.fecha_subida;
+        mergeEnvio(g, r.fecha_subida);
       });
       subDetalles.push(`
         <div style="margin-top:14px;">
@@ -2858,8 +2900,8 @@ function openExportErroresPngModal({ fase, semana, f1, f2Rows }) {
             Detalle Fuera de Fecha por Válvula (retraso promedio por válvula)
           </div>
           <table class="ek-f1-table" style="border:1px solid #e4e4e7;border-radius:8px;overflow:hidden;">
-            <thead><tr><th>Evaluador</th><th>Líder Módulo</th><th>Válvula</th><th class="is-num">Pts Conteo</th><th class="is-num">Pts Fases</th><th>Últ. Subida</th><th class="is-num">Retraso Prom.</th></tr></thead>
-            <tbody>${[...ffGrp.values()].slice(0, 30).map((g) => `<tr><td style="font-weight:700;">${esc(g.ev)}</td><td style="color:#52525b;">${esc(g.lid)}</td><td class="is-code">${esc(g.valv)}</td><td class="is-num">${g.fl}</td><td class="is-num">${g.fa}</td><td class="is-code">${esc(g.hora)}</td><td class="is-num" style="font-weight:600;">${fmtDelayAvg(g.sumRetH / Math.max(1, g.cnt))}</td></tr>`).join("")}</tbody>
+            <thead><tr><th>Evaluador</th><th>Líder Módulo</th><th>Válvula</th><th class="is-num">Pts Conteo</th><th class="is-num">Pts Fases</th><th>1er Envío</th><th>Hora Fin</th><th class="is-num">Retraso Prom.</th></tr></thead>
+            <tbody>${[...ffGrp.values()].slice(0, 30).map((g) => `<tr><td style="font-weight:700;">${esc(g.ev)}</td><td style="color:#52525b;">${esc(g.lid)}</td><td class="is-code">${esc(g.valv)}</td><td class="is-num">${g.fl}</td><td class="is-num">${g.fa}</td><td class="is-code">${esc(fmtHoraCorta(g.minEnv, true))}</td><td class="is-code">${esc(fmtHoraCorta(g.maxEnv, true))}</td><td class="is-num" style="font-weight:600;">${fmtDelayAvg(g.sumRetH / Math.max(1, g.cnt))}</td></tr>`).join("")}</tbody>
           </table>
         </div>`);
     }
