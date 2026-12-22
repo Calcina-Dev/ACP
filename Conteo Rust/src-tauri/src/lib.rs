@@ -28,8 +28,8 @@ use crate::engines::auditoria_f2::{
 };
 use crate::engines::comparar_prod::{comparar_test_vs_prod, CompararProdPayload};
 use crate::engines::edicion::{
-    consolidar_lote, editar_fila_bd, eliminar_filas_bd, validar_como_correcto_bd,
-    volcar_cambios_bd_a_excel, ConsolidacionResponse, RowPatch,
+    consolidar_lote, editar_fila_bd, eliminar_filas_bd, restaurar_borrado_bd,
+    validar_como_correcto_bd, volcar_cambios_bd_a_excel, ConsolidacionResponse, RowPatch,
 };
 use crate::engines::evaluadores::{calcular_evaluadores, EvaluadoresPayload};
 use crate::engines::mapa::{calcular_mapa_payload, MapaPayload};
@@ -983,6 +983,31 @@ fn eliminar_filas(state: State<SharedState>, row_ids: Vec<usize>) -> Result<usiz
 }
 
 #[tauri::command]
+fn get_papelera_borrados(
+    state: State<SharedState>,
+    semana: Option<i32>,
+) -> Result<Vec<crate::models::RegistroBorradoRow>, String> {
+    let st = state.read().map_err(|e| e.to_string())?;
+    let mut out: Vec<crate::models::RegistroBorradoRow> = st
+        .papelera_borrados
+        .iter()
+        .filter(|b| semana.map(|s| b.registro.semana_num() == Some(s)).unwrap_or(true))
+        .cloned()
+        .collect();
+    out.reverse();
+    Ok(out)
+}
+
+#[tauri::command]
+fn restaurar_borrado(
+    state: State<SharedState>,
+    id_borrado: String,
+) -> Result<ConteoBdRow, String> {
+    let mut st = state.write().map_err(|e| e.to_string())?;
+    restaurar_borrado_bd(&mut st, &id_borrado).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 fn consolidar_lote_activo(
     state: State<SharedState>,
     reemplazar_duplicados: bool,
@@ -1195,6 +1220,8 @@ pub fn run() {
             actualizar_test_desde_prod,
             editar_fila,
             eliminar_filas,
+            get_papelera_borrados,
+            restaurar_borrado,
             validar_como_correcto,
             volcar_cambios_excel,
             consolidar_lote_activo,

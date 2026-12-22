@@ -676,11 +676,15 @@ async function renderAuditoriaDetallada() {
       });
     }
   } else if (STATE.auditSeg === "evaluadores") {
-    const ev = await invoke("get_evaluadores", { filters });
+    const [ev, papelera] = await Promise.all([
+      invoke("get_evaluadores", { filters }),
+      invoke("get_papelera_borrados", { semana: filters.semana ?? null }).catch(() => []),
+    ]);
     renderKpis(ev.kpis);
     subbar.innerHTML = `<div class="rust-subtabs">
       <button class="rust-subtab-btn ${STATE.valSubEv === "resumen" ? "is-active" : ""}" data-ev="resumen">Consolidado de Errores <span class="rust-subtab-count">${ev.resumen.length}</span></button>
       <button class="rust-subtab-btn ${STATE.valSubEv === "registro_originales" ? "is-active" : ""}" data-ev="registro_originales">Registro de Errores Originales <span class="rust-subtab-count">${ev.registro_originales.length}</span></button>
+      <button class="rust-subtab-btn ${STATE.valSubEv === "papelera" ? "is-active" : ""}" data-ev="papelera">Borrados / Papelera <span class="rust-subtab-count">${papelera.length}</span></button>
       <button class="rust-subtab-btn ${STATE.valSubEv === "ranking" ? "is-active" : ""}" data-ev="ranking">Ranking de Productividad <span class="rust-subtab-count">${ev.ranking.length}</span></button>
     </div>`;
     subbar.querySelectorAll("[data-ev]").forEach((b) => {
@@ -706,6 +710,44 @@ async function renderAuditoriaDetallada() {
           r.Valvula ?? "", r.Punto ?? "", r.Labor, r.Categoria_Error, r.Valores_Originales,
           r.Valores_Corregidos, { __html: sevPill(r.Estado_Error) },
         ]),
+      });
+    } else if (STATE.valSubEv === "papelera") {
+      renderGenericTable(slot, {
+        exportName: "papelera_borrados",
+        headers: ["Fecha Borrado", "Semana", "Fecha Eval.", "Válvula", "Pto", "Labor", "Evaluador", "Tot. Órg.", "Motivo", "Excel", "Acción"],
+        rows: papelera.map((b) => {
+          const r = b.registro || {};
+          const syncHtml = b.sincronizado_excel
+            ? `<span class="rust-pill sev-ok">Sincronizado</span>`
+            : `<span class="rust-pill sev-media">Pendiente Excel</span>`;
+          return [
+            b.fecha_borrado,
+            r.Semana || "",
+            r.Fecha || "",
+            `M${r.Modulo || "?"}-T${r.Turno ?? "?"}-V${r.Valvula ?? "?"}`,
+            r.Punto ?? "",
+            r["Tipo de Evaluación"] || "",
+            `${r.Nombres || ""} (${r.DNI || ""})`,
+            r["TOTAL ORGANOS"] ?? 0,
+            b.motivo || "",
+            { __html: syncHtml },
+            { __html: `<button type="button" class="rust-btn-sm" data-restore-borrado="${esc(b.id_borrado)}">Restaurar</button>` },
+          ];
+        }),
+      });
+      slot.querySelectorAll("[data-restore-borrado]").forEach((btn) => {
+        btn.onclick = async (evClick) => {
+          evClick.stopPropagation();
+          const id = btn.getAttribute("data-restore-borrado");
+          if (!confirm("¿Restaurar este registro eliminado de vuelta a la base de datos? (Luego pulsa 'Guardar en Excel' para reincorporarlo al Excel maestro.)")) return;
+          try {
+            await invoke("restaurar_borrado", { idBorrado: id });
+            toast("Registro restaurado en la base de datos. Pulsa 'Guardar en Excel' para sincronizarlo.", "success");
+            await renderAuditoriaDetallada();
+          } catch (err) {
+            toast("Error restaurando: " + err, "error");
+          }
+        };
       });
     } else {
       renderGenericTable(slot, {

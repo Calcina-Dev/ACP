@@ -443,3 +443,14 @@ pub struct KpiCard {
     pub sub: String,
     pub tone: String, // "neutral" | "success" | "warn" | "danger" | "accent"
 }
+
+/// Registro completo de una fila eliminada (o reemplazada por cambio de clave) para auditoría, sincronización de borrados en Excel y recuperación.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RegistroBorradoRow {
+    pub id_borrado: String,
+    pub fecha_borrado: String,
+    pub motivo: String,
+    pub clave_bd: String,
+    pub sincronizado_excel: bool,
+    pub registro: ConteoBdRow,
+}

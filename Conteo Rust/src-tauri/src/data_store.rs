@@ -16,7 +16,8 @@ use crate::engines::auditoria_f2::{calcular_baseline_dispersion_2026, UmbralEmpi
 use crate::io::prog_color_parser::leer_master_dni_desde_xlsx;
 use crate::models::{
     BootPayload, ConteoBdRow, DniInfo, FilterOptionsPayload, LoteInfo, MasterFilters,
-    ProgramacionRow, ProgramacionesBundle, RegistroErrorRow, TrabajadorOption, ValvulaCatalogo,
+    ProgramacionRow, ProgramacionesBundle, RegistroBorradoRow, RegistroErrorRow, TrabajadorOption,
+    ValvulaCatalogo,
 };
 use crate::norm::{
     generar_clave_conteo_bd, homologar_codigo_mapa_acp, map_dia_a_num, modulo_sort_key,
@@ -92,6 +93,7 @@ pub struct AppState {
     pub lote_info: Option<LoteInfo>,
     pub prog_bundle: ProgramacionesBundle,
     pub registro_errores: Vec<RegistroErrorRow>,
+    pub papelera_borrados: Vec<RegistroBorradoRow>,
     pub catalogo_valvulas: Vec<ValvulaCatalogo>,
     pub kmz_valvulas: HashMap<String, HashSet<String>>,
     pub master_dni: HashMap<String, DniInfo>,
@@ -128,6 +130,7 @@ impl AppState {
             lote_info: None,
             prog_bundle: ProgramacionesBundle::default(),
             registro_errores: Vec::new(),
+            papelera_borrados: Vec::new(),
             catalogo_valvulas: Vec::new(),
             kmz_valvulas: HashMap::new(),
             master_dni: HashMap::new(),
@@ -159,6 +162,9 @@ impl AppState {
                 .unwrap_or_default();
         self.registro_errores =
             load_json_gz(&self.data_dir.join(format!("registro_errores_{}.json.gz", env_suf)))
+                .unwrap_or_default();
+        self.papelera_borrados =
+            load_json_gz(&self.data_dir.join(format!("papelera_borrados_{}.json.gz", env_suf)))
                 .unwrap_or_default();
         self.catalogo_valvulas =
             load_json_gz(&self.data_dir.join("valvulas_normalizadas.json.gz")).unwrap_or_default();
@@ -317,6 +323,13 @@ impl AppState {
             .data_dir
             .join(format!("registro_errores_{}.json.gz", self.env_suffix()));
         save_json_gz(&p, &self.registro_errores)
+    }
+
+    pub fn persist_papelera(&self) -> Result<()> {
+        let p = self
+            .data_dir
+            .join(format!("papelera_borrados_{}.json.gz", self.env_suffix()));
+        save_json_gz(&p, &self.papelera_borrados)
     }
 
     /// Combina histórico + lote subido (el lote sobrescribe claves coincidentes).

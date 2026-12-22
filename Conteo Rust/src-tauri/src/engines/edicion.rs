@@ -6,8 +6,8 @@ use crate::data_store::AppState;
 use crate::engines::auditoria_f2::calcular_auditoria_f2_con_baseline;
 use crate::engines::validacion_f1::calcular_validacion_f1;
 use crate::io::sync::ruta_excel_activo_cfg;
-use crate::io::xlsx_writer::volcar_lote_a_excel_bd;
-use crate::models::{ConteoBdRow, MasterFilters, RegistroErrorRow};
+use crate::io::xlsx_writer::{volcar_lote_a_excel_bd, volcar_lote_a_excel_bd_con_borrados};
+use crate::models::{ConteoBdRow, MasterFilters, RegistroBorradoRow, RegistroErrorRow};
 use crate::norm::{generar_clave_conteo_bd, generar_id_error_unico, now_lima};
 use crate::storage::{download_graph_share_file, upload_graph_share_file};
 
@@ -148,31 +148,55 @@ fn apply_patch_to_row(r: &mut ConteoBdRow, p: &RowPatch) {
 }
 
 /// Edita una fila (en `lote_subido` o `bd_hist`), registra el error original inmutable y persiste `.json.gz`.
+/// Si se edita una fila de `bd_hist` cambiando su clave BD (Fecha/DNI/Mód/Tur/Válv/Pto), encola la clave antigua
+/// en `papelera_borrados` para eliminarla del Excel maestro al pulsar "Guardar en Excel" (con copia completa recuperable).
 pub fn editar_fila_bd(state: &mut AppState, patch: RowPatch) -> Result<ConteoBdRow> {
-    let mut updated_row: Option<(ConteoBdRow, String, bool)> = None;
+    let mut updated_row: Option<(ConteoBdRow, String, bool, Option<(String, ConteoBdRow)>)> = None;
 
     for r in state.lote_subido.iter_mut() {
         if r.row_id == Some(patch.row_id) {
             let orig_resumen = resumir_organos(r);
             apply_patch_to_row(r, &patch);
-            updated_row = Some((r.clone(), orig_resumen, false));
+            updated_row = Some((r.clone(), orig_resumen, false, None));
             break;
         }
     }
     if updated_row.is_none() {
         for r in state.bd_hist.iter_mut() {
             if r.row_id == Some(patch.row_id) {
+                let old_snapshot = r.clone();
+                let old_key = generar_clave_conteo_bd(&old_snapshot);
                 let orig_resumen = resumir_organos(r);
                 apply_patch_to_row(r, &patch);
-                updated_row = Some((r.clone(), orig_resumen, true));
+                let new_key = generar_clave_conteo_bd(r);
+                let key_changed = if old_key != new_key {
+                    Some((old_key, old_snapshot))
+                } else {
+                    None
+                };
+                updated_row = Some((r.clone(), orig_resumen, true, key_changed));
                 break;
             }
         }
     }
 
-    let Some((row_new, val_orig, edited_hist)) = updated_row else {
+    let Some((row_new, val_orig, edited_hist, key_changed)) = updated_row else {
         return Err(anyhow!("No se encontró la fila con row_id={}", patch.row_id));
     };
+
+    if let Some((old_key, old_snap)) = key_changed {
+        let ts_now = now_lima().format("%Y-%m-%d %H:%M:%S").to_string();
+        let id_b = format!("DEL_{}_{}", chrono::Utc::now().timestamp_millis(), state.papelera_borrados.len() + 1);
+        state.papelera_borrados.push(RegistroBorradoRow {
+            id_borrado: id_b,
+            fecha_borrado: ts_now,
+            motivo: "Cambio de clave en edición (reemplazada por nueva ubicación/punto)".to_string(),
+            clave_bd: old_key,
+            sincronizado_excel: false,
+            registro: old_snap,
+        });
+        let _ = state.persist_papelera();
+    }
 
     // Registrar en historial inmutable de errores si corresponde
     let cat = patch
@@ -305,19 +329,35 @@ pub fn validar_como_correcto_bd(
     Ok(updated)
 }
 
-/// Vuelca los cambios acumulados de Fase 2 (`bd_hist` modificado) al Excel maestro (Local o SharePoint).
+/// Vuelca los cambios acumulados de Fase 2 (`bd_hist` modificado + borrados pendientes) al Excel maestro (Local o SharePoint).
 pub fn volcar_cambios_bd_a_excel(state: &mut AppState, filas_a_volcar: &[ConteoBdRow]) -> Result<String> {
-    if filas_a_volcar.is_empty() {
-        return Err(anyhow!("No hay registros seleccionados para volcar a Excel."));
+    let claves_pendientes: HashSet<String> = state
+        .papelera_borrados
+        .iter()
+        .filter(|b| !b.sincronizado_excel)
+        .map(|b| b.clave_bd.clone())
+        .collect();
+
+    if filas_a_volcar.is_empty() && claves_pendientes.is_empty() {
+        return Err(anyhow!("No hay registros ni borrados pendientes para volcar a Excel."));
     }
     if let Some(ruta_xl) = ruta_excel_activo_cfg(&state.config, state.es_prod) {
-        let res = volcar_lote_a_excel_bd(&ruta_xl, filas_a_volcar, true)?;
+        let res = volcar_lote_a_excel_bd_con_borrados(&ruta_xl, filas_a_volcar, true, &claves_pendientes)?;
         state.cambios_sin_volcar = 0;
+        if !claves_pendientes.is_empty() {
+            for b in &mut state.papelera_borrados {
+                if claves_pendientes.contains(&b.clave_bd) {
+                    b.sincronizado_excel = true;
+                }
+            }
+            let _ = state.persist_papelera();
+        }
         return Ok(format!(
-            "Excel {} actualizado (+{} nuevas, ~{} reemplazadas)",
+            "Excel {} actualizado (+{} nuevas, ~{} reemplazadas, -{} eliminadas)",
             ruta_xl.file_name().and_then(|s| s.to_str()).unwrap_or(""),
             res.n_agregadas,
-            res.n_reemplazadas
+            res.n_reemplazadas,
+            res.n_eliminadas
         ));
     }
     let xl_spec = &state.config.env_sources(state.es_prod).excel_bd;
@@ -331,14 +371,22 @@ pub fn volcar_cambios_bd_a_excel(state: &mut AppState, filas_a_volcar: &[ConteoB
         ));
         let bytes = download_graph_share_file(&xl_spec.remote_url, &tok)?;
         std::fs::write(&tmp_sp, bytes)?;
-        let res = volcar_lote_a_excel_bd(&tmp_sp, filas_a_volcar, true)?;
+        let res = volcar_lote_a_excel_bd_con_borrados(&tmp_sp, filas_a_volcar, true, &claves_pendientes)?;
         let updated = std::fs::read(&tmp_sp)?;
         let _ = std::fs::remove_file(&tmp_sp);
         let up_msg = upload_graph_share_file(&xl_spec.remote_url, &updated, &tok)?;
         state.cambios_sin_volcar = 0;
+        if !claves_pendientes.is_empty() {
+            for b in &mut state.papelera_borrados {
+                if claves_pendientes.contains(&b.clave_bd) {
+                    b.sincronizado_excel = true;
+                }
+            }
+            let _ = state.persist_papelera();
+        }
         return Ok(format!(
-            "SharePoint actualizado (+{} nuevas, ~{} reemplazadas · {})",
-            res.n_agregadas, res.n_reemplazadas, up_msg
+            "SharePoint actualizado (+{} nuevas, ~{} reemplazadas, -{} eliminadas · {})",
+            res.n_agregadas, res.n_reemplazadas, res.n_eliminadas, up_msg
         ));
     }
     Err(anyhow!(
@@ -346,13 +394,24 @@ pub fn volcar_cambios_bd_a_excel(state: &mut AppState, filas_a_volcar: &[ConteoB
     ))
 }
 
-/// Elimina una o más filas por `row_id` (en `lote_subido` y/o `bd_hist`) y registra la eliminación en `registro_errores`.
+/// Elimina una o más filas por `row_id` (en `lote_subido` y/o `bd_hist`), guarda copia completa recuperable
+/// en `papelera_borrados` (para sincronizar el borrado con Excel y poder restaurar) y registra en `registro_errores`.
 pub fn eliminar_filas_bd(state: &mut AppState, row_ids: &[usize]) -> Result<usize> {
     let target: HashSet<usize> = row_ids.iter().copied().collect();
     let ts = now_lima().format("%Y-%m-%d %H:%M:%S").to_string();
+    let ts_ms = chrono::Utc::now().timestamp_millis();
 
-    for r in state.lote_subido.iter().chain(state.bd_hist.iter()) {
+    let mut nuevas_papelera: Vec<RegistroBorradoRow> = Vec::new();
+    let mut seq = state.papelera_borrados.len();
+
+    for (from_hist, r) in state
+        .lote_subido
+        .iter()
+        .map(|r| (false, r))
+        .chain(state.bd_hist.iter().map(|r| (true, r)))
+    {
         if r.row_id.map(|id| target.contains(&id)).unwrap_or(false) {
+            seq += 1;
             let sem_n = r.semana_num().unwrap_or(0);
             let id_err = generar_id_error_unico(
                 sem_n,
@@ -380,11 +439,24 @@ pub fn eliminar_filas_bd(state: &mut AppState, row_ids: &[usize]) -> Result<usiz
                 labor: r.labor_norm().to_string(),
                 categoria_error: "Eliminación Auditoría".to_string(),
                 severidad: "Media".to_string(),
-                detalle_error_original: "Registro eliminado en auditoría".to_string(),
+                detalle_error_original: "Registro eliminado en auditoría (copia guardada en Papelera)".to_string(),
                 valores_originales: resumir_organos(r),
                 valores_corregidos: "ELIMINADO".to_string(),
                 observacion_datos: r.observacion.clone().unwrap_or_default(),
                 estado_error: "Eliminado".to_string(),
+            });
+            nuevas_papelera.push(RegistroBorradoRow {
+                id_borrado: format!("DEL_{}_{}", ts_ms, seq),
+                fecha_borrado: ts.clone(),
+                motivo: if from_hist {
+                    "Eliminado de BD en auditoría".to_string()
+                } else {
+                    "Eliminado de lote antes de consolidar".to_string()
+                },
+                clave_bd: generar_clave_conteo_bd(r),
+                // Si venía de `bd_hist`, marcar pendiente de sincronizar borrado en Excel maestro
+                sincronizado_excel: !from_hist,
+                registro: r.clone(),
             });
         }
     }
@@ -400,6 +472,10 @@ pub fn eliminar_filas_bd(state: &mut AppState, row_ids: &[usize]) -> Result<usiz
     let removed_lote = before_lote.saturating_sub(state.lote_subido.len());
     let removed_hist = before_hist.saturating_sub(state.bd_hist.len());
     let removed = removed_lote + removed_hist;
+    if !nuevas_papelera.is_empty() {
+        state.papelera_borrados.extend(nuevas_papelera);
+        state.persist_papelera()?;
+    }
     if removed_hist > 0 {
         state.cambios_sin_volcar += removed_hist;
         state.invalidate_baselines();
@@ -409,6 +485,59 @@ pub fn eliminar_filas_bd(state: &mut AppState, row_ids: &[usize]) -> Result<usiz
         state.persist_errores()?;
     }
     Ok(removed)
+}
+
+/// Restaura un registro desde `papelera_borrados` de vuelta a `bd_hist` y registra la restauración en `registro_errores`.
+pub fn restaurar_borrado_bd(state: &mut AppState, id_borrado: &str) -> Result<ConteoBdRow> {
+    let pos = state
+        .papelera_borrados
+        .iter()
+        .position(|b| b.id_borrado == id_borrado)
+        .ok_or_else(|| anyhow!("No se encontró el registro borrado '{}'", id_borrado))?;
+
+    let item = state.papelera_borrados.remove(pos);
+    let mut restored = item.registro;
+    let new_id = state.next_row_id;
+    state.next_row_id += 1;
+    restored.row_id = Some(new_id);
+    restored.origen_lote = Some(false);
+
+    // Evitar duplicado si ya existe misma clave en bd_hist
+    let key_res = generar_clave_conteo_bd(&restored);
+    state.bd_hist.retain(|r| generar_clave_conteo_bd(r) != key_res);
+    state.bd_hist.push(restored.clone());
+
+    let ts = now_lima().format("%Y-%m-%d %H:%M:%S").to_string();
+    let sem_n = restored.semana_num().unwrap_or(0);
+    state.registro_errores.push(RegistroErrorRow {
+        id_error: format!("REST_{}_{}", chrono::Utc::now().timestamp_millis(), new_id),
+        fecha_hora_registro: ts,
+        semana_num: Some(sem_n),
+        semana: restored.semana.clone().unwrap_or_default(),
+        fecha: restored.fecha.clone().unwrap_or_default(),
+        dni: restored.dni.clone().unwrap_or_default(),
+        nombres: restored.nombres.clone().unwrap_or_default(),
+        modulo: restored.modulo_norm(),
+        turno: restored.turno,
+        valvula: restored.valvula,
+        variedad: restored.variedad.clone().unwrap_or_default(),
+        punto: restored.punto,
+        labor: restored.labor_norm().to_string(),
+        categoria_error: "Restauración Papelera".to_string(),
+        severidad: "Baja".to_string(),
+        detalle_error_original: format!("Registro recuperado desde Papelera (borrado el {})", item.fecha_borrado),
+        valores_originales: "ELIMINADO".to_string(),
+        valores_corregidos: resumir_organos(&restored),
+        observacion_datos: restored.observacion.clone().unwrap_or_default(),
+        estado_error: "Restaurado".to_string(),
+    });
+
+    state.cambios_sin_volcar += 1;
+    state.invalidate_baselines();
+    state.persist_bd()?;
+    state.persist_papelera()?;
+    state.persist_errores()?;
+    Ok(restored)
 }
 
 /// Consolida `lote_subido` en la BD local `.json.gz`:

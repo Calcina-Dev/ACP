@@ -1,7 +1,7 @@
 use anyhow::{anyhow, Context, Result};
 use rust_xlsxwriter::{Format, Workbook};
 use serde_json::Value;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::Path;
 
@@ -159,6 +159,7 @@ fn escribir_fila_bd_umya(ws: &mut umya_spreadsheet::Worksheet, row_1based: u32, 
 pub struct VolcadoExcelResult {
     pub n_agregadas: usize,
     pub n_reemplazadas: usize,
+    pub n_eliminadas: usize,
     pub n_omitidas: usize,
     pub total_acumulado: usize,
 }
@@ -169,11 +170,22 @@ pub fn volcar_lote_a_excel_bd(
     lote: &[ConteoBdRow],
     reemplazar_duplicados: bool,
 ) -> Result<VolcadoExcelResult> {
+    let empty_del: HashSet<String> = HashSet::new();
+    volcar_lote_a_excel_bd_con_borrados(ruta_destino, lote, reemplazar_duplicados, &empty_del)
+}
+
+/// Actualiza la hoja "BD" (inserta nuevas, reemplaza existentes y sincroniza borrados eliminando filas cuyas claves estén en `claves_a_eliminar`).
+pub fn volcar_lote_a_excel_bd_con_borrados(
+    ruta_destino: &Path,
+    lote: &[ConteoBdRow],
+    reemplazar_duplicados: bool,
+    claves_a_eliminar: &HashSet<String>,
+) -> Result<VolcadoExcelResult> {
     if !ruta_destino.exists() {
         return Err(anyhow!("No se encontró el libro Excel destino: {}", ruta_destino.display()));
     }
-    if lote.is_empty() {
-        return Err(anyhow!("No hay registros en el lote para volcar."));
+    if lote.is_empty() && claves_a_eliminar.is_empty() {
+        return Err(anyhow!("No hay registros ni borrados pendientes para volcar."));
     }
 
     // 1. Copia temporal local + respaldo de seguridad antes de modificar el archivo destino
@@ -215,9 +227,11 @@ pub fn volcar_lote_a_excel_bd(
     let mut nuevas: Vec<&ConteoBdRow> = Vec::new();
     let mut a_reemplazar: Vec<(u32, &ConteoBdRow)> = Vec::new();
     let mut n_omitidas = 0usize;
+    let mut claves_en_lote: HashSet<String> = HashSet::with_capacity(lote_dedup.len());
 
     for r in lote_dedup {
         let k = generar_clave_conteo_bd(r);
+        claves_en_lote.insert(k.clone());
         if let Some(&excel_row) = key_to_excel_row.get(&k) {
             if reemplazar_duplicados {
                 a_reemplazar.push((excel_row, r));
@@ -229,11 +243,26 @@ pub fn volcar_lote_a_excel_bd(
         }
     }
 
-    if nuevas.is_empty() && a_reemplazar.is_empty() {
+    // Identificar filas en Excel que deben eliminarse (clave en `claves_a_eliminar` y NO presente en `lote`)
+    let mut filas_a_eliminar: Vec<u32> = Vec::new();
+    if !claves_a_eliminar.is_empty() {
+        for (excel_row_1based, r) in &existentes {
+            let k = generar_clave_conteo_bd(r);
+            if claves_a_eliminar.contains(&k) && !claves_en_lote.contains(&k) {
+                filas_a_eliminar.push(*excel_row_1based);
+            }
+        }
+        // Orden descendente estricto para que remove_row no desplace índices previos
+        filas_a_eliminar.sort_unstable_by(|a, b| b.cmp(a));
+        filas_a_eliminar.dedup();
+    }
+
+    if nuevas.is_empty() && a_reemplazar.is_empty() && filas_a_eliminar.is_empty() {
         let _ = fs::remove_file(&tmp_path);
         return Ok(VolcadoExcelResult {
             n_agregadas: 0,
             n_reemplazadas: 0,
+            n_eliminadas: 0,
             n_omitidas,
             total_acumulado: existentes.len(),
         });
@@ -254,6 +283,10 @@ pub fn volcar_lote_a_excel_bd(
         max_row += 1;
         escribir_fila_bd_umya(ws, max_row, r);
     }
+    // Eliminar filas borradas al final en orden descendente para no alterar los índices usados arriba
+    for row_num in &filas_a_eliminar {
+        ws.remove_row(row_num, &1);
+    }
 
     umya_spreadsheet::writer::xlsx::write(&book, &tmp_path)
         .map_err(|e| anyhow!("Error guardando libro modificado: {:?}", e))?;
@@ -267,10 +300,12 @@ pub fn volcar_lote_a_excel_bd(
     })?;
     let _ = fs::remove_file(&tmp_path);
 
+    let n_eliminadas = filas_a_eliminar.len();
     Ok(VolcadoExcelResult {
         n_agregadas: nuevas.len(),
         n_reemplazadas: a_reemplazar.len(),
+        n_eliminadas,
         n_omitidas,
-        total_acumulado: existentes.len() + nuevas.len(),
+        total_acumulado: (existentes.len() + nuevas.len()).saturating_sub(n_eliminadas),
     })
 }
