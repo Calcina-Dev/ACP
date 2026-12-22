@@ -603,7 +603,7 @@ fn upload_reporte_excel(
         ext
     ));
     fs::write(&tmp_path, &bytes).map_err(|e| e.to_string())?;
-    let mut parsed = leer_y_mapear_excel_conteo(&tmp_path, None).map_err(|e| e.to_string())?;
+    let parsed = leer_y_mapear_excel_conteo(&tmp_path, None).map_err(|e| e.to_string())?;
     let _ = fs::remove_file(&tmp_path);
 
     let mut st = state.write().map_err(|e| e.to_string())?;
@@ -977,12 +977,62 @@ fn validar_como_correcto(
 }
 
 #[tauri::command]
-fn volcar_cambios_excel(
-    state: State<SharedState>,
+async fn volcar_cambios_excel(
+    state: State<'_, SharedState>,
     filters: MasterFilters,
 ) -> Result<String, String> {
+    let (filas, ruta_xl_opt, claves_pendientes) = {
+        let st = state.read().map_err(|e| e.to_string())?;
+        let filas = st.filtrar_bd(&filters);
+        let ruta_xl = crate::io::sync::ruta_excel_activo_cfg(&st.config, st.es_prod);
+        let claves: HashSet<String> = st
+            .papelera_borrados
+            .iter()
+            .filter(|b| !b.sincronizado_excel)
+            .map(|b| b.clave_bd.clone())
+            .collect();
+        (filas, ruta_xl, claves)
+    };
+
+    if filas.is_empty() && claves_pendientes.is_empty() {
+        return Err("No hay registros ni borrados pendientes para volcar a Excel.".to_string());
+    }
+
+    if let Some(ruta_xl) = ruta_xl_opt {
+        let claves_for_io = claves_pendientes.clone();
+        let msg = tauri::async_runtime::spawn_blocking(move || {
+            let res = crate::io::xlsx_writer::volcar_lote_a_excel_bd_con_borrados(
+                &ruta_xl,
+                &filas,
+                true,
+                &claves_for_io,
+            )
+            .map_err(|e| e.to_string())?;
+            Ok::<String, String>(format!(
+                "Excel {} actualizado (+{} nuevas, ~{} reemplazadas, -{} eliminadas)",
+                ruta_xl.file_name().and_then(|s| s.to_str()).unwrap_or(""),
+                res.n_agregadas,
+                res.n_reemplazadas,
+                res.n_eliminadas
+            ))
+        })
+        .await
+        .map_err(|e| e.to_string())??;
+
+        let mut st = state.write().map_err(|e| e.to_string())?;
+        st.cambios_sin_volcar = 0;
+        if !claves_pendientes.is_empty() {
+            for b in &mut st.papelera_borrados {
+                if claves_pendientes.contains(&b.clave_bd) {
+                    b.sincronizado_excel = true;
+                }
+            }
+            let _ = st.persist_papelera();
+        }
+        return Ok(msg);
+    }
+
     let mut st = state.write().map_err(|e| e.to_string())?;
-    let filas = st.filtrar_bd(&filters);
     volcar_cambios_bd_a_excel(&mut st, &filas).map_err(|e| e.to_string())
 }
 

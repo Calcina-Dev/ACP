@@ -275,17 +275,40 @@ pub fn volcar_lote_a_excel_bd_con_borrados(
         .get_sheet_by_name_mut("BD")
         .ok_or_else(|| anyhow!("La hoja 'BD' no existe en el libro destino."))?;
 
+    // Mapa fila 1-based -> ConteoBdRow para borrado O(1) por intercambio con la última fila
+    // (evita `ws.remove_row` que escanea 3.7M celdas en libros de 110k+ filas y congelaba la app).
+    let mut row_map: HashMap<u32, ConteoBdRow> = existentes.iter().cloned().collect();
+
     let mut max_row = ws.get_highest_row();
     for (row_num, r) in &a_reemplazar {
         escribir_fila_bd_umya(ws, *row_num, r);
+        row_map.insert(*row_num, (*r).clone());
     }
     for r in &nuevas {
         max_row += 1;
         escribir_fila_bd_umya(ws, max_row, r);
+        row_map.insert(max_row, (*r).clone());
     }
-    // Eliminar filas borradas al final en orden descendente para no alterar los índices usados arriba
-    for row_num in &filas_a_eliminar {
-        ws.remove_row(row_num, &1);
+    // Eliminar filas borradas en O(1) por fila: intercambiar con `max_row` y limpiar las 34 celdas de `max_row`
+    for &row_num in &filas_a_eliminar {
+        while max_row > 1 && !row_map.contains_key(&max_row) {
+            max_row -= 1;
+        }
+        if row_num > max_row || max_row <= 1 {
+            continue;
+        }
+        if row_num < max_row {
+            if let Some(last_row_data) = row_map.remove(&max_row) {
+                escribir_fila_bd_umya(ws, row_num, &last_row_data);
+                row_map.insert(row_num, last_row_data);
+            }
+        } else {
+            row_map.remove(&row_num);
+        }
+        for col in 1u32..=34u32 {
+            ws.get_cell_value_mut((col, max_row)).set_value("");
+        }
+        max_row = max_row.saturating_sub(1);
     }
 
     umya_spreadsheet::writer::xlsx::write(&book, &tmp_path)
