@@ -2890,10 +2890,10 @@ function openExportErroresPngModal({ fase, semana, f1, f2Rows }) {
           <span style="border:1px solid #e4e4e7;background:#fafafa;border-radius:999px;padding:3px 10px;font-size:11.5px;font-weight:600;color:#18181b;">${totEjecValv} válvula(s)</span>
         </div>
         <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin-bottom:12px;">
-          ${kpiMini("Faltantes", totFaltValv, "#ef4444")}
-          ${kpiMini("Sobrantes", totSobrValv, "#f97316")}
-          ${kpiMini("Fuera Fecha", totFFValv, "#f59e0b")}
-          ${kpiMini("Ubic. / Futuro", totUbicValv, "#8b5cf6")}
+          ${kpiMini("Válvulas faltantes", totFaltValv, "#ef4444")}
+          ${kpiMini("Válvulas sobrantes", totSobrValv, "#f97316")}
+          ${kpiMini("Válvulas fuera de fecha", totFFValv, "#f59e0b")}
+          ${kpiMini("Válvulas con error de Ubic./Futuro", totUbicValv, "#8b5cf6")}
         </div>
         ${tblEval}
         ${subDetalles.join("")}
