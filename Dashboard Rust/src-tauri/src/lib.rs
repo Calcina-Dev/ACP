@@ -2,6 +2,7 @@ pub mod analytics;
 pub mod data_store;
 pub mod export_excel;
 pub mod models;
+pub mod updater;
 
 use analytics::destrabe::{DestrabeRequest, DestrabeViewResponse};
 use analytics::escenarios::{EscenariosRequest, EscenariosViewResponse};
@@ -110,6 +111,38 @@ fn save_png_downloads(prefix: String, base64_png: String) -> Result<String, Stri
     export_excel::save_png_to_downloads(&prefix, &base64_png)
 }
 
+#[tauri::command]
+fn get_app_version() -> String {
+    env!("CARGO_PKG_VERSION").to_string()
+}
+
+#[tauri::command]
+async fn check_github_update(
+    repo: Option<String>,
+) -> Result<crate::updater::UpdateCheckInfo, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::updater::check_latest_github_release(repo.as_deref())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn download_and_apply_update(
+    app: tauri::AppHandle,
+    download_url: String,
+) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::updater::download_and_schedule_swap(&download_url)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(|e| e.to_string())?;
+    app.exit(0);
+    Ok("Actualización iniciada".to_string())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let app_state = AppState::init_default();
@@ -130,7 +163,10 @@ pub fn run() {
             get_destrabe_view,
             get_evaluaciones_view,
             export_excel_gerencial,
-            save_png_downloads
+            save_png_downloads,
+            get_app_version,
+            check_github_update,
+            download_and_apply_update
         ])
         .run(tauri::generate_context!())
         .expect("error al iniciar ACP Dashboard Rust");

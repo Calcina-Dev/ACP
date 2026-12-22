@@ -1169,14 +1169,134 @@
       if (autoSyncSheets && typeof window._acpSyncRutasSheets === "function") {
         window._acpSyncRutasSheets(true);
       }
+
+      // Mostrar versión instalada y verificar silenciosamente si hay nueva versión en GitHub Releases
+      try {
+        const ver = await invoke("get_app_version");
+        state.appVersion = ver;
+        const verEl = document.getElementById("acp-app-version");
+        if (verEl && ver) verEl.textContent = `v${ver}`;
+      } catch (_) {}
+      checkAppUpdateSilent(false);
+      if (!window.__acpDashUpdateTimerStarted) {
+        window.__acpDashUpdateTimerStarted = true;
+        setInterval(() => checkAppUpdateSilent(false), 30 * 60 * 1000);
+        window.addEventListener("focus", () => {
+          const now = Date.now();
+          if (now - (window.__acpDashLastUpdateCheckMs || 0) >= 10 * 60 * 1000) {
+            checkAppUpdateSilent(false);
+          }
+        });
+      }
     } catch (err) {
       document.getElementById("acp-status-pill").textContent = `Error: ${err}`;
       finishSplash();
     }
   }
 
+  function closeAppUpdateModal() {
+    document.getElementById("modal-app-update")?.classList.remove("is-open");
+  }
+
+  function openAppUpdateModal(info) {
+    const titleEl = document.getElementById("upd-modal-title");
+    const subEl = document.getElementById("upd-modal-sub");
+    const notesEl = document.getElementById("upd-modal-notes");
+    const btnGo = document.getElementById("btn-confirm-app-update");
+    const loader = document.getElementById("upd-modal-loader");
+    if (titleEl) titleEl.textContent = `Nueva versión v${info.latest_version} disponible`;
+    if (subEl) subEl.textContent = `Versión instalada: v${info.current_version} → Nueva: v${info.latest_version}`;
+    if (notesEl) {
+      notesEl.textContent =
+        (info.release_notes || "").trim() || "Mejoras y correcciones de estabilidad en ACP Dashboard Rust.";
+    }
+    if (loader) loader.style.display = "none";
+    if (btnGo) {
+      btnGo.disabled = false;
+      btnGo.textContent = "Actualizar ahora";
+      btnGo.onclick = async () => {
+        btnGo.disabled = true;
+        btnGo.textContent = "Descargando...";
+        if (loader) loader.style.display = "flex";
+        try {
+          await invoke("download_and_apply_update", { downloadUrl: info.download_url });
+        } catch (err) {
+          if (loader) loader.style.display = "none";
+          btnGo.disabled = false;
+          btnGo.textContent = "Actualizar ahora";
+          showAppToast("Error actualizando: " + err, "error");
+        }
+      };
+    }
+    document.getElementById("modal-app-update")?.classList.add("is-open");
+  }
+
+  async function checkAppUpdateSilent(manual = false) {
+    if (!invoke) return { ok: false, error: "Motor Rust no disponible" };
+    window.__acpDashLastUpdateCheckMs = Date.now();
+    try {
+      const info = await invoke("check_github_update", { repo: null });
+      if (!info || !info.has_update || !info.download_url) {
+        return { ok: true, hasUpdate: false, currentVersion: info?.current_version || state.appVersion || "" };
+      }
+      const btn = document.getElementById("btn-app-update");
+      if (btn) {
+        btn.style.display = "";
+        btn.textContent = `Actualizar a v${info.latest_version}`;
+        btn.onclick = () => openAppUpdateModal(info);
+      }
+      if (manual) {
+        openAppUpdateModal(info);
+      } else if (window.__acpDashNotifiedVersion !== info.latest_version) {
+        window.__acpDashNotifiedVersion = info.latest_version;
+        showAppToast(`Nueva versión v${info.latest_version} disponible — haz clic en "Actualizar a v${info.latest_version}" arriba.`, "success");
+      }
+      return { ok: true, hasUpdate: true, info };
+    } catch (err) {
+      if (manual) {
+        return { ok: false, error: String(err) };
+      }
+      // Sin conexión o sin release todavía: ignorar silenciosamente
+      return { ok: false };
+    }
+  }
+  window.checkAppUpdate = checkAppUpdateSilent;
+
+  function bindAppUpdateControls() {
+    const modal = document.getElementById("modal-app-update");
+    document.getElementById("btn-cerrar-modal-update")?.addEventListener("click", closeAppUpdateModal);
+    document.getElementById("btn-cancelar-app-update")?.addEventListener("click", closeAppUpdateModal);
+    modal?.addEventListener("click", (e) => { if (e.target === modal) closeAppUpdateModal(); });
+
+    const btnCheck = document.getElementById("btn-sb-check-update");
+    const lblStatus = document.getElementById("sb-update-status");
+    btnCheck?.addEventListener("click", async () => {
+      btnCheck.disabled = true;
+      btnCheck.textContent = "Buscando...";
+      if (lblStatus) {
+        lblStatus.style.color = "#64748B";
+        lblStatus.textContent = "Consultando GitHub Releases...";
+      }
+      const res = await checkAppUpdateSilent(true);
+      btnCheck.disabled = false;
+      btnCheck.textContent = "Buscar actualizaciones";
+      if (!lblStatus) return;
+      if (!res.ok) {
+        lblStatus.style.color = "#DC2626";
+        lblStatus.textContent = `No se pudo verificar: ${res.error || "sin conexión"}`;
+      } else if (res.hasUpdate) {
+        lblStatus.style.color = "#15803D";
+        lblStatus.textContent = `Nueva versión v${res.info.latest_version} disponible.`;
+      } else {
+        lblStatus.style.color = "#15803D";
+        lblStatus.textContent = `✓ Ya tienes la última versión${res.currentVersion ? " (v" + res.currentVersion + ")" : ""}.`;
+      }
+    });
+  }
+
   window.addEventListener("DOMContentLoaded", () => {
     bindUiControls();
+    bindAppUpdateControls();
     boot();
   });
 })();

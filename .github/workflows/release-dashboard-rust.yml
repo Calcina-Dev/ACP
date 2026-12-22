@@ -1,0 +1,77 @@
+name: Release ACP Dashboard Rust (Windows)
+
+on:
+  push:
+    tags:
+      - 'dashboard-v*'
+  workflow_dispatch:
+    inputs:
+      version_tag:
+        description: 'Tag de versión a publicar (ej. dashboard-v0.1.1)'
+        required: true
+        default: 'dashboard-v0.1.1'
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repositorio
+        uses: actions/checkout@v4
+
+      - name: Instalar Rust estable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Sincronizar versión con el tag del release
+        id: version
+        shell: pwsh
+        run: |
+          $tag = if ("${{ github.event_name }}" -eq "workflow_dispatch") { "${{ inputs.version_tag }}" } else { "${{ github.ref_name }}" }
+          $tag = $tag.Trim()
+          if ($tag -notmatch '^(?:dashboard-)?[vV]?(\d+\.\d+\.\d+)$') {
+            throw "Tag inválido '$tag'. Usa formato como dashboard-v0.1.1"
+          }
+          $ver = $Matches[1]
+          if ($tag -notmatch '^dashboard-v') {
+            $tag = "dashboard-v$ver"
+          }
+          echo "tag=$tag" >> $env:GITHUB_OUTPUT
+          echo "semver=$ver" >> $env:GITHUB_OUTPUT
+
+          $cargoPath = "Dashboard Rust/src-tauri/Cargo.toml"
+          $cargoTxt = Get-Content -Raw -Path $cargoPath
+          $cargoNew = [regex]::Replace($cargoTxt, '(?m)^version\s*=\s*"[^"]+"', "version = `"$ver`"", 1)
+          Set-Content -Path $cargoPath -Value $cargoNew -NoNewline -Encoding UTF8
+
+          $tauriPath = "Dashboard Rust/src-tauri/tauri.conf.json"
+          $tauriTxt = Get-Content -Raw -Path $tauriPath
+          $tauriNew = [regex]::Replace($tauriTxt, '"version"\s*:\s*"[^"]+"', "`"version`": `"$ver`"", 1)
+          Set-Content -Path $tauriPath -Value $tauriNew -NoNewline -Encoding UTF8
+
+          Write-Host "Versión sincronizada para build: $tag ($ver)"
+
+      - name: Compilar ACP Dashboard Rust (release)
+        working-directory: Dashboard Rust/src-tauri
+        run: cargo build --release --target-dir target
+
+      - name: Preparar binario portable
+        shell: pwsh
+        run: |
+          $bin = "Dashboard Rust\src-tauri\target\release\dashboard-rust.exe"
+          if (-not (Test-Path $bin)) {
+            throw "No se encontró el binario compilado en $bin"
+          }
+          New-Item -ItemType Directory -Force -Path release-out | Out-Null
+          Copy-Item $bin "release-out\ACP_Dashboard_Rust.exe" -Force
+
+      - name: Publicar en GitHub Releases
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.version.outputs.tag }}
+          name: "ACP Dashboard Rust v${{ steps.version.outputs.semver }}"
+          make_latest: "false"
+          generate_release_notes: true
+          files: |
+            release-out/ACP_Dashboard_Rust.exe

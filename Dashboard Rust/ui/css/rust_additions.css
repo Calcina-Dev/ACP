@@ -582,3 +582,17 @@
 }
 .ms-item:hover { background: #F1F5F9; }
 .ms-item input { accent-color: #2563EB; margin: 0; }
+
+/* Spinner del modal de auto-actualización */
+.rust-upd-spinner {
+  width: 15px;
+  height: 15px;
+  border-radius: 50%;
+  border: 2px solid #BFDBFE;
+  border-top-color: #1D4ED8;
+  animation: rustUpdSpin 0.75s linear infinite;
+  flex-shrink: 0;
+}
+@keyframes rustUpdSpin {
+  to { transform: rotate(360deg); }
+}
