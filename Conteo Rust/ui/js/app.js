@@ -208,7 +208,7 @@ async function refreshFilterOptions(preserveSelection = true) {
 /* ==========================================================================
    COMBOBOX BUSCABLE PARA FILTROS GLOBALES (Módulo, Turno, Válvula, Variedad, Evaluador)
    ========================================================================== */
-const SEARCHABLE_SELECT_IDS = ["f_modulo", "f_turno", "f_valvula", "f_variedad", "f_trabajador"];
+const SEARCHABLE_SELECT_IDS = ["f_semana", "f_dia", "f_modulo", "f_turno", "f_valvula", "f_variedad", "f_trabajador"];
 const COMBO_SYNCERS = new Map();
 
 function normSearchStr(s) {
@@ -263,11 +263,13 @@ function initSearchableSelects() {
     const syncInputFromSelect = () => {
       const opts = getOptions();
       const firstLbl = opts[0]?.label || "Todos";
+      const hasEmptyOpt = opts.some((o) => o.value === "");
       const found = opts.find((o) => o.value === sel.value);
       inp.placeholder = firstLbl;
       inp.value = sel.value ? (found ? found.label : sel.value) : "";
-      btnClr.style.display = sel.value ? "flex" : "none";
-      wrap.classList.toggle("has-value", Boolean(sel.value));
+      const showClr = Boolean(sel.value) && hasEmptyOpt && id !== "f_semana";
+      btnClr.style.display = showClr ? "flex" : "none";
+      wrap.classList.toggle("has-value", showClr);
     };
 
     const closeMenu = (restore = true) => {
