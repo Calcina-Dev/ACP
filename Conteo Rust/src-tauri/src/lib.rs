@@ -1196,7 +1196,163 @@ fn exportar_reporte_evaluadores_xlsx(
     .into_iter()
     .map(String::from)
     .collect();
-    let det_limpio = crate::data_store::deduplicar_registro_errores(ev.registro_originales);
+    let mut det_limpio: Vec<crate::models::RegistroErrorRow> =
+        crate::data_store::deduplicar_registro_errores(ev.registro_originales)
+            .into_iter()
+            .filter(|r| {
+                !r.dni.to_uppercase().starts_with("LIDER:")
+                    && !r.categoria_error.to_lowercase().contains("restauraci")
+            })
+            .collect();
+
+    // Garantizar paridad 1:1 entre `Detalle Errores y Acciones` y `Total Errores` de `Consolidado Errores`:
+    // agregar cualquier error activo (dig, mala, dup, ff) que aún esté pendiente de revisar/corregir.
+    let lab_k = |s: &str| -> &'static str {
+        if s.to_lowercase().contains("flor") { "FL" } else { "FA" }
+    };
+    let cat_bucket = |s: &str| -> &'static str {
+        let low = s.to_lowercase();
+        if low.contains("digitaci") {
+            "DIG"
+        } else if low.contains("mala eval") {
+            "MALA"
+        } else if low.contains("duplic") {
+            "DUP"
+        } else if low.contains("fuera") {
+            "FF"
+        } else {
+            "OTRO"
+        }
+    };
+    let mut seen_det: HashSet<String> = HashSet::new();
+    for r in &det_limpio {
+        let b = cat_bucket(&r.categoria_error);
+        let pto_k = if matches!(b, "DIG" | "DUP") { r.punto.unwrap_or(0) } else { 0 };
+        seen_det.insert(format!(
+            "{}|{}|{}|{}|{}|{}|{}",
+            r.dni.trim(),
+            r.modulo.trim(),
+            r.turno.unwrap_or(0),
+            r.valvula.unwrap_or(0),
+            pto_k,
+            lab_k(&r.labor),
+            b
+        ));
+    }
+    let ts_now = crate::norm::now_lima().format("%Y-%m-%d %H:%M:%S").to_string();
+    for d in &dig {
+        let k = format!("{}|{}|{}|{}|{}|{}|DIG", d.dni.trim(), d.modulo.trim(), d.turno, d.valvula, d.punto, lab_k(&d.labor));
+        if seen_det.insert(k) {
+            det_limpio.push(crate::models::RegistroErrorRow {
+                id_error: String::new(),
+                fecha_hora_registro: ts_now.clone(),
+                semana_num: filters.semana,
+                semana: d.semana.clone(),
+                fecha: d.fecha.clone(),
+                dni: d.dni.clone(),
+                nombres: d.nombres.clone(),
+                modulo: d.modulo.clone(),
+                turno: Some(d.turno),
+                valvula: Some(d.valvula),
+                variedad: d.variedad.clone(),
+                punto: Some(d.punto),
+                labor: d.labor.clone(),
+                categoria_error: "Error de Digitación".to_string(),
+                severidad: d.severidad.clone(),
+                detalle_error_original: d.detalle.clone(),
+                valores_originales: format!("Muestra: {:.0} | Total: {:.0} ({:.1}/pl)", d.muestra, d.total_organos, d.org_por_planta),
+                valores_corregidos: "Pendiente de revisión".to_string(),
+                observacion_datos: String::new(),
+                estado_error: "Pendiente de revisión (activo)".to_string(),
+            });
+        }
+    }
+    for m in &mala {
+        for dni_part in m.dni.split('/') {
+            let dp = dni_part.trim();
+            if dp.is_empty() || dp == "-" { continue; }
+            let k = format!("{}|{}|{}|{}|0|{}|MALA", dp, m.modulo.trim(), m.turno, m.valvula, lab_k(&m.labor));
+            if seen_det.insert(k) {
+                det_limpio.push(crate::models::RegistroErrorRow {
+                    id_error: String::new(),
+                    fecha_hora_registro: ts_now.clone(),
+                    semana_num: filters.semana,
+                    semana: m.semana.clone(),
+                    fecha: m.fecha.clone(),
+                    dni: dp.to_string(),
+                    nombres: m.nombres.clone(),
+                    modulo: m.modulo.clone(),
+                    turno: Some(m.turno),
+                    valvula: Some(m.valvula),
+                    variedad: m.variedad.clone(),
+                    punto: None,
+                    labor: m.labor.clone(),
+                    categoria_error: "Mala Evaluación".to_string(),
+                    severidad: m.severidad.clone(),
+                    detalle_error_original: m.detalle.clone(),
+                    valores_originales: format!("Actual: {:.1}/pl vs Ant: {:.1}/pl", m.prom_actual, m.prom_anterior),
+                    valores_corregidos: "Pendiente de revisión".to_string(),
+                    observacion_datos: String::new(),
+                    estado_error: "Pendiente de revisión (activo)".to_string(),
+                });
+            }
+        }
+    }
+    for d in &dup {
+        let k = format!("{}|{}|{}|{}|{}|{}|DUP", d.dni.trim(), d.modulo.trim(), d.turno, d.valvula, d.punto, lab_k(&d.labor));
+        if seen_det.insert(k) {
+            det_limpio.push(crate::models::RegistroErrorRow {
+                id_error: String::new(),
+                fecha_hora_registro: ts_now.clone(),
+                semana_num: filters.semana,
+                semana: d.semana.clone(),
+                fecha: d.fecha.clone(),
+                dni: d.dni.clone(),
+                nombres: d.nombres.clone(),
+                modulo: d.modulo.clone(),
+                turno: Some(d.turno),
+                valvula: Some(d.valvula),
+                variedad: String::new(),
+                punto: Some(d.punto),
+                labor: d.labor.clone(),
+                categoria_error: "Duplicidad".to_string(),
+                severidad: d.severidad.clone(),
+                detalle_error_original: d.dictamen.clone(),
+                valores_originales: format!("Total: {:.0} ({} repeticiones)", d.total_organos, d.repeticiones),
+                valores_corregidos: "Pendiente de revisión".to_string(),
+                observacion_datos: String::new(),
+                estado_error: "Pendiente de revisión (activo)".to_string(),
+            });
+        }
+    }
+    for f in &f1.fuera_fecha {
+        let k = format!("{}|{}|{}|{}|0|{}|FF", f.dni.trim(), f.modulo.trim(), f.turno, f.valvula, lab_k(&f.labor));
+        if seen_det.insert(k) {
+            det_limpio.push(crate::models::RegistroErrorRow {
+                id_error: String::new(),
+                fecha_hora_registro: ts_now.clone(),
+                semana_num: filters.semana,
+                semana: f.semana.clone(),
+                fecha: f.fecha_eval.clone(),
+                dni: f.dni.clone(),
+                nombres: f.nombres.clone(),
+                modulo: f.modulo.clone(),
+                turno: Some(f.turno),
+                valvula: Some(f.valvula),
+                variedad: f.variedad.clone(),
+                punto: None,
+                labor: f.labor.clone(),
+                categoria_error: "Fuera de Fecha".to_string(),
+                severidad: "Media".to_string(),
+                detalle_error_original: format!("{} ({})", f.motivo, f.retraso_txt),
+                valores_originales: format!("Prog: {} | Subida: {}", f.fecha_programada, f.fecha_subida),
+                valores_corregidos: "No aplica (retraso de subida)".to_string(),
+                observacion_datos: "Fuera de fecha".to_string(),
+                estado_error: "Detectado en auditoría".to_string(),
+            });
+        }
+    }
+
     let r_det: Vec<Vec<serde_json::Value>> = det_limpio
         .iter()
         .map(|r| {
