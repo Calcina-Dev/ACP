@@ -55,6 +55,57 @@ pub fn exportar_tabla_xlsx(path: &Path, sheet_name: &str, headers: &[String], ro
     Ok(())
 }
 
+/// Exporta múltiples hojas en un solo libro Excel (.xlsx) con encabezados en negrita.
+pub fn exportar_multi_hojas_xlsx(
+    path: &Path,
+    sheets: &[(&str, Vec<String>, Vec<Vec<Value>>)],
+) -> Result<()> {
+    let mut wb = Workbook::new();
+    let hdr_fmt = Format::new().set_bold();
+
+    for (sheet_name, headers, rows) in sheets {
+        let ws = wb.add_worksheet();
+        let clean_sheet: String = sheet_name
+            .chars()
+            .filter(|c| !matches!(c, '\\' | '/' | '?' | '*' | '[' | ']' | ':'))
+            .take(31)
+            .collect();
+        ws.set_name(if clean_sheet.is_empty() { "Hoja" } else { &clean_sheet })?;
+
+        for (c, h) in headers.iter().enumerate() {
+            ws.write_string_with_format(0, c as u16, h, &hdr_fmt)?;
+        }
+        for (r_idx, row) in rows.iter().enumerate() {
+            let r = (r_idx + 1) as u32;
+            for (c_idx, val) in row.iter().enumerate() {
+                let c = c_idx as u16;
+                match val {
+                    Value::Null => {}
+                    Value::Bool(b) => {
+                        ws.write_boolean(r, c, *b)?;
+                    }
+                    Value::Number(n) => {
+                        if let Some(f) = n.as_f64() {
+                            ws.write_number(r, c, f)?;
+                        } else {
+                            ws.write_string(r, c, &n.to_string())?;
+                        }
+                    }
+                    Value::String(s) => {
+                        ws.write_string(r, c, s)?;
+                    }
+                    other => {
+                        ws.write_string(r, c, &other.to_string())?;
+                    }
+                }
+            }
+        }
+    }
+
+    wb.save(path).with_context(|| format!("Error guardando Excel {}", path.display()))?;
+    Ok(())
+}
+
 /// Exporta una tabla genérica a CSV UTF-8 con BOM (compatible con Excel en español).
 pub fn exportar_tabla_csv(path: &Path, headers: &[String], rows: &[Vec<Value>]) -> Result<()> {
     let mut out = String::from("\u{FEFF}");

@@ -756,10 +756,39 @@ async function renderAuditoriaDetallada() {
       <button class="rust-subtab-btn ${STATE.valSubEv === "registro_originales" ? "is-active" : ""}" data-ev="registro_originales">Registro de Errores Originales <span class="rust-subtab-count">${ev.registro_originales.length}</span></button>
       <button class="rust-subtab-btn ${STATE.valSubEv === "papelera" ? "is-active" : ""}" data-ev="papelera">Borrados / Papelera <span class="rust-subtab-count">${papelera.length}</span></button>
       <button class="rust-subtab-btn ${STATE.valSubEv === "ranking" ? "is-active" : ""}" data-ev="ranking">Ranking de Productividad <span class="rust-subtab-count">${ev.ranking.length}</span></button>
+      <div style="margin-left:auto;display:flex;gap:6px;flex-wrap:wrap;">
+        <button type="button" id="btn_exp_ev_png" class="rust-btn-sm">Exportar imagen</button>
+        <button type="button" id="btn_exp_ev_xlsx" class="rust-btn-sm rust-btn-primary">Exportar Excel completo</button>
+      </div>
     </div>`;
     subbar.querySelectorAll("[data-ev]").forEach((b) => {
       b.onclick = () => { STATE.valSubEv = b.getAttribute("data-ev"); renderAuditoriaDetallada(); };
     });
+    const btnEvPng = document.getElementById("btn_exp_ev_png");
+    if (btnEvPng) {
+      btnEvPng.onclick = () =>
+        openExportErroresPngModal({
+          fase: "evaluadores",
+          semana: filters.semana,
+          evData: ev,
+        });
+    }
+    const btnEvXlsx = document.getElementById("btn_exp_ev_xlsx");
+    if (btnEvXlsx) {
+      btnEvXlsx.onclick = async () => {
+        btnEvXlsx.disabled = true;
+        btnEvXlsx.textContent = "Exportando...";
+        try {
+          const savedPath = await invoke("exportar_reporte_evaluadores_xlsx", { filters });
+          if (savedPath) toast("Reporte Excel guardado (3 hojas): " + savedPath, "success");
+        } catch (err) {
+          toast("Error exportando Excel: " + err, "error");
+        } finally {
+          btnEvXlsx.disabled = false;
+          btnEvXlsx.textContent = "Exportar Excel completo";
+        }
+      };
+    }
 
     if (STATE.valSubEv === "resumen") {
       renderGenericTable(slot, {
@@ -839,9 +868,61 @@ async function renderAuditoriaDetallada() {
     ]);
     const allRows = [];
     const pushF2 = (f2, lab) => {
-      f2.digitacion.forEach((r) => allRows.push({ lab, cat: "Digitación", fecha: r.fecha, modulo: r.modulo, turno: r.turno, valvula: r.valvula, punto: r.punto, dni: r.dni, nombres: r.nombres, sev: r.severidad, detalle: r.detalle, row_id: r.row_id, esFlores: lab === "Conteo de Flores" }));
-      f2.mala_eval.forEach((r) => allRows.push({ lab, cat: "Mala Evaluación", fecha: r.fecha, modulo: r.modulo, turno: r.turno, valvula: r.valvula, punto: r.detalle_puntos, dni: r.dni, nombres: r.nombres, sev: r.severidad, detalle: r.detalle, row_id: r.row_ids?.[0], esFlores: lab === "Conteo de Flores" }));
-      f2.duplicidad.forEach((r) => allRows.push({ lab, cat: "Duplicidad", fecha: r.fecha, modulo: r.modulo, turno: r.turno, valvula: r.valvula, punto: r.punto, dni: r.dni, nombres: r.nombres, sev: r.severidad, detalle: r.dictamen, row_id: r.row_id, esFlores: lab === "Conteo de Flores" }));
+      const digGrp = agruparDigPorValvula(f2.digitacion);
+      digGrp.forEach((r) =>
+        allRows.push({
+          lab,
+          cat: "Digitación",
+          fecha: r.fecha,
+          modulo: r.modulo,
+          turno: r.turno,
+          valvula: r.valvula,
+          punto: r._ptos_txt || `P${r.punto}`,
+          dni: r.dni,
+          nombres: r.nombres,
+          sev: r.severidad,
+          detalle: r.detalle,
+          row_id: r.row_id,
+          esFlores: lab === "Conteo de Flores",
+          origRow: r,
+        })
+      );
+      f2.mala_eval.forEach((r) =>
+        allRows.push({
+          lab,
+          cat: "Mala Evaluación",
+          fecha: r.fecha,
+          modulo: r.modulo,
+          turno: r.turno,
+          valvula: r.valvula,
+          punto: r.detalle_puntos,
+          dni: r.dni,
+          nombres: r.nombres,
+          sev: r.severidad,
+          detalle: r.detalle,
+          row_id: r.row_ids?.[0],
+          esFlores: lab === "Conteo de Flores",
+          origRow: r,
+        })
+      );
+      f2.duplicidad.forEach((r) =>
+        allRows.push({
+          lab,
+          cat: "Duplicidad",
+          fecha: r.fecha,
+          modulo: r.modulo,
+          turno: r.turno,
+          valvula: r.valvula,
+          punto: `P${r.punto}`,
+          dni: r.dni,
+          nombres: r.nombres,
+          sev: r.severidad,
+          detalle: r.dictamen,
+          row_id: r.row_id,
+          esFlores: lab === "Conteo de Flores",
+          origRow: r,
+        })
+      );
     };
     if (STATE.resumenF2Filtro !== "fases") pushF2(f2Fl, "Conteo de Flores");
     if (STATE.resumenF2Filtro !== "flores") pushF2(f2Fa, "Conteo de Fases");
@@ -866,8 +947,7 @@ async function renderAuditoriaDetallada() {
       b.onclick = () => { STATE.resumenF2Filtro = b.dataset.rf2; renderAuditoriaDetallada(); };
     });
 
-    const hF2 = ["Labor", "Categoría", "Fecha", "Mód", "Tur", "Válv", "Pto", "DNI", "Evaluador", "Severidad", "Detalle"];
-    const rF2Plain = allRows.map((r) => [r.lab, r.cat, r.fecha, r.modulo, r.turno, r.valvula, r.punto, r.dni, r.nombres, r.sev, r.detalle]);
+    const hF2 = ["Labor", "Categoría", "Fecha", "Mód", "Tur", "Válv", "Ptos", "DNI", "Evaluador", "Severidad", "Detalle"];
     document.getElementById("btn_exp_img_f2").onclick = () =>
       openExportErroresPngModal({
         fase: "fase2",
@@ -883,7 +963,7 @@ async function renderAuditoriaDetallada() {
         { __html: sevPill(r.sev) }, r.detalle,
       ]),
       rawItems: allRows,
-      onRowClick: (r) => openTendenciaModal(r.modulo, r.turno, r.valvula, r.esFlores, r.row_id, r.cat, "fase2"),
+      onRowClick: (r) => openTendenciaModal(r.modulo, r.turno, r.valvula, r.esFlores, r.row_id, r.cat, "fase2", r.origRow),
     });
   }
 }
@@ -2671,13 +2751,20 @@ async function openTendenciaModal(modulo, turno, valvula, esFlores, focusRowId, 
   renderPointEditor(initialRow);
 }
 
-function openExportErroresPngModal({ fase, semana, f1, f2Rows }) {
+function openExportErroresPngModal({ fase, semana, f1, f2Rows, evData }) {
   const esF2 = fase === "fase2";
+  const esEv = fase === "evaluadores";
   const semTxt = semana ? `Semana ${semana}` : "Todas las semanas";
   const envTxt = STATE.boot?.entorno || "TEST";
   const fechaGen = new Date().toLocaleString("es-PE");
-  const tituloRep = esF2 ? "Resumen de Errores · Conteo y Fases" : "Resumen de Errores · Validación Fase 1";
-  const fileBase = `resumen_errores_${esF2 ? "fase2" : "fase1"}_Sem${semana || "Todas"}`;
+  const tituloRep = esEv
+    ? "Consolidado de Errores por Evaluador"
+    : esF2
+    ? "Resumen de Errores · Conteo y Fases"
+    : "Resumen de Errores · Validación Fase 1";
+  const fileBase = esEv
+    ? `consolidado_evaluadores_Sem${semana || "Todas"}`
+    : `resumen_errores_${esF2 ? "fase2" : "fase1"}_Sem${semana || "Todas"}`;
 
   document.getElementById("exp_err_png_title").textContent = tituloRep;
   const host = document.getElementById("exp_err_png_canvas_host");
@@ -2694,7 +2781,70 @@ function openExportErroresPngModal({ fase, semana, f1, f2Rows }) {
   let headerBadgeTxt = "";
   let headerDotCol = "#10b981";
 
-  if (!esF2 && f1) {
+  if (esEv && evData) {
+    window.__ekErrPngSlides = null;
+    const rows = evData.resumen || [];
+    const nEvals = rows.length;
+    const nSinErr = rows.filter((r) => r.total_errores === 0).length;
+    const sumPts = rows.reduce((a, r) => a + (r.puntos_evaluados || 0), 0);
+    const sumErr = rows.reduce((a, r) => a + (r.total_errores || 0), 0);
+    const tasaGlobal = sumPts > 0 ? ((sumErr / sumPts) * 100).toFixed(1) : "0.0";
+    headerBadgeTxt = `${sumErr} errores · ${nEvals} evaluadores`;
+    headerDotCol = sumErr > 0 ? "#ef4444" : "#10b981";
+
+    const sumC = (fn) => rows.reduce((a, r) => a + fn(r), 0);
+    blocksHtml = `
+      <div style="margin-top:16px;border:1px solid ${sumErr > 0 ? "#fecaca" : "#e4e4e7"};border-radius:14px;padding:16px 18px;background:#ffffff;">
+        <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin-bottom:14px;">
+          ${kpiMini("Evaluadores Activos", nEvals, "#0f172a")}
+          ${kpiMini("Sin Incidencias", nSinErr, "#10b981")}
+          ${kpiMini("Total Errores", sumErr, "#ef4444")}
+          ${kpiMini("Tasa Global Error", `${tasaGlobal}%`, "#f59e0b")}
+        </div>
+        <table class="ek-f1-table" style="border:1px solid #e4e4e7;border-radius:10px;overflow:hidden;">
+          <thead>
+            <tr>
+              <th>DNI</th><th>Evaluador</th><th>Mód.</th><th class="is-num">Ptos</th>
+              <th class="is-num">Dig.</th><th class="is-num">Mala</th><th class="is-num">Dup.</th>
+              <th class="is-num">F. Fecha</th><th class="is-num">Ubic.</th><th class="is-num">Total</th>
+              <th class="is-num">Tasa%</th><th>Estado</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${rows
+              .map(
+                (r) => `<tr>
+                  <td class="is-code" style="color:#71717a;">${esc(r.dni)}</td>
+                  <td style="font-weight:700;">${esc(r.evaluador)}</td>
+                  <td class="is-code">${esc(r.modulos || "—")}</td>
+                  <td class="is-num">${r.puntos_evaluados}</td>
+                  <td class="is-num">${r.err_digitacion || "·"}</td>
+                  <td class="is-num">${r.err_mala_eval || "·"}</td>
+                  <td class="is-num">${r.err_duplicidad || "·"}</td>
+                  <td class="is-num">${r.err_fuera_fecha || "·"}</td>
+                  <td class="is-num">${r.err_ubicacion || "·"}</td>
+                  <td class="is-num"><span style="background:#f4f4f5;border-radius:99px;padding:2px 8px;font-weight:700;">${r.total_errores}</span></td>
+                  <td class="is-num" style="font-weight:600;">${r.tasa_error_pct}%</td>
+                  <td>${sevPill(r.estado)}</td>
+                </tr>`
+              )
+              .join("")}
+            <tr style="background:#fafafa;font-weight:700;border-top:1px solid #e4e4e7;">
+              <td>—</td><td>Total</td><td>—</td>
+              <td class="is-num">${sumPts}</td>
+              <td class="is-num">${sumC((r) => r.err_digitacion)}</td>
+              <td class="is-num">${sumC((r) => r.err_mala_eval)}</td>
+              <td class="is-num">${sumC((r) => r.err_duplicidad)}</td>
+              <td class="is-num">${sumC((r) => r.err_fuera_fecha)}</td>
+              <td class="is-num">${sumC((r) => r.err_ubicacion || 0)}</td>
+              <td class="is-num">${sumErr}</td>
+              <td class="is-num">${tasaGlobal}%</td>
+              <td>—</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>`;
+  } else if (!esF2 && f1) {
     const totFalt = f1.faltante.length;
     const totSobr = f1.sobrante.length;
     const sinProgRows = f1.valv_futuro.filter((r) =>

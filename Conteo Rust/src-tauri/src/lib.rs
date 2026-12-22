@@ -1084,6 +1084,155 @@ fn consolidar_lote_activo(
 }
 
 #[tauri::command]
+fn exportar_reporte_evaluadores_xlsx(
+    state: State<SharedState>,
+    filters: MasterFilters,
+) -> Result<String, String> {
+    let st = state.read().map_err(|e| e.to_string())?;
+    let datos = st.filtrar_bd(&filters);
+    let prog = st.filtrar_prog(&filters);
+    let umbral = filters.umbral_mala_eval.unwrap_or(30.0);
+
+    let f1 = calcular_validacion_f1(&datos, &prog, &st.prog_bundle.data, &filters, &st.kmz_valvulas, &st.master_dni);
+    let base_fl = st.get_baseline(true);
+    let base_fa = st.get_baseline(false);
+    let f2_fl = calcular_auditoria_f2_con_baseline(&datos, &st.bd_hist, &prog, true, umbral, &base_fl);
+    let f2_fa = calcular_auditoria_f2_con_baseline(&datos, &st.bd_hist, &prog, false, umbral, &base_fa);
+
+    let mut dig = f2_fl.digitacion;
+    dig.extend(f2_fa.digitacion);
+    let mut mala = f2_fl.mala_eval;
+    mala.extend(f2_fa.mala_eval);
+    let mut dup = f2_fl.duplicidad;
+    dup.extend(f2_fa.duplicidad);
+
+    let ev = calcular_evaluadores(
+        &datos,
+        &prog,
+        &dig,
+        &mala,
+        &dup,
+        &f1.fuera_fecha,
+        &st.registro_errores,
+        filters.semana,
+    );
+
+    let sem_lbl = filters
+        .semana
+        .map(|s| format!("Sem{}", s))
+        .unwrap_or_else(|| "Todas".to_string());
+    let default_name = format!("Reporte_Evaluadores_Ranking_{}.xlsx", sem_lbl);
+
+    let Some(path) = rfd::FileDialog::new()
+        .set_title("Guardar Reporte de Evaluadores y Ranking (Excel)")
+        .set_file_name(&default_name)
+        .add_filter("Excel (.xlsx)", &["xlsx"])
+        .save_file()
+    else {
+        return Ok(String::new());
+    };
+
+    let h_cons: Vec<String> = vec![
+        "DNI", "Evaluador", "Módulos", "Ptos Evaluados", "Total Órganos",
+        "Error Digitación", "Mala Evaluación", "Duplicidad", "Fuera de Fecha",
+        "Ubicación / Envío", "Total Errores", "Tasa Error %", "Estado",
+    ]
+    .into_iter()
+    .map(String::from)
+    .collect();
+    let r_cons: Vec<Vec<serde_json::Value>> = ev
+        .resumen
+        .iter()
+        .map(|r| {
+            vec![
+                serde_json::Value::String(r.dni.clone()),
+                serde_json::Value::String(r.evaluador.clone()),
+                serde_json::Value::String(r.modulos.clone()),
+                serde_json::json!(r.puntos_evaluados),
+                serde_json::json!(r.total_organos),
+                serde_json::json!(r.err_digitacion),
+                serde_json::json!(r.err_mala_eval),
+                serde_json::json!(r.err_duplicidad),
+                serde_json::json!(r.err_fuera_fecha),
+                serde_json::json!(r.err_ubicacion),
+                serde_json::json!(r.total_errores),
+                serde_json::json!(r.tasa_error_pct),
+                serde_json::Value::String(r.estado.clone()),
+            ]
+        })
+        .collect();
+
+    let h_rank: Vec<String> = vec![
+        "#", "DNI", "Evaluador", "Módulos", "Ptos Flores", "Ptos Fases",
+        "Total Puntos", "Total Órganos", "Prom. Órg/Pto",
+    ]
+    .into_iter()
+    .map(String::from)
+    .collect();
+    let r_rank: Vec<Vec<serde_json::Value>> = ev
+        .ranking
+        .iter()
+        .map(|r| {
+            vec![
+                serde_json::json!(r.posicion),
+                serde_json::Value::String(r.dni.clone()),
+                serde_json::Value::String(r.evaluador.clone()),
+                serde_json::Value::String(r.modulos.clone()),
+                serde_json::json!(r.puntos_flores),
+                serde_json::json!(r.puntos_fases),
+                serde_json::json!(r.total_puntos),
+                serde_json::json!(r.total_organos),
+                serde_json::json!(r.prom_organos_pto),
+            ]
+        })
+        .collect();
+
+    let h_det: Vec<String> = vec![
+        "Fecha/Hora Registro", "Semana", "Fecha Eval.", "DNI", "Evaluador",
+        "Módulo", "Turno", "Válvula", "Variedad", "Punto", "Labor",
+        "Categoría Error", "Severidad", "Detalle Original",
+        "Valores Originales", "Valores Corregidos", "Observación", "Acción / Estado",
+    ]
+    .into_iter()
+    .map(String::from)
+    .collect();
+    let r_det: Vec<Vec<serde_json::Value>> = ev
+        .registro_originales
+        .iter()
+        .map(|r| {
+            vec![
+                serde_json::Value::String(r.fecha_hora_registro.clone()),
+                serde_json::Value::String(r.semana.clone()),
+                serde_json::Value::String(r.fecha.clone()),
+                serde_json::Value::String(r.dni.clone()),
+                serde_json::Value::String(r.nombres.clone()),
+                serde_json::Value::String(r.modulo.clone()),
+                r.turno.map(|v| serde_json::json!(v)).unwrap_or(serde_json::Value::Null),
+                r.valvula.map(|v| serde_json::json!(v)).unwrap_or(serde_json::Value::Null),
+                serde_json::Value::String(r.variedad.clone()),
+                r.punto.map(|v| serde_json::json!(v)).unwrap_or(serde_json::Value::Null),
+                serde_json::Value::String(r.labor.clone()),
+                serde_json::Value::String(r.categoria_error.clone()),
+                serde_json::Value::String(r.severidad.clone()),
+                serde_json::Value::String(r.detalle_error_original.clone()),
+                serde_json::Value::String(r.valores_originales.clone()),
+                serde_json::Value::String(r.valores_corregidos.clone()),
+                serde_json::Value::String(r.observacion_datos.clone()),
+                serde_json::Value::String(r.estado_error.clone()),
+            ]
+        })
+        .collect();
+
+    let sheets = vec![
+        ("Consolidado Errores", h_cons, r_cons),
+        ("Ranking Productividad", h_rank, r_rank),
+        ("Detalle Errores y Acciones", h_det, r_det),
+    ];
+    crate::io::xlsx_writer::exportar_multi_hojas_xlsx(&path, &sheets).map_err(|e| e.to_string())?;
+    Ok(path.to_string_lossy().to_string())
+}
+
+#[tauri::command]
 fn exportar_vista_completa(
     state: State<SharedState>,
     vista: String,
@@ -1293,6 +1442,7 @@ pub fn run() {
             consolidar_lote_activo,
             exportar_tabla,
             exportar_vista_completa,
+            exportar_reporte_evaluadores_xlsx,
             check_github_update,
             download_and_apply_update,
         ])
