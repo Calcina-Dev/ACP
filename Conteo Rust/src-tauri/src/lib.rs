@@ -608,12 +608,17 @@ fn upload_reporte_excel(
 
     let mut st = state.write().map_err(|e| e.to_string())?;
     let existing_keys: HashSet<String> = st.bd_hist.iter().map(generar_clave_conteo_bd).collect();
-    // Claves originales de registros ya editados/reemplazados o eliminados en Papelera:
-    // si el reporte del servidor vuelve a traer el envío malo original, se omite automáticamente.
+    // Claves canónicas originales de registros ya editados/reemplazados o eliminados en Papelera:
+    // si el reporte del servidor vuelve a traer el envío malo original (en cualquier formato de fecha), se omite automáticamente.
     let claves_ya_corregidas: HashSet<String> = st
         .papelera_borrados
         .iter()
-        .map(|b| b.clave_bd.clone())
+        .flat_map(|b| {
+            [
+                crate::norm::normalizar_clave_conteo_bd_str(&b.clave_bd),
+                generar_clave_conteo_bd(&b.registro),
+            ]
+        })
         .collect();
 
     let mut filtradas: Vec<ConteoBdRow> = Vec::with_capacity(parsed.len());
@@ -730,6 +735,21 @@ async fn sincronizar_onedrive_y_red(
     st.persist_prog().map_err(|e| e.to_string())?;
 
     if let Some(mut new_bd) = nuevo_bd_opt {
+        // Excluir filas que estén en `papelera_borrados` pendientes de sincronizar borrado en Excel
+        let del_pend: HashSet<String> = st
+            .papelera_borrados
+            .iter()
+            .filter(|b| !b.sincronizado_excel)
+            .flat_map(|b| {
+                [
+                    crate::norm::normalizar_clave_conteo_bd_str(&b.clave_bd),
+                    generar_clave_conteo_bd(&b.registro),
+                ]
+            })
+            .collect();
+        if !del_pend.is_empty() {
+            new_bd.retain(|r| !del_pend.contains(&generar_clave_conteo_bd(r)));
+        }
         let mut nid = 1usize;
         for r in &mut new_bd {
             r.row_id = Some(nid);

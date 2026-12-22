@@ -294,16 +294,20 @@ pub fn volcar_lote_a_excel_bd_con_borrados(
         }
     }
 
-    // Identificar filas en Excel que deben eliminarse (clave en `claves_a_eliminar` y NO presente en `lote`)
+    // Identificar filas en Excel que deben eliminarse (clave canónica en `claves_a_eliminar` y NO presente en `lote`)
+    let claves_del_norm: HashSet<String> = claves_a_eliminar
+        .iter()
+        .map(|k| crate::norm::normalizar_clave_conteo_bd_str(k))
+        .collect();
     let mut filas_a_eliminar: Vec<u32> = Vec::new();
-    if !claves_a_eliminar.is_empty() {
+    if !claves_del_norm.is_empty() {
         for (excel_row_1based, r) in &existentes {
             let k = generar_clave_conteo_bd(r);
-            if claves_a_eliminar.contains(&k) && !claves_en_lote.contains(&k) {
+            if claves_del_norm.contains(&k) && !claves_en_lote.contains(&k) {
                 filas_a_eliminar.push(*excel_row_1based);
             }
         }
-        // Orden descendente estricto para que remove_row no desplace índices previos
+        // Orden descendente estricto
         filas_a_eliminar.sort_unstable_by(|a, b| b.cmp(a));
         filas_a_eliminar.dedup();
     }

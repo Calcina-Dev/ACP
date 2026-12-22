@@ -275,10 +275,15 @@ pub fn obtener_texto_corte_auditoria(sem_eval: Option<i32>, sem_actual: i32) -> 
 }
 
 /// Clave única de fila BD para deduplicación y consolidación incremental.
-/// Equivalente a `generar_clave_conteo_bd` en R.
+/// Normaliza `Evaluación Fecha` a `%Y-%m-%d %H:%M:%S` cuando es parseable para que
+/// distintos formatos de fecha (ej. `22/12/2026 10:13:42` vs `2026-12-22 10:13:42` vs serial Excel)
+/// produzcan exactamente la misma clave.
 pub fn generar_clave_conteo_bd(row: &crate::models::ConteoBdRow) -> String {
     let f = row.fecha.as_deref().unwrap_or("").trim();
-    let ev_f = row.evaluacion_fecha.as_deref().unwrap_or("").trim();
+    let ev_raw = row.evaluacion_fecha.as_deref().unwrap_or("").trim();
+    let ev_f = parsear_fecha_hora_subida(ev_raw)
+        .map(|dt| dt.format("%Y-%m-%d %H:%M:%S").to_string())
+        .unwrap_or_else(|| ev_raw.to_string());
     let dni = row.dni.as_deref().unwrap_or("").trim();
     let mod_s = row.modulo_norm();
     let tur = row.turno.map(|v| v.to_string()).unwrap_or_default();
@@ -286,6 +291,28 @@ pub fn generar_clave_conteo_bd(row: &crate::models::ConteoBdRow) -> String {
     let pto = row.punto.map(|v| v.to_string()).unwrap_or_default();
     let lab = row.labor_norm();
     format!("{}|{}|{}|{}|{}|{}|{}|{}", f, ev_f, dni, mod_s, tur, val, pto, lab)
+}
+
+/// Normaliza una clave BD ya guardada (ej. en `papelera_borrados`) al mismo formato canónico.
+pub fn normalizar_clave_conteo_bd_str(clave: &str) -> String {
+    let parts: Vec<&str> = clave.split('|').collect();
+    if parts.len() != 8 {
+        return clave.trim().to_string();
+    }
+    let ev_f = parsear_fecha_hora_subida(parts[1].trim())
+        .map(|dt| dt.format("%Y-%m-%d %H:%M:%S").to_string())
+        .unwrap_or_else(|| parts[1].trim().to_string());
+    format!(
+        "{}|{}|{}|{}|{}|{}|{}|{}",
+        parts[0].trim(),
+        ev_f,
+        parts[2].trim(),
+        parts[3].trim(),
+        parts[4].trim(),
+        parts[5].trim(),
+        parts[6].trim(),
+        parts[7].trim()
+    )
 }
 
 /// Clave única de error original para el registro inmutable.
