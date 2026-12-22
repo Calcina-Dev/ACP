@@ -2712,14 +2712,15 @@ function openExportErroresPngModal({ fase, semana, f1, f2Rows }) {
 
     // Bloque 02: Mala Programación (Líderes de Módulo) = Evaluador No Asignado + Ejecutado Sin Programación
     const mpGrp = new Map();
-    const mpValvs = new Set();
+    const noAsigValvs = new Set();
+    const sinProgValvs = new Set();
     const mpLiders = new Set();
     (f1.eval_no_asignado || []).forEach((r) => {
       const lid = r.lider_modulo || "No asignado";
       const valv = `M${r.modulo}-T${r.turno}-V${r.valvula}`;
       const progLbl = `${r.dni_programado} - ${r.nombre_programado || "No registrado"}`;
       const subLbl = `${r.dni_ejecutor} - ${r.nombre_ejecutor}`;
-      mpValvs.add(valv);
+      noAsigValvs.add(valv);
       mpLiders.add(lid);
       const k = `${lid}|${valv}|${progLbl}|${subLbl}`;
       if (!mpGrp.has(k)) mpGrp.set(k, { lid, valv, progLbl, subLbl, fl: 0, fa: 0 });
@@ -2768,7 +2769,7 @@ function openExportErroresPngModal({ fase, semana, f1, f2Rows }) {
     sinProgRows.forEach((r) => {
       const lid = r.lider_modulo || "No asignado";
       const valv = `M${r.modulo}-T${r.turno}-V${r.valvula}`;
-      mpValvs.add(valv);
+      sinProgValvs.add(valv);
       mpLiders.add(lid);
       const k = `${lid}|${valv}|${r.variedad}|${r.fecha}|${r.dni}|${r.tipo_incidencia}`;
       if (!spGrp.has(k)) {
@@ -2857,22 +2858,25 @@ function openExportErroresPngModal({ fase, semana, f1, f2Rows }) {
         ${subDetalles.join("")}
       </div>`;
 
+    const totNoAsigValv = noAsigValvs.size;
+    const totSinProgValv = sinProgValvs.size;
+    const totLiderValv = totNoAsigValv + totSinProgValv;
+
     const block02Html = `
-      <div style="margin-top:16px;border:1px solid ${totLider > 0 ? "#ddd6fe" : "#e4e4e7"};border-radius:14px;padding:16px 18px;background:#ffffff;">
+      <div style="margin-top:16px;border:1px solid ${totLiderValv > 0 ? "#ddd6fe" : "#e4e4e7"};border-radius:14px;padding:16px 18px;background:#ffffff;">
         <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:12px;">
           <div style="display:flex;align-items:center;gap:10px;">
-            <span style="width:8px;height:8px;border-radius:999px;background:${totLider > 0 ? "#8b5cf6" : "#10b981"};display:inline-block;"></span>
+            <span style="width:8px;height:8px;border-radius:999px;background:${totLiderValv > 0 ? "#8b5cf6" : "#10b981"};display:inline-block;"></span>
             <div>
               <div style="font-size:14px;font-weight:650;color:#09090b;">02 · Mala Programación (Líderes de Módulo)</div>
-              <div style="font-size:11.5px;color:#71717a;">Válvulas sin programación o evaluadas por personal distinto al asignado (responsabilidad del Líder)</div>
+              <div style="font-size:11.5px;color:#71717a;">Resumen por válvula única · Válvulas sin programación o evaluadas por personal distinto al asignado</div>
             </div>
           </div>
-          <span style="border:1px solid #e4e4e7;background:#fafafa;border-radius:999px;padding:3px 10px;font-size:11.5px;font-weight:600;color:#18181b;">${totLider} incidencias</span>
+          <span style="border:1px solid #e4e4e7;background:#fafafa;border-radius:999px;padding:3px 10px;font-size:11.5px;font-weight:600;color:#18181b;">${totLiderValv} válvula(s)</span>
         </div>
-        <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin-bottom:12px;">
-          ${kpiMini("Eval. No Asig.", totNoAsig, "#8b5cf6")}
-          ${kpiMini("Sin Programación", totSinProg, "#0ea5e9")}
-          ${kpiMini("Válvulas Afectadas", mpValvs.size, "#3b82f6")}
+        <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-bottom:12px;">
+          ${kpiMini("Eval. No Asig.", totNoAsigValv, "#8b5cf6")}
+          ${kpiMini("Sin Programación", totSinProgValv, "#0ea5e9")}
           ${kpiMini("Líderes Involucrados", mpLiders.size, "#0f172a")}
         </div>
         ${tblLider}
@@ -2889,11 +2893,11 @@ function openExportErroresPngModal({ fase, semana, f1, f2Rows }) {
         bodyHtml: block01Html,
       },
       {
-        label: `Imagen 2 · Mala Programación (${totLider})`,
+        label: `Imagen 2 · Mala Programación (${totLiderValv})`,
         suffix: "MalaProgramacion",
         titulo: "Resumen de Errores · Fase 1 (Mala Programación)",
-        badge: `${totLider} incidencias`,
-        dot: totLider > 0 ? "#8b5cf6" : "#10b981",
+        badge: `${totLiderValv} válvula(s)`,
+        dot: totLiderValv > 0 ? "#8b5cf6" : "#10b981",
         bodyHtml: block02Html,
       },
     ];
