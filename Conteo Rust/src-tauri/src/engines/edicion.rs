@@ -299,7 +299,14 @@ pub fn editar_fila_bd(state: &mut AppState, patch: RowPatch) -> Result<ConteoBdR
     };
 
     // Persistir inmediatamente si editó `bd_hist` o si hubo error de ubicación/envío
-    registrar_lote_errores_originales(state, vec![entry], true, edited_hist || cambio_ubicacion)?;
+    registrar_lote_errores_originales(state, vec![entry], true, false)?;
+    // Si se corrigió un Error de Digitación, retirar del log los puntos pares NO editados de esa misma válvula
+    let prev_len = state.registro_errores.len();
+    state.registro_errores =
+        crate::data_store::deduplicar_registro_errores(std::mem::take(&mut state.registro_errores));
+    if edited_hist || cambio_ubicacion || state.registro_errores.len() != prev_len {
+        state.persist_errores()?;
+    }
 
     if edited_hist {
         state.cambios_sin_volcar += 1;

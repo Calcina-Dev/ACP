@@ -729,5 +729,54 @@ pub fn deduplicar_registro_errores(rows: Vec<RegistroErrorRow>) -> Vec<RegistroE
         }
     }
 
-    order.into_iter().filter_map(|k| map.remove(&k)).collect()
+    let deduped: Vec<RegistroErrorRow> = order.into_iter().filter_map(|k| map.remove(&k)).collect();
+
+    // Si en una válvula `(semana, módulo, turno, válvula, labor)` ya existe al menos un punto
+    // de `Error de Digitación` corregido (`Corregido en auditoría`), retirar los puntos pares
+    // NO editados (`Detectado originalmente`) de esa misma válvula para cobrar solo el punto realmente malo.
+    let valvs_dig_corregidas: HashSet<(i32, String, i32, i32, &'static str)> = deduped
+        .iter()
+        .filter(|r| {
+            r.categoria_error.to_lowercase().contains("digitaci")
+                && (r.estado_error.to_lowercase().contains("corregido")
+                    || !r.valores_corregidos.trim().is_empty())
+        })
+        .map(|r| {
+            let lk = if r.labor.to_lowercase().contains("flor") { "FL" } else { "FA" };
+            (
+                r.semana_num.unwrap_or(0),
+                r.modulo.trim().to_string(),
+                r.turno.unwrap_or(0),
+                r.valvula.unwrap_or(0),
+                lk,
+            )
+        })
+        .collect();
+
+    if valvs_dig_corregidas.is_empty() {
+        return deduped;
+    }
+
+    deduped
+        .into_iter()
+        .filter(|r| {
+            if !r.categoria_error.to_lowercase().contains("digitaci") {
+                return true;
+            }
+            let es_corr = r.estado_error.to_lowercase().contains("corregido")
+                || !r.valores_corregidos.trim().is_empty();
+            if es_corr {
+                return true;
+            }
+            let lk = if r.labor.to_lowercase().contains("flor") { "FL" } else { "FA" };
+            let vk = (
+                r.semana_num.unwrap_or(0),
+                r.modulo.trim().to_string(),
+                r.turno.unwrap_or(0),
+                r.valvula.unwrap_or(0),
+                lk,
+            );
+            !valvs_dig_corregidas.contains(&vk)
+        })
+        .collect()
 }
