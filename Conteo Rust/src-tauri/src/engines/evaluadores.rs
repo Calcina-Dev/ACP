@@ -18,6 +18,7 @@ pub struct ResumenEvaluadorRow {
     pub err_mala_eval: usize,
     pub err_duplicidad: usize,
     pub err_fuera_fecha: usize,
+    pub err_ubicacion: usize,
     pub err_registro_hist: usize,
     pub total_errores: usize,
     pub tasa_error_pct: f64,
@@ -68,6 +69,7 @@ pub fn calcular_evaluadores(
         mala_keys: HashSet<String>,
         dup_keys: HashSet<String>,
         ff_keys: HashSet<String>,
+        ubic_keys: HashSet<String>,
         err_hist: usize,
     }
 
@@ -85,6 +87,7 @@ pub fn calcular_evaluadores(
             mala_keys: HashSet::new(),
             dup_keys: HashSet::new(),
             ff_keys: HashSet::new(),
+            ubic_keys: HashSet::new(),
             err_hist: 0,
         });
         if e.nombre.is_empty() && !nom.is_empty() {
@@ -189,6 +192,8 @@ pub fn calcular_evaluadores(
             e.dup_keys.insert(format!("{}|{}|{}|{}|{}", re.modulo, t, v, pto, lk));
         } else if cat_low.contains("fuera") {
             e.ff_keys.insert(format!("{}|{}|{}|{}", re.modulo, t, v, lk));
+        } else if cat_low.contains("ubicaci") || cat_low.contains("envío") || cat_low.contains("envio") {
+            e.ubic_keys.insert(format!("{}|{}|{}|{}|{}", re.modulo, t, v, pto, lk));
         }
     }
 
@@ -204,7 +209,8 @@ pub fn calcular_evaluadores(
         let err_mala = acc.mala_keys.len();
         let err_dup = acc.dup_keys.len();
         let err_ff = acc.ff_keys.len();
-        let total_err = err_dig + err_mala + err_dup + err_ff;
+        let err_ubic = acc.ubic_keys.len();
+        let total_err = err_dig + err_mala + err_dup + err_ff + err_ubic;
         let tasa = if total_pts > 0 {
             ((total_err as f64 / total_pts as f64) * 1000.0).round() / 10.0
         } else {
@@ -230,6 +236,7 @@ pub fn calcular_evaluadores(
             err_mala_eval: err_mala,
             err_duplicidad: err_dup,
             err_fuera_fecha: err_ff,
+            err_ubicacion: err_ubic,
             err_registro_hist: acc.err_hist,
             total_errores: total_err,
             tasa_error_pct: tasa,

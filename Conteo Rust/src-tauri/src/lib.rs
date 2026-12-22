@@ -608,34 +608,50 @@ fn upload_reporte_excel(
 
     let mut st = state.write().map_err(|e| e.to_string())?;
     let existing_keys: HashSet<String> = st.bd_hist.iter().map(generar_clave_conteo_bd).collect();
+    // Claves originales de registros ya editados/reemplazados o eliminados en Papelera:
+    // si el reporte del servidor vuelve a traer el envío malo original, se omite automáticamente.
+    let claves_ya_corregidas: HashSet<String> = st
+        .papelera_borrados
+        .iter()
+        .map(|b| b.clave_bd.clone())
+        .collect();
 
+    let mut filtradas: Vec<ConteoBdRow> = Vec::with_capacity(parsed.len());
     let mut n_nuevas = 0usize;
     let mut n_dup = 0usize;
+    let mut n_omitidas_edit = 0usize;
     let mut sems = BTreeSet::new();
 
-    for r in &mut parsed {
+    for mut r in parsed {
+        let k = generar_clave_conteo_bd(&r);
+        if claves_ya_corregidas.contains(&k) {
+            n_omitidas_edit += 1;
+            continue;
+        }
         r.row_id = Some(st.next_row_id);
         st.next_row_id += 1;
         r.origen_lote = Some(true);
         if let Some(s) = r.semana_num() {
             sems.insert(s);
         }
-        if existing_keys.contains(&generar_clave_conteo_bd(r)) {
+        if existing_keys.contains(&k) {
             n_dup += 1;
         } else {
             n_nuevas += 1;
         }
+        filtradas.push(r);
     }
 
     let info = LoteInfo {
         nombre_archivo,
         tamano_texto: sz_txt,
-        filas_totales: parsed.len(),
+        filas_totales: filtradas.len(),
         filas_nuevas: n_nuevas,
         filas_duplicadas: n_dup,
+        filas_omitidas_editadas: n_omitidas_edit,
         semanas: sems.into_iter().collect(),
     };
-    st.lote_subido = parsed;
+    st.lote_subido = filtradas;
     st.lote_info = Some(info.clone());
     Ok(info)
 }

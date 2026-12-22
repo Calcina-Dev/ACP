@@ -148,16 +148,20 @@ fn apply_patch_to_row(r: &mut ConteoBdRow, p: &RowPatch) {
 }
 
 /// Edita una fila (en `lote_subido` o `bd_hist`), registra el error original inmutable y persiste `.json.gz`.
-/// Si se edita una fila de `bd_hist` cambiando su clave BD (Fecha/DNI/Mód/Tur/Válv/Pto), encola la clave antigua
-/// en `papelera_borrados` para eliminarla del Excel maestro al pulsar "Guardar en Excel" (con copia completa recuperable).
+/// - Si se edita `Módulo`, `Turno`, `Válvula`, `Punto` o `Variedad`, se clasifica automáticamente como
+///   `"Error de Ubicación / Envío"` (cuenta como error del evaluador en Consolidado de Errores).
+/// - Si cambia la clave BD (`old_key != new_key`), se guarda `old_key` en `papelera_borrados` para:
+///   1) eliminar la fila vieja del Excel maestro al pulsar "Guardar en Excel" (si estaba en `bd_hist`), y
+///   2) omitirla automáticamente si se vuelve a subir el reporte original sin corregir desde el servidor.
 pub fn editar_fila_bd(state: &mut AppState, patch: RowPatch) -> Result<ConteoBdRow> {
-    let mut updated_row: Option<(ConteoBdRow, String, bool, Option<(String, ConteoBdRow)>)> = None;
+    let mut updated_row: Option<(ConteoBdRow, ConteoBdRow, String, bool)> = None;
 
     for r in state.lote_subido.iter_mut() {
         if r.row_id == Some(patch.row_id) {
+            let old_snapshot = r.clone();
             let orig_resumen = resumir_organos(r);
             apply_patch_to_row(r, &patch);
-            updated_row = Some((r.clone(), orig_resumen, false, None));
+            updated_row = Some((old_snapshot, r.clone(), orig_resumen, false));
             break;
         }
     }
@@ -165,45 +169,63 @@ pub fn editar_fila_bd(state: &mut AppState, patch: RowPatch) -> Result<ConteoBdR
         for r in state.bd_hist.iter_mut() {
             if r.row_id == Some(patch.row_id) {
                 let old_snapshot = r.clone();
-                let old_key = generar_clave_conteo_bd(&old_snapshot);
                 let orig_resumen = resumir_organos(r);
                 apply_patch_to_row(r, &patch);
-                let new_key = generar_clave_conteo_bd(r);
-                let key_changed = if old_key != new_key {
-                    Some((old_key, old_snapshot))
-                } else {
-                    None
-                };
-                updated_row = Some((r.clone(), orig_resumen, true, key_changed));
+                updated_row = Some((old_snapshot, r.clone(), orig_resumen, true));
                 break;
             }
         }
     }
 
-    let Some((row_new, val_orig, edited_hist, key_changed)) = updated_row else {
+    let Some((old_snap, row_new, val_orig_org, edited_hist)) = updated_row else {
         return Err(anyhow!("No se encontró la fila con row_id={}", patch.row_id));
     };
 
-    if let Some((old_key, old_snap)) = key_changed {
+    let old_key = generar_clave_conteo_bd(&old_snap);
+    let new_key = generar_clave_conteo_bd(&row_new);
+    let cambio_ubicacion = old_snap.modulo_norm() != row_new.modulo_norm()
+        || old_snap.turno != row_new.turno
+        || old_snap.valvula != row_new.valvula
+        || old_snap.punto != row_new.punto
+        || old_snap.variedad.as_deref().unwrap_or("").trim().to_uppercase()
+            != row_new.variedad.as_deref().unwrap_or("").trim().to_uppercase();
+
+    if old_key != new_key {
         let ts_now = now_lima().format("%Y-%m-%d %H:%M:%S").to_string();
-        let id_b = format!("DEL_{}_{}", chrono::Utc::now().timestamp_millis(), state.papelera_borrados.len() + 1);
+        let id_b = format!(
+            "DEL_{}_{}",
+            chrono::Utc::now().timestamp_millis(),
+            state.papelera_borrados.len() + 1
+        );
         state.papelera_borrados.push(RegistroBorradoRow {
             id_borrado: id_b,
             fecha_borrado: ts_now,
-            motivo: "Cambio de clave en edición (reemplazada por nueva ubicación/punto)".to_string(),
+            motivo: format!(
+                "Cambio de clave en edición (M{}-T{}-V{} P{} → M{}-T{}-V{} P{})",
+                old_snap.modulo_norm(),
+                old_snap.turno.unwrap_or(0),
+                old_snap.valvula.unwrap_or(0),
+                old_snap.punto.unwrap_or(0),
+                row_new.modulo_norm(),
+                row_new.turno.unwrap_or(0),
+                row_new.valvula.unwrap_or(0),
+                row_new.punto.unwrap_or(0)
+            ),
             clave_bd: old_key,
-            sincronizado_excel: false,
-            registro: old_snap,
+            sincronizado_excel: !edited_hist,
+            registro: old_snap.clone(),
         });
         let _ = state.persist_papelera();
     }
 
-    // Registrar en historial inmutable de errores (normalizando "Digitación" -> "Error de Digitación" para actualizar el mismo registro original)
+    // Registrar en historial inmutable de errores
     let cat_raw = patch
         .categoria_error
         .clone()
         .unwrap_or_else(|| "Edición Auditoría".to_string());
-    let cat = if cat_raw.trim().eq_ignore_ascii_case("digitación")
+    let cat = if cambio_ubicacion {
+        "Error de Ubicación / Envío".to_string()
+    } else if cat_raw.trim().eq_ignore_ascii_case("digitación")
         || cat_raw.trim().eq_ignore_ascii_case("digitacion")
     {
         "Error de Digitación".to_string()
@@ -221,7 +243,32 @@ pub fn editar_fila_bd(state: &mut AppState, patch: RowPatch) -> Result<ConteoBdR
         row_new.dni.as_deref().unwrap_or(""),
         &cat,
     );
-    let val_corr = resumir_organos(&row_new);
+    let val_orig = if cambio_ubicacion {
+        format!(
+            "M{}-T{}-V{} P{} ({}) | {}",
+            old_snap.modulo_norm(),
+            old_snap.turno.unwrap_or(0),
+            old_snap.valvula.unwrap_or(0),
+            old_snap.punto.unwrap_or(0),
+            old_snap.variedad.as_deref().unwrap_or(""),
+            val_orig_org
+        )
+    } else {
+        val_orig_org
+    };
+    let val_corr = if cambio_ubicacion {
+        format!(
+            "M{}-T{}-V{} P{} ({}) | {}",
+            row_new.modulo_norm(),
+            row_new.turno.unwrap_or(0),
+            row_new.valvula.unwrap_or(0),
+            row_new.punto.unwrap_or(0),
+            row_new.variedad.as_deref().unwrap_or(""),
+            resumir_organos(&row_new)
+        )
+    } else {
+        resumir_organos(&row_new)
+    };
     let ts = now_lima().format("%Y-%m-%d %H:%M:%S").to_string();
 
     let entry = RegistroErrorRow {
@@ -240,16 +287,19 @@ pub fn editar_fila_bd(state: &mut AppState, patch: RowPatch) -> Result<ConteoBdR
         labor: row_new.labor_norm().to_string(),
         categoria_error: cat,
         severidad: "Media".to_string(),
-        detalle_error_original: "Corrección aplicada en auditoría".to_string(),
+        detalle_error_original: if cambio_ubicacion {
+            "Error de envío: ubicación/punto corregido en auditoría".to_string()
+        } else {
+            "Corrección aplicada en auditoría".to_string()
+        },
         valores_originales: val_orig,
         valores_corregidos: val_corr,
         observacion_datos: row_new.observacion.clone().unwrap_or_default(),
         estado_error: "Corregido en auditoría".to_string(),
     };
 
-    // Paridad Conteo R: en Fase 1 (`!edited_hist`) se guarda solo en memoria hasta pulsar Consolidar;
-    // en Fase 2 (`edited_hist`) se persiste inmediatamente en disco.
-    registrar_lote_errores_originales(state, vec![entry], true, edited_hist)?;
+    // Persistir inmediatamente si editó `bd_hist` o si hubo error de ubicación/envío
+    registrar_lote_errores_originales(state, vec![entry], true, edited_hist || cambio_ubicacion)?;
 
     if edited_hist {
         state.cambios_sin_volcar += 1;

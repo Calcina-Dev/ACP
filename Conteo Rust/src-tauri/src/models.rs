@@ -417,6 +417,8 @@ pub struct LoteInfo {
     pub filas_totales: usize,
     pub filas_nuevas: usize,
     pub filas_duplicadas: usize,
+    #[serde(default)]
+    pub filas_omitidas_editadas: usize,
     pub semanas: Vec<i32>,
 }
 

@@ -141,7 +141,8 @@ function updateHeaderFromBoot(boot) {
     const l = boot.lote_activo;
     badge.style.display = "";
     badge.textContent = `${l.nombre_archivo} (${l.tamano_texto})`;
-    meta.textContent = `Lote activo: ${l.filas_totales.toLocaleString()} filas (${l.filas_nuevas.toLocaleString()} nuevas · ${l.filas_duplicadas.toLocaleString()} duplicadas) · Semanas: ${l.semanas.join(", ")}`;
+    const omitTxt = l.filas_omitidas_editadas > 0 ? ` · ${l.filas_omitidas_editadas} ya corregida(s) omitida(s)` : "";
+    meta.textContent = `Lote activo: ${l.filas_totales.toLocaleString()} filas (${l.filas_nuevas.toLocaleString()} nuevas · ${l.filas_duplicadas.toLocaleString()} duplicadas${omitTxt}) · Semanas: ${l.semanas.join(", ")}`;
   } else {
     badge.style.display = "none";
     meta.textContent = "Ningún reporte semanal cargado en sesión (mostrando base histórica consolidada).";
@@ -763,10 +764,10 @@ async function renderAuditoriaDetallada() {
     if (STATE.valSubEv === "resumen") {
       renderGenericTable(slot, {
         exportName: "evaluadores_consolidado",
-        headers: ["DNI", "Evaluador", "Módulos", "Ptos Eval.", "Tot. Órganos", "Dig.", "Mala Eval.", "Dup.", "Fuera Fecha", "Total Err.", "Tasa%", "Estado"],
+        headers: ["DNI", "Evaluador", "Módulos", "Ptos Eval.", "Tot. Órganos", "Dig.", "Mala Eval.", "Dup.", "Fuera Fecha", "Ubic./Envío", "Total Err.", "Tasa%", "Estado"],
         rows: ev.resumen.map((r) => [
           r.dni, r.evaluador, r.modulos, r.puntos_evaluados, r.total_organos, r.err_digitacion,
-          r.err_mala_eval, r.err_duplicidad, r.err_fuera_fecha,
+          r.err_mala_eval, r.err_duplicidad, r.err_fuera_fecha, r.err_ubicacion ?? 0,
           r.total_errores, `${r.tasa_error_pct}%`, { __html: sevPill(r.estado) },
         ]),
       });
