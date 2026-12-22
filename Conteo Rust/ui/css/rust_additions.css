@@ -1214,3 +1214,23 @@ body {
 .ek-det-table-block {
   margin-top: 2px;
 }
+
+/* Encabezados ordenables en todas las tablas */
+.rust-table thead th.rust-th-sort {
+  cursor: pointer;
+  user-select: none;
+  transition: background-color 0.12s ease, color 0.12s ease;
+}
+.rust-table thead th.rust-th-sort:hover {
+  background: #f1f5f9;
+  color: #0f172a;
+}
+.rust-table thead th.rust-th-sort.is-sorted {
+  color: #1d4ed8;
+  background: #eff6ff;
+}
+.rust-sort-ind {
+  font-size: 9.5px;
+  margin-left: 3px;
+  opacity: 0.85;
+}

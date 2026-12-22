@@ -207,36 +207,105 @@ async function refreshFilterOptions(preserveSelection = true) {
    RENDER DE TABLAS Y PESTAÑAS
    ========================================================================== */
 
-function renderGenericTable(container, { headers, rows, rawItems = [], onRowClick = null, exportName = "conteo", extraLeft = "" }) {
-  STATE.lastExport = { name: exportName, headers, rows };
-  const bodyHtml = rows.length
-    ? rows
-        .map(
-          (r, idx) =>
-            `<tr data-idx="${idx}">${r
-              .map((cell) => `<td>${cell && typeof cell === "object" && cell.__html ? cell.__html : esc(cell)}</td>`)
-              .join("")}</tr>`
-        )
-        .join("")
-    : `<tr><td colspan="${headers.length}" style="text-align:center; padding:28px; color:#64748b;">Sin registros para los filtros seleccionados.</td></tr>`;
+function renderGenericTable(container, { headers, rows, rawItems = [], onRowClick = null, exportName = "conteo", extraLeft = "", onAfterRender = null }) {
+  const cellText = (cell) => {
+    if (cell === null || cell === undefined) return "";
+    if (typeof cell === "object" && cell.__html) {
+      return String(cell.__html).replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim();
+    }
+    return String(cell).trim();
+  };
+  const parseNum = (txt) => {
+    if (!txt || txt === "—" || txt === "-" || txt === "·") return null;
+    const cleaned = txt.replace(/,/g, "").replace(/%$/, "").trim();
+    if (/^[+-]?\d+(\.\d+)?$/.test(cleaned)) {
+      const n = Number(cleaned);
+      return Number.isFinite(n) ? n : null;
+    }
+    return null;
+  };
 
-  container.innerHTML = `
-    ${extraLeft ? `<div class="rust-table-toolbar">${extraLeft}<span style="font-size:12px;color:#64748b;">${rows.length.toLocaleString()} filas</span></div>` : ""}
-    <div class="rust-table-wrap">
-      <table class="rust-table">
-        <thead><tr>${headers.map((h) => `<th>${esc(h)}</th>`).join("")}</tr></thead>
-        <tbody>${bodyHtml}</tbody>
-      </table>
-    </div>`;
+  let sortCol = null;
+  let sortDir = "asc"; // "asc" | "desc"
 
-  if (onRowClick && rawItems.length) {
-    container.querySelectorAll("tbody tr[data-idx]").forEach((tr) => {
-      tr.addEventListener("click", () => {
-        const idx = parseInt(tr.getAttribute("data-idx"), 10);
-        if (rawItems[idx]) onRowClick(rawItems[idx]);
+  const draw = () => {
+    const items = rows.map((r, i) => ({ r, raw: rawItems[i], i }));
+    if (sortCol !== null) {
+      const mul = sortDir === "asc" ? 1 : -1;
+      items.sort((a, b) => {
+        const ta = cellText(a.r[sortCol]);
+        const tb = cellText(b.r[sortCol]);
+        const na = parseNum(ta);
+        const nb = parseNum(tb);
+        if (na !== null && nb !== null) {
+          return (na - nb) * mul;
+        }
+        if (na !== null && nb === null) return -1 * mul;
+        if (na === null && nb !== null) return 1 * mul;
+        return ta.localeCompare(tb, "es", { numeric: true, sensitivity: "base" }) * mul;
+      });
+    }
+
+    const sortedRows = items.map((x) => x.r);
+    STATE.lastExport = { name: exportName, headers, rows: sortedRows };
+
+    const bodyHtml = items.length
+      ? items
+          .map(
+            (it) =>
+              `<tr data-idx="${it.i}">${it.r
+                .map((cell) => `<td>${cell && typeof cell === "object" && cell.__html ? cell.__html : esc(cell)}</td>`)
+                .join("")}</tr>`
+          )
+          .join("")
+      : `<tr><td colspan="${headers.length}" style="text-align:center; padding:28px; color:#64748b;">Sin registros para los filtros seleccionados.</td></tr>`;
+
+    const headHtml = headers
+      .map((h, ci) => {
+        const isActive = sortCol === ci;
+        const ind = isActive ? (sortDir === "asc" ? " ▲" : " ▼") : "";
+        return `<th class="rust-th-sort ${isActive ? "is-sorted" : ""}" data-sort-col="${ci}" title="Clic para ordenar por ${esc(h)}">${esc(h)}<span class="rust-sort-ind">${ind}</span></th>`;
+      })
+      .join("");
+
+    container.innerHTML = `
+      ${extraLeft ? `<div class="rust-table-toolbar">${extraLeft}<span style="font-size:12px;color:#64748b;">${rows.length.toLocaleString()} filas</span></div>` : ""}
+      <div class="rust-table-wrap">
+        <table class="rust-table">
+          <thead><tr>${headHtml}</tr></thead>
+          <tbody>${bodyHtml}</tbody>
+        </table>
+      </div>`;
+
+    container.querySelectorAll("thead th[data-sort-col]").forEach((th) => {
+      th.addEventListener("click", () => {
+        const ci = parseInt(th.getAttribute("data-sort-col"), 10);
+        if (sortCol === ci) {
+          sortDir = sortDir === "asc" ? "desc" : "asc";
+        } else {
+          sortCol = ci;
+          // Si la columna es mayormente numérica, iniciar descendente (mayor a menor)
+          const sample = rows.slice(0, 20).map((r) => parseNum(cellText(r[ci]))).filter((v) => v !== null);
+          sortDir = sample.length > 0 && sample.length >= Math.min(rows.length, 20) / 2 ? "desc" : "asc";
+        }
+        draw();
       });
     });
-  }
+
+    if (onRowClick && rawItems.length) {
+      container.querySelectorAll("tbody tr[data-idx]").forEach((tr) => {
+        tr.addEventListener("click", () => {
+          const idx = parseInt(tr.getAttribute("data-idx"), 10);
+          if (rawItems[idx]) onRowClick(rawItems[idx]);
+        });
+      });
+    }
+    if (typeof onAfterRender === "function") {
+      onAfterRender(container);
+    }
+  };
+
+  draw();
 }
 
 async function renderDatosTab() {
@@ -734,20 +803,22 @@ async function renderAuditoriaDetallada() {
             { __html: `<button type="button" class="rust-btn-sm" data-restore-borrado="${esc(b.id_borrado)}">Restaurar</button>` },
           ];
         }),
-      });
-      slot.querySelectorAll("[data-restore-borrado]").forEach((btn) => {
-        btn.onclick = async (evClick) => {
-          evClick.stopPropagation();
-          const id = btn.getAttribute("data-restore-borrado");
-          if (!confirm("¿Restaurar este registro eliminado de vuelta a la base de datos? (Luego pulsa 'Guardar en Excel' para reincorporarlo al Excel maestro.)")) return;
-          try {
-            await invoke("restaurar_borrado", { idBorrado: id });
-            toast("Registro restaurado en la base de datos. Pulsa 'Guardar en Excel' para sincronizarlo.", "success");
-            await renderAuditoriaDetallada();
-          } catch (err) {
-            toast("Error restaurando: " + err, "error");
-          }
-        };
+        onAfterRender: (el) => {
+          el.querySelectorAll("[data-restore-borrado]").forEach((btn) => {
+            btn.onclick = async (evClick) => {
+              evClick.stopPropagation();
+              const id = btn.getAttribute("data-restore-borrado");
+              if (!confirm("¿Restaurar este registro eliminado de vuelta a la base de datos? (Luego pulsa 'Guardar en Excel' para reincorporarlo al Excel maestro.)")) return;
+              try {
+                await invoke("restaurar_borrado", { idBorrado: id });
+                toast("Registro restaurado en la base de datos. Pulsa 'Guardar en Excel' para sincronizarlo.", "success");
+                await renderAuditoriaDetallada();
+              } catch (err) {
+                toast("Error restaurando: " + err, "error");
+              }
+            };
+          });
+        },
       });
     } else {
       renderGenericTable(slot, {
