@@ -15,9 +15,9 @@ use crate::config::{load_app_config, AppConfig};
 use crate::engines::auditoria_f2::{calcular_baseline_dispersion_2026, UmbralEmpiricoRow};
 use crate::io::prog_color_parser::leer_master_dni_desde_xlsx;
 use crate::models::{
-    BootPayload, CensoPlantaRango, ConteoBdRow, DniInfo, FilterOptionsPayload, LoteInfo,
-    MasterFilters, ProgramacionRow, ProgramacionesBundle, RegistroBorradoRow, RegistroErrorRow,
-    TrabajadorOption, ValvulaCatalogo,
+    BootPayload, CensoPlantaRango, ConteoBdRow, CosechableProgItem, DniInfo, FilterOptionsPayload,
+    LoteInfo, MasterFilters, ProgramacionRow, ProgramacionesBundle, RegistroBorradoRow,
+    RegistroErrorRow, TrabajadorOption, ValvulaCatalogo,
 };
 use crate::norm::{
     generar_clave_conteo_bd, homologar_codigo_mapa_acp, map_dia_a_num, modulo_sort_key,
@@ -97,6 +97,7 @@ pub struct AppState {
     pub catalogo_valvulas: Vec<ValvulaCatalogo>,
     pub kmz_valvulas: HashMap<String, HashSet<String>>,
     pub censo_plantas: HashMap<(String, i32, i32, String), CensoPlantaRango>,
+    pub cosechables_prog: Vec<CosechableProgItem>,
     pub master_dni: HashMap<String, DniInfo>,
     pub cambios_sin_volcar: usize,
     pub bd_prod_ref: Option<Vec<ConteoBdRow>>,
@@ -135,6 +136,7 @@ impl AppState {
             catalogo_valvulas: Vec::new(),
             kmz_valvulas: HashMap::new(),
             censo_plantas: HashMap::new(),
+            cosechables_prog: Vec::new(),
             master_dni: HashMap::new(),
             cambios_sin_volcar: 0,
             bd_prod_ref: None,
@@ -178,6 +180,12 @@ impl AppState {
             load_json_gz(&self.data_dir.join("valvulas_normalizadas.json.gz")).unwrap_or_default();
         self.kmz_valvulas = Self::load_kmz_catalog(&self.data_dir, &self.catalogo_valvulas);
         self.censo_plantas = Self::load_censo_plantas(&self.data_dir);
+        self.cosechables_prog = load_json_gz(
+            &self
+                .data_dir
+                .join(format!("cosechables_prog_{}.json.gz", env_suf)),
+        )
+        .unwrap_or_default();
         let prog_od_path = self.data_dir.join("PROGRAMACIONES_SEMANA_ACTUAL.xlsx");
         let mut dni_map = leer_master_dni_desde_xlsx(&prog_od_path);
         // Paridad Conteo R (`app.R:3971-3984`): completar nombres faltantes desde `bd_hist`
@@ -208,6 +216,29 @@ impl AppState {
         self.master_dni = dni_map;
         self.bd_prod_ref = None;
         self.invalidate_baselines();
+    }
+
+    pub fn persist_cosechables_prog(&self) -> Result<()> {
+        let env_suf = if self.es_prod { "produccion" } else { "test" };
+        save_json_gz(
+            &self
+                .data_dir
+                .join(format!("cosechables_prog_{}.json.gz", env_suf)),
+            &self.cosechables_prog,
+        )
+    }
+
+    pub fn cosechables_prog_set(&self) -> HashSet<(i32, String, String, i32, i32, String)> {
+        let mut set = HashSet::with_capacity(self.cosechables_prog.len());
+        for it in &self.cosechables_prog {
+            let dia_n = crate::norm::normalizar_dia_es(&it.dia)
+                .unwrap_or(it.dia.trim())
+                .to_string();
+            let mod_n = crate::norm::normalizar_modulo_acp(&it.modulo, Some(it.turno));
+            let var_k = crate::norm::normalizar_variedad_clave(&it.variedad);
+            set.insert((it.semana, dia_n, mod_n, it.turno, it.valvula, var_k));
+        }
+        set
     }
 
     fn load_censo_plantas(

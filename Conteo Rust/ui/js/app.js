@@ -849,7 +849,7 @@ async function renderAuditoriaDetallada() {
   const digFlGrp = agruparDigPorValvula(f2FlAll.digitacion);
   const digFaGrp = agruparDigPorValvula(f2FaAll.digitacion);
   const nErrFl = digFlGrp.length + f2FlAll.mala_eval.length + f2FlAll.duplicidad.length + (f2FlAll.concurrencia?.length || 0);
-  const nErrFa = digFaGrp.length + f2FaAll.mala_eval.length + f2FaAll.duplicidad.length + (f2FaAll.plantas_totales?.length || 0) + (f2FaAll.concurrencia?.length || 0);
+  const nErrFa = digFaGrp.length + f2FaAll.mala_eval.length + f2FaAll.duplicidad.length + (f2FaAll.plantas_totales?.length || 0) + (f2FaAll.concurrencia?.length || 0) + (f2FaAll.cosechables_no_prog?.length || 0);
   const bFl = document.getElementById("badge_f2_flores");
   const bFa = document.getElementById("badge_f2_fases");
   const bRes = document.getElementById("badge_f2_resumen");
@@ -868,11 +868,13 @@ async function renderAuditoriaDetallada() {
     renderKpis(kpisAdj);
     STATE.lastUmbrales = f2.umbrales_dispersion || [];
 
-    if (esFlores && STATE.valSubF2 === "plantas_totales") {
+    if (esFlores && (STATE.valSubF2 === "plantas_totales" || STATE.valSubF2 === "cosechables")) {
       STATE.valSubF2 = "digitacion";
     }
     const plantasList = f2.plantas_totales || [];
     const concList = f2.concurrencia || [];
+    const cosechList = f2.cosechables_no_prog || [];
+    const cosechCfgN = f2.cosechables_config_count || 0;
     subbar.innerHTML = `<div class="rust-subtabs">
       <button class="rust-subtab-btn ${STATE.valSubF2 === "datos" ? "is-active" : ""}" data-f2="datos">Datos (BD)</button>
       <button class="rust-subtab-btn ${STATE.valSubF2 === "digitacion" ? "is-active" : ""}" data-f2="digitacion">Error de Digitación <span class="rust-subtab-count">${digGrp.length}</span></button>
@@ -880,13 +882,19 @@ async function renderAuditoriaDetallada() {
       <button class="rust-subtab-btn ${STATE.valSubF2 === "duplicidad" ? "is-active" : ""}" data-f2="duplicidad">Duplicidad <span class="rust-subtab-count">${f2.duplicidad.length}</span></button>
       ${!esFlores ? `<button class="rust-subtab-btn ${STATE.valSubF2 === "plantas_totales" ? "is-active" : ""}" data-f2="plantas_totales">Plantas Totales <span class="rust-subtab-count">${plantasList.length}</span></button>` : ""}
       <button class="rust-subtab-btn ${STATE.valSubF2 === "concurrencia" ? "is-active" : ""}" data-f2="concurrencia">Concurrencia <span class="rust-subtab-count">${concList.length}</span></button>
-      <button id="btn_show_umbrales" class="rust-btn-sm" style="margin-left:auto;">Umbrales 2026 (P50–P95)</button>
+      ${!esFlores ? `<button class="rust-subtab-btn ${STATE.valSubF2 === "cosechables" ? "is-active" : ""}" data-f2="cosechables">Cosechables <span class="rust-subtab-count">${cosechList.length}</span></button>` : ""}
+      <div style="margin-left:auto;display:flex;gap:6px;flex-wrap:wrap;">
+        ${!esFlores ? `<button id="btn_cfg_cosechables" class="rust-btn-sm rust-btn-primary">Config. Cosechables (${cosechCfgN})</button>` : ""}
+        <button id="btn_show_umbrales" class="rust-btn-sm">Umbrales 2026 (P50–P95)</button>
+      </div>
     </div>`;
 
     subbar.querySelectorAll("[data-f2]").forEach((b) => {
       b.onclick = () => { STATE.valSubF2 = b.getAttribute("data-f2"); renderAuditoriaDetallada(); };
     });
     document.getElementById("btn_show_umbrales").onclick = openUmbralesModal;
+    const btnCfgCos = document.getElementById("btn_cfg_cosechables");
+    if (btnCfgCos) btnCfgCos.onclick = () => openCosechablesProgModal(filters.semana);
 
     if (STATE.valSubF2 === "datos") {
       const fLab = { ...filters, labor: laborStr };
@@ -937,6 +945,17 @@ async function renderAuditoriaDetallada() {
         ]),
         rawItems: plantasList,
         onRowClick: (r) => openTendenciaModal(r.modulo, r.turno, r.valvula, false, r.row_id, "Plantas Totales", "fase2", r),
+      });
+    } else if (STATE.valSubF2 === "cosechables") {
+      renderGenericTable(slot, {
+        exportName: "f2_fases_cosechables_no_prog",
+        headers: ["Semana", "Día", "Fecha", "Mód", "Tur", "Válv", "Variedad", "Pto", "DNI", "Evaluador", "B. Cosech.", "Severidad", "Detalle"],
+        rows: cosechList.map((r) => [
+          r.semana, r.dia, r.fecha, r.modulo, r.turno, r.valvula, r.variedad, `P${r.punto}`,
+          r.dni, r.nombres, r.bayas_cosechables, { __html: sevPill(r.severidad) }, r.detalle,
+        ]),
+        rawItems: cosechList,
+        onRowClick: (r) => openTendenciaModal(r.modulo, r.turno, r.valvula, false, r.row_id, "Bayas Cosechables No Programadas", "fase2", r),
       });
     } else if (STATE.valSubF2 === "concurrencia") {
       renderGenericTable(slot, {
@@ -1010,10 +1029,10 @@ async function renderAuditoriaDetallada() {
     if (STATE.valSubEv === "resumen") {
       renderGenericTable(slot, {
         exportName: "evaluadores_consolidado",
-        headers: ["DNI", "Evaluador", "Módulos", "Ptos Eval.", "Tot. Órganos", "Dig.", "Mala Eval.", "Dup.", "Pl. Tot.", "Conc.", "Fuera Fecha", "Ubic./Envío", "Total Err.", "Tasa%", "Estado"],
+        headers: ["DNI", "Evaluador", "Módulos", "Ptos Eval.", "Tot. Órganos", "Dig.", "Mala Eval.", "Dup.", "Pl. Tot.", "Conc.", "Cosech.", "Fuera Fecha", "Ubic./Envío", "Total Err.", "Tasa%", "Estado"],
         rows: ev.resumen.map((r) => [
           r.dni, r.evaluador, r.modulos, r.puntos_evaluados, r.total_organos, r.err_digitacion,
-          r.err_mala_eval, r.err_duplicidad, r.err_plantas_totales ?? 0, r.err_concurrencia ?? 0, r.err_fuera_fecha, r.err_ubicacion ?? 0,
+          r.err_mala_eval, r.err_duplicidad, r.err_plantas_totales ?? 0, r.err_concurrencia ?? 0, r.err_cosechables ?? 0, r.err_fuera_fecha, r.err_ubicacion ?? 0,
           r.total_errores, `${r.tasa_error_pct}%`, { __html: sevPill(r.estado) },
         ]),
       });
@@ -1176,6 +1195,24 @@ async function renderAuditoriaDetallada() {
           origRow: r,
         })
       );
+      (f2.cosechables_no_prog || []).forEach((r) =>
+        allRows.push({
+          lab,
+          cat: "Bayas Cosechables No Programadas",
+          fecha: r.fecha,
+          modulo: r.modulo,
+          turno: r.turno,
+          valvula: r.valvula,
+          punto: `P${r.punto}`,
+          dni: r.dni,
+          nombres: r.nombres,
+          sev: r.severidad,
+          detalle: r.detalle,
+          row_id: r.row_id,
+          esFlores: false,
+          origRow: r,
+        })
+      );
     };
     if (STATE.resumenF2Filtro !== "fases") pushF2(f2Fl, "Conteo de Flores");
     if (STATE.resumenF2Filtro !== "flores") pushF2(f2Fa, "Conteo de Fases");
@@ -1185,6 +1222,7 @@ async function renderAuditoriaDetallada() {
     const nDup = allRows.filter((x) => x.cat === "Duplicidad").length;
     const nPt = allRows.filter((x) => x.cat === "Plantas Totales").length;
     const nConc = allRows.filter((x) => x.cat === "Concurrencia de Datos").length;
+    const nCos = allRows.filter((x) => x.cat === "Bayas Cosechables No Programadas").length;
     renderKpis([
       { label: "Total Errores F2", value: String(allRows.length), sub: "En filtro activo", tone: allRows.length ? "danger" : "success" },
       { label: "Digitación", value: String(nDig), sub: "Dispersión / formato", tone: nDig ? "danger" : "success" },
@@ -1192,6 +1230,7 @@ async function renderAuditoriaDetallada() {
       { label: "Duplicidad", value: String(nDup), sub: "Matriz 4 reglas ACP", tone: nDup ? "warn" : "success" },
       { label: "Plantas Totales", value: String(nPt), sub: "Fuera de rango Censo 2026", tone: nPt ? "danger" : "success" },
       { label: "Concurrencia", value: String(nConc), sub: "Mismo valor en >3 válvulas", tone: nConc ? "warn" : "success" },
+      { label: "Cosech. No Prog.", value: String(nCos), sub: "Bayas cosechables sin prog.", tone: nCos ? "danger" : "success" },
     ]);
 
     subbar.innerHTML = `<div class="rust-subtabs">
@@ -1931,6 +1970,7 @@ async function openTendenciaModal(modulo, turno, valvula, esFlores, focusRowId, 
   const isDupModal = !isFase1Modal && categoriaError === "Duplicidad";
   const isPlantasModal = !isFase1Modal && categoriaError === "Plantas Totales";
   const isConcModal = !isFase1Modal && categoriaError === "Concurrencia de Datos";
+  const isCosechModal = !isFase1Modal && categoriaError === "Bayas Cosechables No Programadas";
 
   const isDetalleDatos = isFase1Modal && categoriaError === "Detalle Datos";
 
@@ -1956,6 +1996,8 @@ async function openTendenciaModal(modulo, turno, valvula, esFlores, focusRowId, 
       ? "Plantas Totales (Censo)"
       : isConcModal
       ? "Concurrencia de Datos"
+      : isCosechModal
+      ? "Bayas Cosechables No Programadas"
       : "Tendencia Histórica";
     const labCls = esFlores ? "is-flores" : "is-fases";
     titleEl.innerHTML = `
@@ -2260,13 +2302,13 @@ async function openTendenciaModal(modulo, turno, valvula, esFlores, focusRowId, 
 
     const isReadOnlySummary =
       isFase1Modal && ["Eval. No Asignado", "Fuera de Fecha", "Detalle Datos"].includes(categoriaError || "");
-    // Paridad Conteo R: Digitación, Mala Evaluación, Plantas Totales y Concurrencia no eliminan registros; Duplicidad / F1 Sobrante sí permiten eliminar
-    const allowDeleteInModal = !isReadOnlySummary && !isDigModal && !isMalaModal && !isPlantasModal && !isConcModal;
+    // Paridad Conteo R: Digitación, Mala Evaluación, Plantas Totales, Concurrencia y Cosechables no eliminan registros; Duplicidad / F1 Sobrante sí permiten eliminar
+    const allowDeleteInModal = !isReadOnlySummary && !isDigModal && !isMalaModal && !isPlantasModal && !isConcModal && !isCosechModal;
     const saveBtn = document.getElementById("btn_modal_save");
 
     delBtn.style.display = allowDeleteInModal ? "" : "none";
     if (saveBtn) saveBtn.style.display = isReadOnlySummary ? "none" : "";
-    if (valOkBtn) valOkBtn.style.display = isDigModal || isMalaModal || isPlantasModal || isConcModal ? "" : "none";
+    if (valOkBtn) valOkBtn.style.display = isDigModal || isMalaModal || isPlantasModal || isConcModal || isCosechModal ? "" : "none";
     const numField = (id, lbl, val) =>
       `<div class="rust-field"><label>${lbl}</label><input id="ed_${id}" type="number" step="1" value="${val ?? 0}" /></div>`;
 
@@ -2811,6 +2853,43 @@ async function openTendenciaModal(modulo, turno, valvula, esFlores, focusRowId, 
               <span class="dig-modal-kpi-sub">${esc(ctxRow.labor)}</span>
             </div>
           </div>`;
+      } else if (isCosechModal && ctxRow) {
+        const sc = sevClsOf(ctxRow.severidad);
+        bannerHtml = `
+          <div class="dig-modal-banner ${sc}">
+            <div class="dig-modal-banner-left">
+              <span class="dig-modal-banner-dot ${sc}"></span>
+              <div>
+                <div class="dig-modal-banner-title">${esc(ctxRow.detalle)}</div>
+                <div class="dig-modal-banner-sub">Esta válvula-variedad no estaba marcada para evaluar <b>Bayas Cosechables</b> el día <b>${esc(ctxRow.dia)}</b>. Edita el valor a 0 o corrige los datos y guarda.</div>
+              </div>
+            </div>
+            <span class="dig-modal-sev-badge ${sc}">${esc(ctxRow.severidad)}</span>
+          </div>`;
+
+        kpisHtml = `
+          <div class="dig-modal-kpis">
+            <div class="dig-modal-kpi is-alert">
+              <span class="dig-modal-kpi-lbl">Bayas Cosechables (P${row.Punto ?? ctxRow.punto})</span>
+              <span class="dig-modal-kpi-val">${row["Bayas Cosechables"] ?? ctxRow.bayas_cosechables}</span>
+              <span class="dig-modal-kpi-sub">No programado para ${esc(ctxRow.dia)}</span>
+            </div>
+            <div class="dig-modal-kpi">
+              <span class="dig-modal-kpi-lbl">Día / Fecha</span>
+              <span class="dig-modal-kpi-val">${esc(ctxRow.dia)}</span>
+              <span class="dig-modal-kpi-sub">${esc(ctxRow.fecha)}</span>
+            </div>
+            <div class="dig-modal-kpi">
+              <span class="dig-modal-kpi-lbl">Ubicación</span>
+              <span class="dig-modal-kpi-val">M${esc(ctxRow.modulo)}-T${ctxRow.turno}-V${ctxRow.valvula}</span>
+              <span class="dig-modal-kpi-sub">${esc(ctxRow.variedad || payload.variedad || "")}</span>
+            </div>
+            <div class="dig-modal-kpi">
+              <span class="dig-modal-kpi-lbl">Evaluador</span>
+              <span class="dig-modal-kpi-val" style="font-size:13px;">${esc(ctxRow.dni)}</span>
+              <span class="dig-modal-kpi-sub">${esc(ctxRow.nombres)}</span>
+            </div>
+          </div>`;
       }
 
       // Identificar exactamente qué estadio(s) dispararon el error para resaltar sus celdas, inputs y mostrar tag "Revisar: ..."
@@ -2863,6 +2942,8 @@ async function openTendenciaModal(modulo, turno, valvula, esFlores, focusRowId, 
         flaggedStages.add("Plantas No Productivas");
       } else if (isConcModal && ctxRow?.estadio) {
         flaggedStages.add(ctxRow.estadio);
+      } else if (isCosechModal) {
+        flaggedStages.add("Bayas Cosechables");
       }
       const revisarTagsHtml = flaggedStages.size
         ? `<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin:10px 0 6px;">
@@ -2891,7 +2972,7 @@ async function openTendenciaModal(modulo, turno, valvula, esFlores, focusRowId, 
           const isSel = pt.row_id === row.row_id;
           const isObsRow =
             (isDigModal && ctxRow && (pt.row_id === ctxRow.row_id || pt.Punto === ctxRow.punto)) ||
-            (isPlantasModal && ctxRow && pt.row_id === ctxRow.row_id) ||
+            ((isPlantasModal || isCosechModal) && ctxRow && pt.row_id === ctxRow.row_id) ||
             (isMalaModal && ctxRow && (ctxRow.row_ids || []).includes(pt.row_id));
           const rowBgStyle = isObsRow
             ? "background:#FEF2F2;box-shadow:inset 3px 0 0 #DC2626;"
@@ -2926,7 +3007,7 @@ async function openTendenciaModal(modulo, turno, valvula, esFlores, focusRowId, 
       const numFieldHi = (id, lbl, val, stageName) => {
         const isRowObs =
           (isDigModal && ctxRow && (row.row_id === ctxRow.row_id || row.Punto === ctxRow.punto)) ||
-          (isPlantasModal && ctxRow && row.row_id === ctxRow.row_id) ||
+          ((isPlantasModal || isCosechModal) && ctxRow && row.row_id === ctxRow.row_id) ||
           (isMalaModal && ctxRow && (ctxRow.row_ids || []).includes(row.row_id));
         const hi = isRowObs && flaggedStages.has(stageName);
         return `<div class="rust-field"><label style="${hi ? "color:#B91C1C;font-weight:700;" : ""}">${lbl}${hi ? " ●" : ""}</label><input id="ed_${id}" type="number" step="1" value="${val ?? 0}" style="${hi ? "border-color:#EF4444;background:#FEF2F2;color:#991B1B;font-weight:700;" : ""}" /></div>`;
@@ -2939,7 +3020,7 @@ async function openTendenciaModal(modulo, turno, valvula, esFlores, focusRowId, 
           </div>`
         : "";
 
-      const chartCardHtml = !isDupModal && !isPlantasModal && !isConcModal
+      const chartCardHtml = !isDupModal && !isPlantasModal && !isConcModal && !isCosechModal
         ? `<div class="dig-modal-chart-card">
             <div class="dig-modal-chart-toolbar">
               <div class="dig-modal-chart-title" style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
@@ -3075,7 +3156,7 @@ async function openTendenciaModal(modulo, turno, valvula, esFlores, focusRowId, 
           </div>
         </div>`;
 
-      if (!isDupModal && !isPlantasModal && !isConcModal) {
+      if (!isDupModal && !isPlantasModal && !isConcModal && !isCosechModal) {
         drawF2Plot();
         const stSel = document.getElementById("f2_stage_select");
         if (stSel) {
@@ -3202,7 +3283,7 @@ function openExportErroresPngModal({ fase, semana, f1, f2Rows, evData }) {
           <thead>
             <tr>
               <th>DNI</th><th>Evaluador</th><th>Mód.</th><th class="is-num">Ptos</th>
-              <th class="is-num">Dig.</th><th class="is-num">Mala</th><th class="is-num">Dup.</th><th class="is-num">Pl.Tot</th><th class="is-num">Conc.</th>
+              <th class="is-num">Dig.</th><th class="is-num">Mala</th><th class="is-num">Dup.</th><th class="is-num">Pl.Tot</th><th class="is-num">Conc.</th><th class="is-num">Cos.</th>
               <th class="is-num">F. Fecha</th><th class="is-num">Ubic.</th><th class="is-num">Total</th>
               <th class="is-num">Tasa%</th><th>Estado</th>
             </tr>
@@ -3220,6 +3301,7 @@ function openExportErroresPngModal({ fase, semana, f1, f2Rows, evData }) {
                   <td class="is-num">${r.err_duplicidad || "·"}</td>
                   <td class="is-num">${r.err_plantas_totales || "·"}</td>
                   <td class="is-num">${r.err_concurrencia || "·"}</td>
+                  <td class="is-num">${r.err_cosechables || "·"}</td>
                   <td class="is-num">${r.err_fuera_fecha || "·"}</td>
                   <td class="is-num">${r.err_ubicacion || "·"}</td>
                   <td class="is-num"><span style="background:#f4f4f5;border-radius:99px;padding:2px 8px;font-weight:700;">${r.total_errores}</span></td>
@@ -3236,6 +3318,7 @@ function openExportErroresPngModal({ fase, semana, f1, f2Rows, evData }) {
               <td class="is-num">${sumC((r) => r.err_duplicidad)}</td>
               <td class="is-num">${sumC((r) => r.err_plantas_totales || 0)}</td>
               <td class="is-num">${sumC((r) => r.err_concurrencia || 0)}</td>
+              <td class="is-num">${sumC((r) => r.err_cosechables || 0)}</td>
               <td class="is-num">${sumC((r) => r.err_fuera_fecha)}</td>
               <td class="is-num">${sumC((r) => r.err_ubicacion || 0)}</td>
               <td class="is-num">${sumErr}</td>
@@ -3712,7 +3795,7 @@ function openExportErroresPngModal({ fase, semana, f1, f2Rows, evData }) {
         }
         return "Registro duplicado en el mismo punto — verificar cuál corresponde";
       }
-      if (cat === "Plantas Totales" || cat === "Concurrencia de Datos") {
+      if (cat === "Plantas Totales" || cat === "Concurrencia de Datos" || cat === "Bayas Cosechables No Programadas") {
         return s;
       }
       return s;
@@ -3757,6 +3840,7 @@ function openExportErroresPngModal({ fase, semana, f1, f2Rows, evData }) {
     const nDup = allGrouped.filter((x) => x.cat === "Duplicidad").length;
     const nPt = allGrouped.filter((x) => x.cat === "Plantas Totales").length;
     const nConc = allGrouped.filter((x) => x.cat === "Concurrencia de Datos").length;
+    const nCos = allGrouped.filter((x) => x.cat === "Bayas Cosechables No Programadas").length;
     const totValvsF2 = allGrouped.length;
     headerBadgeTxt = `${totValvsF2} ${totValvsF2 === 1 ? "válvula por revisar" : "válvulas por revisar"}`;
     headerDotCol = totValvsF2 > 0 ? "#ef4444" : "#10b981";
@@ -3801,12 +3885,13 @@ function openExportErroresPngModal({ fase, semana, f1, f2Rows, evData }) {
           <span style="font-size:11px;font-weight:700;background:#18181b;color:#fff;padding:2px 7px;border-radius:6px;">01</span>
           <span style="font-size:13.5px;font-weight:650;color:#09090b;">Qué debe revisar cada evaluador</span>
         </div>
-        <div style="display:grid;grid-template-columns:repeat(5,1fr);gap:8px;margin-bottom:12px;">
+        <div style="display:grid;grid-template-columns:repeat(6,1fr);gap:8px;margin-bottom:12px;">
           ${kpiMini("Error de Digitación", nDig, "#ef4444")}
           ${kpiMini("Mala Evaluación", nMala, "#f97316")}
           ${kpiMini("Duplicidad", nDup, "#8b5cf6")}
           ${kpiMini("Plantas Totales", nPt, "#dc2626")}
           ${kpiMini("Concurrencia", nConc, "#0284c7")}
+          ${kpiMini("Cosechables", nCos, "#059669")}
         </div>
         ${cardsHtml}
       </div>`;
@@ -3937,6 +4022,231 @@ function openUmbralesModal() {
     });
   }
   openModal("modal_umbrales");
+}
+
+async function openCosechablesProgModal(semanaFiltro) {
+  const body = document.getElementById("modal_cosechables_body");
+  const titleEl = document.getElementById("cosech_modal_title");
+  const sumEl = document.getElementById("cosech_modal_summary");
+  const saveBtn = document.getElementById("btn_save_cosechables_prog");
+  if (!body) return;
+
+  body.innerHTML = `<div style="padding:20px;text-align:center;color:#64748b;font-size:13px;">Cargando válvulas de la semana...</div>`;
+  openModal("modal_cosechables_prog");
+
+  let payload;
+  try {
+    payload = await invoke("get_cosechables_prog", { semana: semanaFiltro ?? null });
+  } catch (err) {
+    body.innerHTML = `<div style="padding:16px;color:#b91c1c;font-size:13px;">Error cargando configuración: ${esc(err)}</div>`;
+    return;
+  }
+
+  const sem = payload.semana;
+  if (titleEl) titleEl.textContent = `Programación de Bayas Cosechables · Semana ${sem}`;
+
+  const DIAS = ["Lunes", "Martes", "Miércoles", "Jueves", "Viernes", "Sábado"];
+  const keyOf = (dia, m, t, v, vk) => `${dia}|${m}|${t}|${v}|${vk}`;
+
+  // Mapa de selecciones activas: key -> { semana, dia, modulo, turno, valvula, variedad }
+  const selMap = new Map();
+  (payload.seleccionados || []).forEach((it) => {
+    const vk = String(it.variedad || "").split("(")[0].replace(/[^A-Za-z0-9]/g, "").toUpperCase();
+    selMap.set(keyOf(it.dia, it.modulo, it.turno, it.valvula, vk), { ...it, semana: sem });
+  });
+
+  let activeDay = DIAS.find((d) => (payload.candidatos_por_dia?.[d] || []).length > 0) || "Lunes";
+  let searchQ = "";
+  let showCatalog = false;
+
+  const countForDay = (d) => {
+    let n = 0;
+    for (const v of selMap.values()) if (v.dia === d) n++;
+    return n;
+  };
+
+  const renderModalBody = () => {
+    const dayCands = payload.candidatos_por_dia?.[activeDay] || [];
+    const baseList = showCatalog ? (payload.catalogo_valvulas || []) : dayCands;
+    const q = searchQ.trim().toLowerCase();
+    const filtered = q
+      ? baseList.filter((c) => {
+          const txt = `m${c.modulo} t${c.turno} v${c.valvula} m${c.modulo}-t${c.turno}-v${c.valvula} ${c.variedad}`.toLowerCase();
+          return txt.includes(q);
+        })
+      : baseList;
+
+    if (sumEl) {
+      sumEl.textContent = `Semana ${sem}: ${selMap.size} válvula(s)-variedad habilitadas en total · ${activeDay}: ${countForDay(activeDay)}`;
+    }
+
+    body.innerHTML = `
+      <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:12px;">
+        ${DIAS.map((d) => {
+          const nSel = countForDay(d);
+          const nCand = (payload.candidatos_por_dia?.[d] || []).length;
+          const act = d === activeDay;
+          return `<button type="button" data-cday="${d}" style="padding:6px 12px;border-radius:8px;border:1px solid ${act ? "#0f172a" : "#e2e8f0"};background:${act ? "#0f172a" : "#ffffff"};color:${act ? "#ffffff" : "#334155"};font-size:12px;font-weight:600;cursor:pointer;display:inline-flex;align-items:center;gap:6px;">
+            <span>${d}</span>
+            <span style="font-size:10.5px;padding:1px 6px;border-radius:99px;background:${act ? "rgba(255,255,255,.18)" : nSel > 0 ? "#dcfce7" : "#f1f5f9"};color:${act ? "#fff" : nSel > 0 ? "#166534" : "#64748b"};">${nSel}/${nCand}</span>
+          </button>`;
+        }).join("")}
+      </div>
+
+      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:10px;">
+        <input id="cosech_search_inp" type="text" value="${esc(searchQ)}" placeholder="Buscar módulo, turno, válvula o variedad (ej. M12, V13, Rocio)..." style="flex:1;min-width:220px;height:34px;padding:0 10px;border:1px solid #cbd5e1;border-radius:8px;font-size:12.5px;" />
+        <label style="display:inline-flex;align-items:center;gap:6px;font-size:12px;color:#334155;cursor:pointer;user-select:none;">
+          <input id="cosech_show_cat" type="checkbox" ${showCatalog ? "checked" : ""} />
+          <span>Todo el catálogo (${(payload.catalogo_valvulas || []).length})</span>
+        </label>
+        <button type="button" id="cosech_sel_all" class="rust-btn-sm">Marcar visibles</button>
+        <button type="button" id="cosech_clr_day" class="rust-btn-sm">Limpiar ${activeDay}</button>
+      </div>
+
+      ${
+        filtered.length === 0
+          ? `<div style="padding:20px;text-align:center;color:#64748b;font-size:12.5px;border:1px dashed #cbd5e1;border-radius:10px;">
+              No hay válvulas ${showCatalog ? "que coincidan con la búsqueda" : `programadas para ${activeDay}`}. Activa <b>Todo el catálogo</b> si deseas agregar una manualmente.
+            </div>`
+          : `<div style="border:1px solid #e2e8f0;border-radius:10px;overflow:hidden;max-height:380px;overflow-y:auto;">
+              <table class="ek-f1-table" style="margin:0;">
+                <thead>
+                  <tr>
+                    <th style="width:40px;text-align:center;">✓</th>
+                    <th>Módulo</th>
+                    <th>Turno</th>
+                    <th>Válvula</th>
+                    <th>Variedad</th>
+                    <th>Estado en ${activeDay}</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  ${filtered
+                    .map((c) => {
+                      const k = keyOf(activeDay, c.modulo, c.turno, c.valvula, c.variedad_clave);
+                      const checked = selMap.has(k);
+                      return `<tr data-ckey="${esc(k)}" style="cursor:pointer;${checked ? "background:#f0fdf4;" : ""}">
+                        <td style="text-align:center;"><input type="checkbox" ${checked ? "checked" : ""} style="pointer-events:none;" /></td>
+                        <td style="font-weight:700;">M${esc(c.modulo)}</td>
+                        <td>T${c.turno}</td>
+                        <td>V${c.valvula}</td>
+                        <td style="font-weight:600;">${esc(c.variedad)}</td>
+                        <td>${
+                          c.tiene_datos_cosechables
+                            ? `<span class="rust-pill sev-media" style="font-size:10.5px;">Con datos &gt; 0</span>`
+                            : checked
+                            ? `<span class="rust-pill sev-ok" style="font-size:10.5px;">Autorizada</span>`
+                            : `<span style="color:#94a3b8;font-size:11.5px;">No autorizada</span>`
+                        }</td>
+                      </tr>`;
+                    })
+                    .join("")}
+                </tbody>
+              </table>
+            </div>`
+      }
+    `;
+
+    body.querySelectorAll("[data-cday]").forEach((btn) => {
+      btn.onclick = () => {
+        activeDay = btn.getAttribute("data-cday");
+        renderModalBody();
+      };
+    });
+
+    const inp = document.getElementById("cosech_search_inp");
+    if (inp) {
+      inp.oninput = () => {
+        searchQ = inp.value;
+        const pos = inp.selectionStart;
+        renderModalBody();
+        const inp2 = document.getElementById("cosech_search_inp");
+        if (inp2) {
+          inp2.focus();
+          inp2.setSelectionRange(pos, pos);
+        }
+      };
+    }
+
+    const chkCat = document.getElementById("cosech_show_cat");
+    if (chkCat) {
+      chkCat.onchange = () => {
+        showCatalog = chkCat.checked;
+        renderModalBody();
+      };
+    }
+
+    const btnAll = document.getElementById("cosech_sel_all");
+    if (btnAll) {
+      btnAll.onclick = () => {
+        filtered.forEach((c) => {
+          const k = keyOf(activeDay, c.modulo, c.turno, c.valvula, c.variedad_clave);
+          selMap.set(k, {
+            semana: sem,
+            dia: activeDay,
+            modulo: c.modulo,
+            turno: c.turno,
+            valvula: c.valvula,
+            variedad: c.variedad,
+          });
+        });
+        renderModalBody();
+      };
+    }
+
+    const btnClr = document.getElementById("cosech_clr_day");
+    if (btnClr) {
+      btnClr.onclick = () => {
+        for (const [k, v] of [...selMap.entries()]) {
+          if (v.dia === activeDay) selMap.delete(k);
+        }
+        renderModalBody();
+      };
+    }
+
+    body.querySelectorAll("tr[data-ckey]").forEach((tr) => {
+      tr.onclick = () => {
+        const k = tr.getAttribute("data-ckey");
+        if (selMap.has(k)) {
+          selMap.delete(k);
+        } else {
+          const c = filtered.find((x) => keyOf(activeDay, x.modulo, x.turno, x.valvula, x.variedad_clave) === k);
+          if (c) {
+            selMap.set(k, {
+              semana: sem,
+              dia: activeDay,
+              modulo: c.modulo,
+              turno: c.turno,
+              valvula: c.valvula,
+              variedad: c.variedad,
+            });
+          }
+        }
+        renderModalBody();
+      };
+    });
+  };
+
+  renderModalBody();
+
+  if (saveBtn) {
+    saveBtn.onclick = async () => {
+      saveBtn.disabled = true;
+      saveBtn.textContent = "Guardando...";
+      try {
+        const items = [...selMap.values()];
+        const n = await invoke("save_cosechables_prog", { semana: sem, items });
+        closeModal("modal_cosechables_prog", true);
+        toast(`Programación de Bayas Cosechables guardada (Sem ${sem}: ${n} válvulas-día).`, "success");
+        await renderAuditoriaDetallada();
+      } catch (err) {
+        toast("Error guardando programación de cosechables: " + err, "error");
+      } finally {
+        saveBtn.disabled = false;
+        saveBtn.textContent = "Guardar programación";
+      }
+    };
+  }
 }
 
 /* ==========================================================================
@@ -4351,7 +4661,7 @@ function bindEvents() {
       if (!STATE.editingRow) return;
       const tipo = STATE.editingRow.categoria_error || "Digitación";
       const ids =
-        tipo === "Plantas Totales"
+        tipo === "Plantas Totales" || tipo === "Bayas Cosechables No Programadas"
           ? [STATE.editingRow.row_id]
           : STATE.editingRow.all_row_ids?.length
           ? STATE.editingRow.all_row_ids

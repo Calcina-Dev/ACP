@@ -407,6 +407,7 @@ fn get_auditoria_f2(
     let es_flores = labor.to_lowercase().contains("flor");
     let umbral = filters.umbral_mala_eval.unwrap_or(30.0);
     let baseline = st.get_baseline(es_flores);
+    let cosech_set = st.cosechables_prog_set();
     Ok(calcular_auditoria_f2_con_baseline(
         &datos,
         &st.bd_hist,
@@ -415,7 +416,196 @@ fn get_auditoria_f2(
         umbral,
         &baseline,
         &st.censo_plantas,
+        &cosech_set,
     ))
+}
+
+#[tauri::command]
+fn get_cosechables_prog(
+    state: State<SharedState>,
+    semana: Option<i32>,
+) -> Result<crate::models::CosechableProgPayload, String> {
+    use chrono::Datelike;
+    use std::collections::{HashMap, HashSet};
+
+    let st = state.read().map_err(|e| e.to_string())?;
+    let sem = semana.unwrap_or_else(crate::norm::obtener_semana_en_curso_lima);
+    let cosech_set = st.cosechables_prog_set();
+
+    let seleccionados: Vec<crate::models::CosechableProgItem> = st
+        .cosechables_prog
+        .iter()
+        .filter(|it| it.semana == sem)
+        .cloned()
+        .collect();
+
+    // Detectar qué válvulas tienen datos de Bayas Cosechables > 0 en esta semana por día
+    let mut con_datos_dia: HashSet<(String, String, i32, i32, String)> = HashSet::new();
+    let mut all_bd_dia: Vec<(String, String, i32, i32, String, String)> = Vec::new();
+    for r in st.bd_hist.iter().chain(st.lote_subido.iter()) {
+        if r.es_flores() || r.semana_num() != Some(sem) {
+            continue;
+        }
+        let (Some(tur), Some(val)) = (r.turno, r.valvula) else { continue };
+        let mod_s = r.modulo_norm();
+        let var_raw = r.variedad.as_deref().unwrap_or("").trim().to_uppercase();
+        let var_k = crate::norm::normalizar_variedad_clave(&var_raw);
+        let dia_n = r
+            .dia
+            .as_deref()
+            .and_then(crate::norm::normalizar_dia_es)
+            .or_else(|| {
+                r.fecha.as_deref().and_then(|f| {
+                    chrono::NaiveDate::parse_from_str(f.trim(), "%Y-%m-%d")
+                        .ok()
+                        .map(|d| crate::norm::num_a_dia_es(d.weekday().number_from_monday()))
+                })
+            })
+            .unwrap_or("Lunes")
+            .to_string();
+        if r.bayas_cosechables.unwrap_or(0.0) > 0.0 {
+            con_datos_dia.insert((dia_n.clone(), mod_s.clone(), tur, val, var_k.clone()));
+            all_bd_dia.push((dia_n, mod_s, tur, val, var_raw, var_k));
+        }
+    }
+
+    let dias = ["Lunes", "Martes", "Miércoles", "Jueves", "Viernes", "Sábado"];
+    let mut candidatos_por_dia: HashMap<String, Vec<crate::models::CosechableCandidato>> = HashMap::new();
+    let mut seen_dia: HashMap<String, HashSet<(String, i32, i32, String)>> = HashMap::new();
+    for d in dias {
+        candidatos_por_dia.insert(d.to_string(), Vec::new());
+        seen_dia.insert(d.to_string(), HashSet::new());
+    }
+
+    // 1. Válvulas programadas en la semana por día (desde prog_bundle)
+    for p in &st.prog_bundle.data {
+        if p.semana_num != Some(sem) {
+            continue;
+        }
+        let (Some(tur), Some(val)) = (p.turno, p.valvula) else { continue };
+        let Some(dia_n) = p.dia_programado.as_deref().and_then(crate::norm::normalizar_dia_es) else {
+            continue;
+        };
+        let mod_s = crate::norm::normalizar_modulo_acp(p.modulo.as_deref().unwrap_or(""), p.turno);
+        let var_raw = p.variedad.as_deref().unwrap_or("").trim().to_uppercase();
+        let var_k = crate::norm::normalizar_variedad_clave(&var_raw);
+        if seen_dia.entry(dia_n.to_string()).or_default().insert((mod_s.clone(), tur, val, var_k.clone())) {
+            let prog_cos = cosech_set.contains(&(sem, dia_n.to_string(), mod_s.clone(), tur, val, var_k.clone()));
+            let has_dat = con_datos_dia.contains(&(dia_n.to_string(), mod_s.clone(), tur, val, var_k.clone()));
+            candidatos_por_dia.entry(dia_n.to_string()).or_default().push(crate::models::CosechableCandidato {
+                modulo: mod_s,
+                turno: tur,
+                valvula: val,
+                variedad: var_raw,
+                variedad_clave: var_k,
+                programada_cosechable: prog_cos,
+                tiene_datos_cosechables: has_dat,
+            });
+        }
+    }
+
+    // 2. Incluir también válvulas ya seleccionadas manualmente o con datos cosechables > 0 ese día
+    for it in &seleccionados {
+        let dia_n = crate::norm::normalizar_dia_es(&it.dia).unwrap_or("Lunes").to_string();
+        let mod_s = crate::norm::normalizar_modulo_acp(&it.modulo, Some(it.turno));
+        let var_raw = it.variedad.trim().to_uppercase();
+        let var_k = crate::norm::normalizar_variedad_clave(&var_raw);
+        if seen_dia.entry(dia_n.clone()).or_default().insert((mod_s.clone(), it.turno, it.valvula, var_k.clone())) {
+            let has_dat = con_datos_dia.contains(&(dia_n.clone(), mod_s.clone(), it.turno, it.valvula, var_k.clone()));
+            candidatos_por_dia.entry(dia_n).or_default().push(crate::models::CosechableCandidato {
+                modulo: mod_s,
+                turno: it.turno,
+                valvula: it.valvula,
+                variedad: var_raw,
+                variedad_clave: var_k,
+                programada_cosechable: true,
+                tiene_datos_cosechables: has_dat,
+            });
+        }
+    }
+    for (dia_n, mod_s, tur, val, var_raw, var_k) in all_bd_dia {
+        if seen_dia.entry(dia_n.clone()).or_default().insert((mod_s.clone(), tur, val, var_k.clone())) {
+            let prog_cos = cosech_set.contains(&(sem, dia_n.clone(), mod_s.clone(), tur, val, var_k.clone()));
+            candidatos_por_dia.entry(dia_n).or_default().push(crate::models::CosechableCandidato {
+                modulo: mod_s,
+                turno: tur,
+                valvula: val,
+                variedad: var_raw,
+                variedad_clave: var_k,
+                programada_cosechable: prog_cos,
+                tiene_datos_cosechables: true,
+            });
+        }
+    }
+
+    for list in candidatos_por_dia.values_mut() {
+        list.sort_by(|a, b| {
+            crate::norm::modulo_sort_key(&a.modulo)
+                .partial_cmp(&crate::norm::modulo_sort_key(&b.modulo))
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then_with(|| a.turno.cmp(&b.turno))
+                .then_with(|| a.valvula.cmp(&b.valvula))
+                .then_with(|| a.variedad.cmp(&b.variedad))
+        });
+    }
+
+    // Catálogo completo de válvulas (desde Censo 2026) para agregar cualquier válvula manualmente
+    let mut catalogo_valvulas: Vec<crate::models::CosechableCandidato> = st
+        .censo_plantas
+        .values()
+        .map(|c| crate::models::CosechableCandidato {
+            modulo: c.modulo.clone(),
+            turno: c.turno,
+            valvula: c.valvula,
+            variedad: c.variedad.clone(),
+            variedad_clave: c.variedad_clave.clone(),
+            programada_cosechable: false,
+            tiene_datos_cosechables: false,
+        })
+        .collect();
+    catalogo_valvulas.sort_by(|a, b| {
+        crate::norm::modulo_sort_key(&a.modulo)
+            .partial_cmp(&crate::norm::modulo_sort_key(&b.modulo))
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| a.turno.cmp(&b.turno))
+            .then_with(|| a.valvula.cmp(&b.valvula))
+            .then_with(|| a.variedad.cmp(&b.variedad))
+    });
+
+    Ok(crate::models::CosechableProgPayload {
+        semana: sem,
+        seleccionados,
+        candidatos_por_dia,
+        catalogo_valvulas,
+    })
+}
+
+#[tauri::command]
+fn save_cosechables_prog(
+    state: State<SharedState>,
+    semana: i32,
+    items: Vec<crate::models::CosechableProgItem>,
+) -> Result<usize, String> {
+    let mut st = state.write().map_err(|e| e.to_string())?;
+    st.cosechables_prog.retain(|it| it.semana != semana);
+    let mut seen: std::collections::HashSet<(String, String, i32, i32, String)> =
+        std::collections::HashSet::new();
+    let mut added = 0usize;
+    for mut it in items {
+        it.semana = semana;
+        it.dia = crate::norm::normalizar_dia_es(&it.dia)
+            .unwrap_or(it.dia.trim())
+            .to_string();
+        it.modulo = crate::norm::normalizar_modulo_acp(&it.modulo, Some(it.turno));
+        it.variedad = it.variedad.trim().to_uppercase();
+        let var_k = crate::norm::normalizar_variedad_clave(&it.variedad);
+        if seen.insert((it.dia.clone(), it.modulo.clone(), it.turno, it.valvula, var_k)) {
+            st.cosechables_prog.push(it);
+            added += 1;
+        }
+    }
+    st.persist_cosechables_prog().map_err(|e| e.to_string())?;
+    Ok(added)
 }
 
 #[tauri::command]
@@ -452,8 +642,9 @@ fn get_evaluadores(
     let f1 = calcular_validacion_f1(&datos, &prog, &st.prog_bundle.data, &filters, &st.kmz_valvulas, &st.master_dni);
     let base_fl = st.get_baseline(true);
     let base_fa = st.get_baseline(false);
-    let f2_fl = calcular_auditoria_f2_con_baseline(&datos, &st.bd_hist, &prog, true, umbral, &base_fl, &st.censo_plantas);
-    let f2_fa = calcular_auditoria_f2_con_baseline(&datos, &st.bd_hist, &prog, false, umbral, &base_fa, &st.censo_plantas);
+    let cosech_set = st.cosechables_prog_set();
+    let f2_fl = calcular_auditoria_f2_con_baseline(&datos, &st.bd_hist, &prog, true, umbral, &base_fl, &st.censo_plantas, &cosech_set);
+    let f2_fa = calcular_auditoria_f2_con_baseline(&datos, &st.bd_hist, &prog, false, umbral, &base_fa, &st.censo_plantas, &cosech_set);
 
     let mut dig = f2_fl.digitacion;
     dig.extend(f2_fa.digitacion);
@@ -464,6 +655,7 @@ fn get_evaluadores(
     let plantas_tot = f2_fa.plantas_totales;
     let mut conc = f2_fl.concurrencia;
     conc.extend(f2_fa.concurrencia);
+    let cosech_no_prog = f2_fa.cosechables_no_prog;
 
     Ok(calcular_evaluadores(
         &datos,
@@ -473,6 +665,7 @@ fn get_evaluadores(
         &dup,
         &plantas_tot,
         &conc,
+        &cosech_no_prog,
         &f1.fuera_fecha,
         &st.registro_errores,
         filters.semana,
@@ -1122,8 +1315,9 @@ fn exportar_reporte_evaluadores_xlsx(
     let f1 = calcular_validacion_f1(&datos, &prog, &st.prog_bundle.data, &filters, &st.kmz_valvulas, &st.master_dni);
     let base_fl = st.get_baseline(true);
     let base_fa = st.get_baseline(false);
-    let f2_fl = calcular_auditoria_f2_con_baseline(&datos, &st.bd_hist, &prog, true, umbral, &base_fl, &st.censo_plantas);
-    let f2_fa = calcular_auditoria_f2_con_baseline(&datos, &st.bd_hist, &prog, false, umbral, &base_fa, &st.censo_plantas);
+    let cosech_set = st.cosechables_prog_set();
+    let f2_fl = calcular_auditoria_f2_con_baseline(&datos, &st.bd_hist, &prog, true, umbral, &base_fl, &st.censo_plantas, &cosech_set);
+    let f2_fa = calcular_auditoria_f2_con_baseline(&datos, &st.bd_hist, &prog, false, umbral, &base_fa, &st.censo_plantas, &cosech_set);
 
     let mut dig = f2_fl.digitacion;
     dig.extend(f2_fa.digitacion);
@@ -1134,6 +1328,7 @@ fn exportar_reporte_evaluadores_xlsx(
     let plantas_tot = f2_fa.plantas_totales;
     let mut conc = f2_fl.concurrencia;
     conc.extend(f2_fa.concurrencia);
+    let cosech_no_prog = f2_fa.cosechables_no_prog;
 
     let ev = calcular_evaluadores(
         &datos,
@@ -1143,6 +1338,7 @@ fn exportar_reporte_evaluadores_xlsx(
         &dup,
         &plantas_tot,
         &conc,
+        &cosech_no_prog,
         &f1.fuera_fecha,
         &st.registro_errores,
         filters.semana,
@@ -1166,7 +1362,7 @@ fn exportar_reporte_evaluadores_xlsx(
     let h_cons: Vec<String> = vec![
         "DNI", "Evaluador", "Módulos", "Ptos Evaluados", "Total Órganos",
         "Error Digitación", "Mala Evaluación", "Duplicidad", "Plantas Totales", "Concurrencia",
-        "Fuera de Fecha", "Ubicación / Envío", "Total Errores", "Tasa Error %", "Estado",
+        "Cosech. No Prog.", "Fuera de Fecha", "Ubicación / Envío", "Total Errores", "Tasa Error %", "Estado",
     ]
     .into_iter()
     .map(String::from)
@@ -1186,6 +1382,7 @@ fn exportar_reporte_evaluadores_xlsx(
                 serde_json::json!(r.err_duplicidad),
                 serde_json::json!(r.err_plantas_totales),
                 serde_json::json!(r.err_concurrencia),
+                serde_json::json!(r.err_cosechables),
                 serde_json::json!(r.err_fuera_fecha),
                 serde_json::json!(r.err_ubicacion),
                 serde_json::json!(r.total_errores),
@@ -1255,6 +1452,8 @@ fn exportar_reporte_evaluadores_xlsx(
             "PT"
         } else if low.contains("concurrencia") {
             "CONC"
+        } else if low.contains("cosechable") {
+            "COS"
         } else if low.contains("fuera") {
             "FF"
         } else {
@@ -1264,8 +1463,8 @@ fn exportar_reporte_evaluadores_xlsx(
     let mut seen_det: HashSet<String> = HashSet::new();
     for r in &det_limpio {
         let b = cat_bucket(&r.categoria_error);
-        let pto_k = if matches!(b, "DIG" | "DUP" | "PT") { r.punto.unwrap_or(0) } else { 0 };
-        if b == "DUP" || b == "PT" {
+        let pto_k = if matches!(b, "DIG" | "DUP" | "PT" | "COS") { r.punto.unwrap_or(0) } else { 0 };
+        if b == "DUP" || b == "PT" || b == "COS" {
             let vk = crate::norm::normalizar_variedad_clave(&r.variedad);
             seen_det.insert(format!(
                 "{}|{}|{}|{}|{}|{}|{}|{}",
@@ -1436,6 +1635,34 @@ fn exportar_reporte_evaluadores_xlsx(
                 severidad: c.severidad.clone(),
                 detalle_error_original: c.detalle.clone(),
                 valores_originales: val_orig_c,
+                valores_corregidos: "Pendiente de revisión".to_string(),
+                observacion_datos: String::new(),
+                estado_error: "Pendiente de revisión (activo)".to_string(),
+            });
+        }
+    }
+    for cs in &cosech_no_prog {
+        let vk = crate::norm::normalizar_variedad_clave(&cs.variedad);
+        let k = format!("{}|{}|{}|{}|{}|{}|{}|COS", cs.dni.trim(), cs.modulo.trim(), cs.turno, cs.valvula, vk, cs.punto, lab_k(&cs.labor));
+        if seen_det.insert(k) {
+            det_limpio.push(crate::models::RegistroErrorRow {
+                id_error: String::new(),
+                fecha_hora_registro: ts_now.clone(),
+                semana_num: filters.semana,
+                semana: cs.semana.clone(),
+                fecha: cs.fecha.clone(),
+                dni: cs.dni.clone(),
+                nombres: cs.nombres.clone(),
+                modulo: cs.modulo.clone(),
+                turno: Some(cs.turno),
+                valvula: Some(cs.valvula),
+                variedad: cs.variedad.clone(),
+                punto: Some(cs.punto),
+                labor: cs.labor.clone(),
+                categoria_error: "Bayas Cosechables No Programadas".to_string(),
+                severidad: cs.severidad.clone(),
+                detalle_error_original: cs.detalle.clone(),
+                valores_originales: format!("Bayas Cosechables: {:.0} ({})", cs.bayas_cosechables, cs.dia),
                 valores_corregidos: "Pendiente de revisión".to_string(),
                 observacion_datos: String::new(),
                 estado_error: "Pendiente de revisión (activo)".to_string(),
@@ -1708,6 +1935,8 @@ pub fn run() {
             get_datos_tab,
             get_validacion_f1,
             get_auditoria_f2,
+            get_cosechables_prog,
+            save_cosechables_prog,
             get_modal_tendencia,
             get_evaluadores,
             get_programacion_tab,
@@ -1768,8 +1997,9 @@ mod integration_tests {
         let f1 = calcular_validacion_f1(&datos, &prog, &st.prog_bundle.data, &filters, &st.kmz_valvulas, &st.master_dni);
         let base_fl = st.get_baseline(true);
         let base_fa = st.get_baseline(false);
-        let f2_fl = calcular_auditoria_f2_con_baseline(&datos, &st.bd_hist, &prog, true, 30.0, &base_fl, &st.censo_plantas);
-        let f2_fa = calcular_auditoria_f2_con_baseline(&datos, &st.bd_hist, &prog, false, 30.0, &base_fa, &st.censo_plantas);
+        let cosech_set = st.cosechables_prog_set();
+        let f2_fl = calcular_auditoria_f2_con_baseline(&datos, &st.bd_hist, &prog, true, 30.0, &base_fl, &st.censo_plantas, &cosech_set);
+        let f2_fa = calcular_auditoria_f2_con_baseline(&datos, &st.bd_hist, &prog, false, 30.0, &base_fa, &st.censo_plantas, &cosech_set);
         let mapa = calcular_mapa_payload(
             &datos,
             &prog,

@@ -354,6 +354,29 @@
     </div>
   </div>
 
+  <!-- MODAL PROGRAMACIÓN BAYAS COSECHABLES POR SEMANA Y DÍA -->
+  <div id="modal_cosechables_prog" class="rust-modal-backdrop">
+    <div class="rust-modal-card" style="width:min(860px, 95vw); max-height:88vh; display:flex; flex-direction:column;">
+      <div class="rust-modal-head">
+        <div>
+          <h3 id="cosech_modal_title">Programación de Bayas Cosechables</h3>
+          <div style="font-size:12px; color:#64748b; margin-top:2px;">
+            Marca por día qué válvulas-variedad están autorizadas a evaluar Bayas Cosechables. Las no marcadas con datos &gt; 0 se reportarán como error.
+          </div>
+        </div>
+        <button type="button" class="rust-btn-sm" onclick="closeModal('modal_cosechables_prog')">Cerrar</button>
+      </div>
+      <div class="rust-modal-body" id="modal_cosechables_body" style="overflow-y:auto; flex:1;"></div>
+      <div class="rust-modal-foot" style="display:flex; justify-content:space-between; align-items:center; gap:8px; padding:12px 18px; border-top:1px solid #e2e8f0; background:#f8fafc;">
+        <span id="cosech_modal_summary" style="font-size:12px; color:#475569;"></span>
+        <div style="display:flex; gap:8px;">
+          <button type="button" class="rust-btn-sm" onclick="closeModal('modal_cosechables_prog')">Cancelar</button>
+          <button type="button" id="btn_save_cosechables_prog" class="rust-btn-sm rust-btn-primary">Guardar programación</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <!-- MODAL CONFIGURACIÓN / WIZARD PRIMERA CORRIDA -->
   <div id="modal_settings" class="rust-modal-backdrop" style="z-index:8500;">
     <div class="rust-modal-card" style="width:min(860px, 96vw);">

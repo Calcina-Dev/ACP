@@ -469,3 +469,33 @@ pub struct CensoPlantaRango {
     pub max_plantas: f64,
     pub n_lineas: usize,
 }
+
+/// Configuración semanal/diaria de válvulas autorizadas a evaluar Bayas Cosechables.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CosechableProgItem {
+    pub semana: i32,
+    pub dia: String,
+    pub modulo: String,
+    pub turno: i32,
+    pub valvula: i32,
+    pub variedad: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CosechableCandidato {
+    pub modulo: String,
+    pub turno: i32,
+    pub valvula: i32,
+    pub variedad: String,
+    pub variedad_clave: String,
+    pub programada_cosechable: bool,
+    pub tiene_datos_cosechables: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CosechableProgPayload {
+    pub semana: i32,
+    pub seleccionados: Vec<CosechableProgItem>,
+    pub candidatos_por_dia: std::collections::HashMap<String, Vec<CosechableCandidato>>,
+    pub catalogo_valvulas: Vec<CosechableCandidato>,
+}

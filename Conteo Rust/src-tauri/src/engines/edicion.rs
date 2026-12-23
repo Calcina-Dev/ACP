@@ -244,6 +244,7 @@ pub fn editar_fila_bd(state: &mut AppState, patch: RowPatch) -> Result<ConteoBdR
         &cat,
     );
     let es_plantas_cat = cat.to_lowercase().contains("plantas total");
+    let es_cosech_cat = cat.to_lowercase().contains("cosechable");
     let fmt_plantas = |r: &ConteoBdRow| -> String {
         let pp = r.plantas_productivas.unwrap_or(0.0);
         let pnp = r.plantas_no_productivas.unwrap_or(0.0);
@@ -261,6 +262,8 @@ pub fn editar_fila_bd(state: &mut AppState, patch: RowPatch) -> Result<ConteoBdR
         )
     } else if es_plantas_cat {
         fmt_plantas(&old_snap)
+    } else if es_cosech_cat {
+        format!("Bayas Cosechables: {:.0}", old_snap.bayas_cosechables.unwrap_or(0.0))
     } else {
         val_orig_org
     };
@@ -276,6 +279,8 @@ pub fn editar_fila_bd(state: &mut AppState, patch: RowPatch) -> Result<ConteoBdR
         )
     } else if es_plantas_cat {
         fmt_plantas(&row_new)
+    } else if es_cosech_cat {
+        format!("Bayas Cosechables: {:.0}", row_new.bayas_cosechables.unwrap_or(0.0))
     } else {
         resumir_organos(&row_new)
     };
@@ -789,10 +794,11 @@ pub fn consolidar_lote(
         });
     }
 
-    // 2C. Errores originales Fase 2 del lote (Digitación, Mala Evaluación, Duplicidad, Plantas Totales)
+    // 2C. Errores originales Fase 2 del lote (Digitación, Mala Evaluación, Duplicidad, Plantas Totales, Concurrencia, Cosechables)
+    let cosech_set = state.cosechables_prog_set();
     for es_fl in [true, false] {
         let base = state.get_baseline(es_fl);
-        let f2 = calcular_auditoria_f2_con_baseline(&lote, &state.bd_hist, &prog_sem, es_fl, 30.0, &base, &state.censo_plantas);
+        let f2 = calcular_auditoria_f2_con_baseline(&lote, &state.bd_hist, &prog_sem, es_fl, 30.0, &base, &state.censo_plantas, &cosech_set);
         let lab_str = if es_fl { "Conteo de Flores" } else { "Conteo de Fases" };
         let sem_n = sem_lote.unwrap_or(0);
         for d in f2.digitacion {
@@ -917,6 +923,30 @@ pub fn consolidar_lote(
                 severidad: c.severidad,
                 detalle_error_original: c.detalle,
                 valores_originales: format!("{}: valor {:.0} en {} válvulas ({} ptos)", c.estadio, c.valor_repetido, c.n_valvulas, c.n_puntos),
+                valores_corregidos: String::new(),
+                observacion_datos: String::new(),
+                estado_error: "Detectado originalmente".to_string(),
+            });
+        }
+        for cs in f2.cosechables_no_prog {
+            err_lote.push(RegistroErrorRow {
+                id_error: generar_id_error_unico(sem_n, &cs.modulo, cs.turno, cs.valvula, cs.punto, lab_str, &cs.dni, "Bayas Cosechables No Programadas"),
+                fecha_hora_registro: ts.clone(),
+                semana_num: Some(sem_n),
+                semana: cs.semana,
+                fecha: cs.fecha,
+                dni: cs.dni,
+                nombres: cs.nombres,
+                modulo: cs.modulo,
+                turno: Some(cs.turno),
+                valvula: Some(cs.valvula),
+                variedad: cs.variedad,
+                punto: Some(cs.punto),
+                labor: lab_str.to_string(),
+                categoria_error: "Bayas Cosechables No Programadas".to_string(),
+                severidad: cs.severidad,
+                detalle_error_original: cs.detalle,
+                valores_originales: format!("Bayas Cosechables: {:.0} ({})", cs.bayas_cosechables, cs.dia),
                 valores_corregidos: String::new(),
                 observacion_datos: String::new(),
                 estado_error: "Detectado originalmente".to_string(),

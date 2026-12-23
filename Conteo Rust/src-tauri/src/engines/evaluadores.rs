@@ -2,8 +2,8 @@ use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 
 use crate::engines::auditoria_f2::{
-    calcular_total_organos_acp, ConcurrenciaRow, DuplicidadRow, ErrorDigitacionRow,
-    MalaEvaluacionRow, PlantasTotalesRow,
+    calcular_total_organos_acp, ConcurrenciaRow, CosechableNoProgRow, DuplicidadRow,
+    ErrorDigitacionRow, MalaEvaluacionRow, PlantasTotalesRow,
 };
 use crate::engines::validacion_f1::FueraFechaRow;
 use crate::models::{ConteoBdRow, KpiCard, ProgramacionRow, RegistroErrorRow};
@@ -22,6 +22,7 @@ pub struct ResumenEvaluadorRow {
     pub err_ubicacion: usize,
     pub err_plantas_totales: usize,
     pub err_concurrencia: usize,
+    pub err_cosechables: usize,
     pub err_registro_hist: usize,
     pub total_errores: usize,
     pub tasa_error_pct: f64,
@@ -49,6 +50,7 @@ pub struct EvaluadoresPayload {
     pub registro_originales: Vec<RegistroErrorRow>,
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn calcular_evaluadores(
     datos: &[ConteoBdRow],
     _prog: &[ProgramacionRow],
@@ -57,6 +59,7 @@ pub fn calcular_evaluadores(
     dup: &[DuplicidadRow],
     plantas_tot: &[PlantasTotalesRow],
     concurrencia: &[ConcurrenciaRow],
+    cosech_no_prog: &[CosechableNoProgRow],
     ff: &[FueraFechaRow],
     registro_errores: &[RegistroErrorRow],
     sem_filtro: Option<i32>,
@@ -77,6 +80,7 @@ pub fn calcular_evaluadores(
         ubic_keys: HashSet<String>,
         pt_keys: HashSet<String>,
         conc_keys: HashSet<String>,
+        cosech_keys: HashSet<String>,
         err_hist: usize,
     }
 
@@ -97,6 +101,7 @@ pub fn calcular_evaluadores(
             ubic_keys: HashSet::new(),
             pt_keys: HashSet::new(),
             conc_keys: HashSet::new(),
+            cosech_keys: HashSet::new(),
             err_hist: 0,
         });
         if e.nombre.is_empty() && !nom.is_empty() {
@@ -184,6 +189,17 @@ pub fn calcular_evaluadores(
             c.valor_repetido
         ));
     }
+    for cs in cosech_no_prog {
+        let e = get_or_insert(&mut map, &cs.dni, &cs.nombres, &cs.modulo);
+        e.cosech_keys.insert(format!(
+            "{}|{}|{}|{}|{}",
+            cs.modulo,
+            cs.turno,
+            cs.valvula,
+            crate::norm::normalizar_variedad_clave(&cs.variedad),
+            cs.punto
+        ));
+    }
     for f in ff {
         let e = get_or_insert(&mut map, &f.dni, &f.nombres, &f.modulo);
         e.ff_keys.insert(format!(
@@ -215,6 +231,8 @@ pub fn calcular_evaluadores(
             "PT"
         } else if low.contains("concurrencia") {
             "CONC"
+        } else if low.contains("cosechable") {
+            "COS"
         } else if low.contains("fuera") {
             "FF"
         } else {
@@ -237,8 +255,8 @@ pub fn calcular_evaluadores(
         let pto = re.punto.unwrap_or(0);
         let lk = lab_key(&re.labor);
         let b = cat_bucket(&re.categoria_error);
-        let pto_k = if matches!(b, "DIG" | "DUP" | "PT") { pto } else { 0 };
-        if b == "DUP" || b == "PT" {
+        let pto_k = if matches!(b, "DIG" | "DUP" | "PT" | "COS") { pto } else { 0 };
+        if b == "DUP" || b == "PT" || b == "COS" {
             let vk = crate::norm::normalizar_variedad_clave(&re.variedad);
             seen_reg.insert(format!("{}|{}|{}|{}|{}|{}|{}|{}", re.dni.trim(), re.modulo.trim(), t, v, vk, pto_k, lk, b));
         } else if b == "CONC" {
@@ -273,6 +291,15 @@ pub fn calcular_evaluadores(
             ));
         } else if cat_low.contains("concurrencia") {
             e.conc_keys.insert(format!("{}|{}|{}", re.fecha.trim(), lk, re.valores_originales.trim()));
+        } else if cat_low.contains("cosechable") {
+            e.cosech_keys.insert(format!(
+                "{}|{}|{}|{}|{}",
+                re.modulo,
+                t,
+                v,
+                crate::norm::normalizar_variedad_clave(&re.variedad),
+                pto
+            ));
         } else if cat_low.contains("ubicaci") || cat_low.contains("envío") || cat_low.contains("envio") {
             e.ubic_keys.insert(format!("{}|{}|{}|{}|{}", re.modulo, t, v, pto, lk));
         }
@@ -422,6 +449,34 @@ pub fn calcular_evaluadores(
             });
         }
     }
+    for cs in cosech_no_prog {
+        let vk = crate::norm::normalizar_variedad_clave(&cs.variedad);
+        let k = format!("{}|{}|{}|{}|{}|{}|{}|COS", cs.dni.trim(), cs.modulo.trim(), cs.turno, cs.valvula, vk, cs.punto, lab_key(&cs.labor));
+        if seen_reg.insert(k) {
+            reg_filtrado.push(RegistroErrorRow {
+                id_error: String::new(),
+                fecha_hora_registro: ts_now.clone(),
+                semana_num: sem_filtro,
+                semana: cs.semana.clone(),
+                fecha: cs.fecha.clone(),
+                dni: cs.dni.clone(),
+                nombres: cs.nombres.clone(),
+                modulo: cs.modulo.clone(),
+                turno: Some(cs.turno),
+                valvula: Some(cs.valvula),
+                variedad: cs.variedad.clone(),
+                punto: Some(cs.punto),
+                labor: cs.labor.clone(),
+                categoria_error: "Bayas Cosechables No Programadas".to_string(),
+                severidad: cs.severidad.clone(),
+                detalle_error_original: cs.detalle.clone(),
+                valores_originales: format!("Bayas Cosechables: {:.0} ({})", cs.bayas_cosechables, cs.dia),
+                valores_corregidos: "Pendiente de revisión".to_string(),
+                observacion_datos: String::new(),
+                estado_error: "Pendiente de revisión (activo)".to_string(),
+            });
+        }
+    }
     for f in ff {
         let k = format!("{}|{}|{}|{}|0|{}|FF", f.dni.trim(), f.modulo.trim(), f.turno, f.valvula, lab_key(&f.labor));
         if seen_reg.insert(k) {
@@ -470,7 +525,8 @@ pub fn calcular_evaluadores(
         let err_ubic = acc.ubic_keys.len();
         let err_pt = acc.pt_keys.len();
         let err_conc = acc.conc_keys.len();
-        let total_err = err_dig + err_mala + err_dup + err_ff + err_ubic + err_pt + err_conc;
+        let err_cos = acc.cosech_keys.len();
+        let total_err = err_dig + err_mala + err_dup + err_ff + err_ubic + err_pt + err_conc + err_cos;
         let tasa = if total_pts > 0 {
             ((total_err as f64 / total_pts as f64) * 1000.0).round() / 10.0
         } else {
@@ -499,6 +555,7 @@ pub fn calcular_evaluadores(
             err_ubicacion: err_ubic,
             err_plantas_totales: err_pt,
             err_concurrencia: err_conc,
+            err_cosechables: err_cos,
             err_registro_hist: acc.err_hist,
             total_errores: total_err,
             tasa_error_pct: tasa,

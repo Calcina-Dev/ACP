@@ -138,6 +138,26 @@ pub struct ConcurrenciaRow {
 }
 
 #[derive(Debug, Clone, Serialize)]
+pub struct CosechableNoProgRow {
+    pub row_id: usize,
+    pub semana: String,
+    pub dia: String,
+    pub fecha: String,
+    pub dni: String,
+    pub nombres: String,
+    pub modulo: String,
+    pub turno: i32,
+    pub valvula: i32,
+    pub variedad: String,
+    pub punto: i32,
+    pub labor: String,
+    pub bayas_cosechables: f64,
+    pub severidad: String,
+    pub detalle: String,
+    pub observacion: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
 pub struct AuditoriaF2Payload {
     pub labor: String,
     pub kpis: Vec<KpiCard>,
@@ -146,6 +166,8 @@ pub struct AuditoriaF2Payload {
     pub duplicidad: Vec<DuplicidadRow>,
     pub plantas_totales: Vec<PlantasTotalesRow>,
     pub concurrencia: Vec<ConcurrenciaRow>,
+    pub cosechables_no_prog: Vec<CosechableNoProgRow>,
+    pub cosechables_config_count: usize,
     pub umbrales_dispersion: Vec<UmbralEmpiricoRow>,
 }
 
@@ -1538,6 +1560,96 @@ pub fn identificar_concurrencia_datos(
     out
 }
 
+/// 6. Bayas Cosechables No Programadas — detecta en Conteo de Fases registros con
+/// `Bayas Cosechables > 0` cuando la válvula-variedad NO fue marcada para evaluar
+/// bayas cosechables en esa semana y día.
+pub fn identificar_cosechables_no_prog(
+    datos: &[ConteoBdRow],
+    cosechables_set: &HashSet<(i32, String, String, i32, i32, String)>,
+    es_flores: bool,
+) -> Vec<CosechableNoProgRow> {
+    if es_flores {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    for r in datos {
+        if r.es_flores() {
+            continue;
+        }
+        let bc = r.bayas_cosechables.unwrap_or(0.0);
+        if !bc.is_finite() || bc <= 0.0 {
+            continue;
+        }
+        if let Some(ref obs) = r.observacion {
+            let lo = obs.to_lowercase();
+            if lo.contains("validado correcto (bayas cosechables")
+                || lo.contains("validado correcto (cosechable")
+                || lo.trim() == "validado correcto"
+            {
+                continue;
+            }
+        }
+        let (Some(sem), Some(tur), Some(val)) = (r.semana_num(), r.turno, r.valvula) else {
+            continue;
+        };
+        let mod_s = r.modulo_norm();
+        let var_raw = r.variedad.as_deref().unwrap_or("").trim().to_uppercase();
+        let var_k = normalizar_variedad_clave(&var_raw);
+        let dia_norm = r
+            .dia
+            .as_deref()
+            .and_then(crate::norm::normalizar_dia_es)
+            .or_else(|| {
+                r.fecha.as_deref().and_then(|f| {
+                    chrono::NaiveDate::parse_from_str(f.trim(), "%Y-%m-%d")
+                        .ok()
+                        .map(|d| crate::norm::num_a_dia_es(d.weekday().number_from_monday()))
+                })
+            })
+            .unwrap_or("Sin Día")
+            .to_string();
+
+        if cosechables_set.contains(&(sem, dia_norm.clone(), mod_s.clone(), tur, val, var_k)) {
+            continue;
+        }
+
+        let sev = if bc >= 10.0 { "Alta (Error)" } else { "Media" };
+        let detalle = format!(
+            "Bayas Cosechables = {:.0} sin programación para {} (M{}-T{}-V{} {})",
+            bc, dia_norm, mod_s, tur, val, var_raw
+        );
+        out.push(CosechableNoProgRow {
+            row_id: r.row_id.unwrap_or(0),
+            semana: r.semana.clone().unwrap_or_default(),
+            dia: dia_norm,
+            fecha: r.fecha.clone().unwrap_or_default(),
+            dni: r.dni.clone().unwrap_or_default(),
+            nombres: r.nombres.clone().unwrap_or_default(),
+            modulo: mod_s,
+            turno: tur,
+            valvula: val,
+            variedad: var_raw,
+            punto: r.punto.unwrap_or(0),
+            labor: r.labor_norm().to_string(),
+            bayas_cosechables: bc,
+            severidad: sev.to_string(),
+            detalle,
+            observacion: r.observacion.clone().unwrap_or_default(),
+        });
+    }
+
+    out.sort_by(|a, b| {
+        b.bayas_cosechables
+            .partial_cmp(&a.bayas_cosechables)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| a.modulo.cmp(&b.modulo))
+            .then_with(|| a.turno.cmp(&b.turno))
+            .then_with(|| a.valvula.cmp(&b.valvula))
+            .then_with(|| a.punto.cmp(&b.punto))
+    });
+    out
+}
+
 /// Ejecuta la Auditoría Fase 2 completa para una labor ("Conteo de Flores" o "Conteo de Fases").
 pub fn calcular_auditoria_f2(
     datos: &[ConteoBdRow],
@@ -1546,12 +1658,23 @@ pub fn calcular_auditoria_f2(
     es_flores: bool,
     umbral_mala_eval: f64,
     censo: &HashMap<(String, i32, i32, String), CensoPlantaRango>,
+    cosechables_set: &HashSet<(i32, String, String, i32, i32, String)>,
 ) -> AuditoriaF2Payload {
     let baseline = calcular_baseline_dispersion_2026(df_hist, es_flores);
-    calcular_auditoria_f2_con_baseline(datos, df_hist, prog, es_flores, umbral_mala_eval, &baseline, censo)
+    calcular_auditoria_f2_con_baseline(
+        datos,
+        df_hist,
+        prog,
+        es_flores,
+        umbral_mala_eval,
+        &baseline,
+        censo,
+        cosechables_set,
+    )
 }
 
 /// Variante optimizada que reutiliza el baseline de dispersión ya cacheado en `AppState`.
+#[allow(clippy::too_many_arguments)]
 pub fn calcular_auditoria_f2_con_baseline(
     datos: &[ConteoBdRow],
     df_hist: &[ConteoBdRow],
@@ -1560,12 +1683,23 @@ pub fn calcular_auditoria_f2_con_baseline(
     umbral_mala_eval: f64,
     baseline: &HashMap<String, UmbralEmpiricoRow>,
     censo: &HashMap<(String, i32, i32, String), CensoPlantaRango>,
+    cosechables_set: &HashSet<(i32, String, String, i32, i32, String)>,
 ) -> AuditoriaF2Payload {
     let digitacion = identificar_errores_digitacion(datos, df_hist, es_flores, baseline);
     let mala_eval = identificar_mala_evaluacion(datos, df_hist, es_flores, umbral_mala_eval);
     let duplicidad = identificar_duplicidad(datos, es_flores);
     let plantas_totales = identificar_plantas_totales(datos, censo, es_flores);
     let concurrencia = identificar_concurrencia_datos(datos, es_flores);
+    let cosechables_no_prog = identificar_cosechables_no_prog(datos, cosechables_set, es_flores);
+    let sems_en_vista: HashSet<i32> = datos.iter().filter_map(|r| r.semana_num()).collect();
+    let cosechables_config_count = if sems_en_vista.is_empty() {
+        cosechables_set.len()
+    } else {
+        cosechables_set
+            .iter()
+            .filter(|(s, _, _, _, _, _)| sems_en_vista.contains(s))
+            .count()
+    };
 
     let mut umbrales_dispersion: Vec<UmbralEmpiricoRow> = baseline.values().cloned().collect();
     umbrales_dispersion.sort_by(|a, b| a.estadio.cmp(&b.estadio));
@@ -1610,6 +1744,12 @@ pub fn calcular_auditoria_f2_con_baseline(
             sub: "Fuera de rango Censo 2026".into(),
             tone: if plantas_totales.is_empty() { "success" } else { "danger" }.into(),
         });
+        kpis.push(KpiCard {
+            label: "Cosech. No Prog.".into(),
+            value: cosechables_no_prog.len().to_string(),
+            sub: format!("{} válv. habilitadas en sem.", cosechables_config_count),
+            tone: if cosechables_no_prog.is_empty() { "success" } else { "danger" }.into(),
+        });
     }
     kpis.push(KpiCard {
         label: "Concurrencia".into(),
@@ -1626,6 +1766,8 @@ pub fn calcular_auditoria_f2_con_baseline(
         duplicidad,
         plantas_totales,
         concurrencia,
+        cosechables_no_prog,
+        cosechables_config_count,
         umbrales_dispersion,
     }
 }
