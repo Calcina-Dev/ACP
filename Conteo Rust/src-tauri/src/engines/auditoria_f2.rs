@@ -216,6 +216,7 @@ fn estadio_valores(r: &ConteoBdRow, es_flores: bool) -> Vec<(&'static str, f64)>
         vec![
             ("Botones Florales", r.botones_florales.unwrap_or(0.0)),
             ("Flores", r.flores.unwrap_or(0.0)),
+            ("Yemas Hinchadas", r.yemas_hinchadas.unwrap_or(0.0)),
         ]
     } else {
         vec![
@@ -225,6 +226,7 @@ fn estadio_valores(r: &ConteoBdRow, es_flores: bool) -> Vec<(&'static str, f64)>
             ("Fase 2", r.fase_2.unwrap_or(0.0)),
             ("Bayas Cremas", r.bayas_cremas.unwrap_or(0.0)),
             ("Bayas Maduras", r.bayas_maduras.unwrap_or(0.0)),
+            ("Bayas Cosechables", r.bayas_cosechables.unwrap_or(0.0)),
         ]
     }
 }
@@ -514,11 +516,17 @@ pub fn identificar_errores_digitacion(
             continue;
         };
 
+        let mut es_regla_cv_extremo = false;
         let sev_rank: u8 = if cv > lim.cv_p95 && sd > lim.sd_p95 {
             3
         } else if cv > lim.cv_p90 && sd > lim.sd_p90 {
             2
         } else if cv > lim.cv_p85 && sd > lim.sd_p85 {
+            1
+        } else if cv > lim.cv_p95 && (min_v == 0.0 || (cv >= 75.0 && rango >= min_rango_eval * 1.5)) {
+            // Dispersión relativa extrema o punto en 0 (ej. P1: 0 vs P2: 46, P3: 58) en semanas de volumen moderado
+            // donde la SD absoluta queda por debajo de SD P85 de pico de campaña.
+            es_regla_cv_extremo = true;
             1
         } else {
             0
@@ -554,20 +562,31 @@ pub fn identificar_errores_digitacion(
             }
         }
 
-        let (p_lbl, lim_c, lim_s) = match sev_rank {
-            3 => ("P95", lim.cv_p95, lim.sd_p95),
-            2 => ("P90", lim.cv_p90, lim.sd_p90),
-            _ => ("P85", lim.cv_p85, lim.sd_p85),
+        let (p_lbl, lim_c, lim_s) = if es_regla_cv_extremo {
+            ("P95", lim.cv_p95, lim.sd_p85)
+        } else {
+            match sev_rank {
+                3 => ("P95", lim.cv_p95, lim.sd_p95),
+                2 => ("P90", lim.cv_p90, lim.sd_p90),
+                _ => ("P85", lim.cv_p85, lim.sd_p85),
+            }
         };
         let det_ptos = pts
             .iter()
             .map(|(p, _, v)| format!("P{}: {:.1}", p, v))
             .collect::<Vec<_>>()
             .join(" | ");
-        let msg_est = format!(
-            "{} ({} · CV {:.0}% > {} {:.0}%, SD {:.1} > {:.1}{})",
-            est, det_ptos, cv, p_lbl, lim_c, sd, lim_s, tag_atip
-        );
+        let msg_est = if es_regla_cv_extremo {
+            format!(
+                "{} ({} · CV {:.0}% > {} {:.0}%, Rango {:.1}{})",
+                est, det_ptos, cv, p_lbl, lim_c, rango, tag_atip
+            )
+        } else {
+            format!(
+                "{} ({} · CV {:.0}% > {} {:.0}%, SD {:.1} > {:.1}{})",
+                est, det_ptos, cv, p_lbl, lim_c, sd, lim_s, tag_atip
+            )
+        };
 
         for p_f in ptos_flag {
             alertas_pto

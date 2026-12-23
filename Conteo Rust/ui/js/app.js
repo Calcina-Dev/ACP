@@ -1948,6 +1948,8 @@ async function openTendenciaModal(modulo, turno, valvula, esFlores, focusRowId, 
         ["bayas_cosechables", "Bayas Cosechables"],
       ];
   let activeStageKey = "org_por_planta";
+  const hasSeriePorPunto = !!(payload.serie_por_punto && payload.serie_por_punto.length > 0);
+  let chartMode = isDigModal && hasSeriePorPunto ? "punto" : "agrupado";
 
   const drawF2Plot = () => {
     if (!window.Plotly) return;
@@ -1958,7 +1960,7 @@ async function openTendenciaModal(modulo, turno, valvula, esFlores, focusRowId, 
       ? Number(String(ctxRow.semana_num || ctxRow.semana || "").replace(/[^0-9]/g, "")) || null
       : null;
 
-    if (isDigModal && payload.serie_por_punto && payload.serie_por_punto.length > 0) {
+    if (chartMode === "punto" && hasSeriePorPunto) {
       // Secuencia Semanal por Punto (P1 vs P2 vs P3) con brecha roja y marcador rojo en punto observado — paridad 1:1 Conteo R
       const allSems = [...new Set(payload.serie_semanal.map((s) => s.semana))].sort((a, b) => a - b);
       const allLabels = allSems.map((s) => `S${s}`);
@@ -2003,7 +2005,7 @@ async function openTendenciaModal(modulo, turno, valvula, esFlores, focusRowId, 
       }
 
       // Marcador rojo grande sobre el punto observado (donde se detectó el error)
-      const ptoObs = ctxRow?.punto ?? null;
+      const ptoObs = isDigModal ? (ctxRow?.punto ?? null) : null;
       const ptObsObj = ptoObs
         ? payload.serie_por_punto.find((p) => p.semana === semTarget && p.punto === ptoObs)
         : null;
@@ -2738,12 +2740,14 @@ async function openTendenciaModal(modulo, turno, valvula, esFlores, focusRowId, 
       if (isDigModal) {
         if (detLow.includes("botones florales")) flaggedStages.add("Botones Florales");
         if (/\bflores\b/.test(detLow)) flaggedStages.add("Flores");
+        if (detLow.includes("yemas")) flaggedStages.add("Yemas Hinchadas");
         if (detLow.includes("bayas pequeñas") || detLow.includes("bayas pequenas")) flaggedStages.add("Bayas Pequeñas");
         if (detLow.includes("bayas grandes")) flaggedStages.add("Bayas Grandes Verdes");
         if (detLow.includes("fase 1")) flaggedStages.add("Fase 1");
         if (detLow.includes("fase 2")) flaggedStages.add("Fase 2");
         if (detLow.includes("bayas cremas")) flaggedStages.add("Bayas Cremas");
         if (detLow.includes("bayas maduras")) flaggedStages.add("Bayas Maduras");
+        if (detLow.includes("cosechable")) flaggedStages.add("Bayas Cosechables");
         if (detLow.includes("total órganos") || detLow.includes("total organos") || flaggedStages.size === 0) {
           flaggedStages.add("Total Órganos");
         }
@@ -2817,7 +2821,7 @@ async function openTendenciaModal(modulo, turno, valvula, esFlores, focusRowId, 
           const organCells = esFlores
             ? cellHi(isObsRow, "Botones Florales", pt["Botones Florales"] ?? 0) +
               cellHi(isObsRow, "Flores", pt.Flores ?? 0) +
-              `<td style="text-align:right;">${pt["Yemas Hinchadas"] ?? 0}</td>`
+              cellHi(isObsRow, "Yemas Hinchadas", pt["Yemas Hinchadas"] ?? 0)
             : cellHi(isObsRow, "Bayas Pequeñas", pt["Bayas Pequeñas"] ?? 0) +
               cellHi(isObsRow, "Bayas Grandes Verdes", pt["Bayas Grandes Verdes"] ?? 0) +
               cellHi(isObsRow, "Fase 1", pt["Fase 1"] ?? 0) +
@@ -2847,14 +2851,22 @@ async function openTendenciaModal(modulo, turno, valvula, esFlores, focusRowId, 
         return `<div class="rust-field"><label style="${hi ? "color:#B91C1C;font-weight:700;" : ""}">${lbl}${hi ? " ●" : ""}</label><input id="ed_${id}" type="number" step="1" value="${val ?? 0}" style="${hi ? "border-color:#EF4444;background:#FEF2F2;color:#991B1B;font-weight:700;" : ""}" /></div>`;
       };
 
+      const chartModeSwitchHtml = hasSeriePorPunto
+        ? `<div class="ek-chart-mode-switch" style="display:inline-flex;background:#f1f5f9;border:1px solid #e2e8f0;border-radius:8px;padding:2px;gap:2px;">
+            <button type="button" data-chart-mode="agrupado" style="border:none;border-radius:6px;padding:3px 10px;font-size:11px;font-weight:600;cursor:pointer;${chartMode === "agrupado" ? "background:#ffffff;color:#0f172a;box-shadow:0 1px 2px rgba(15,23,42,.08);" : "background:transparent;color:#64748b;"}">Agrupado</button>
+            <button type="button" data-chart-mode="punto" style="border:none;border-radius:6px;padding:3px 10px;font-size:11px;font-weight:600;cursor:pointer;${chartMode === "punto" ? "background:#ffffff;color:#0f172a;box-shadow:0 1px 2px rgba(15,23,42,.08);" : "background:transparent;color:#64748b;"}">Punto a Punto</button>
+          </div>`
+        : "";
+
       const chartCardHtml = !isDupModal && !isPlantasModal
         ? `<div class="dig-modal-chart-card">
             <div class="dig-modal-chart-toolbar">
               <div class="dig-modal-chart-title" style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
-                <span>${esc(chartTitle)}</span>
+                <span id="f2_chart_title_lbl">${esc(chartMode === "punto" ? "Secuencia Semanal (Punto a Punto)" : chartTitle)}</span>
                 <select id="f2_stage_select" class="form-control" style="height:28px;min-height:28px;font-size:11.5px;width:190px;padding:2px 8px;">
                   ${stageChoices.map(([k, lbl]) => `<option value="${k}" ${k === activeStageKey ? "selected" : ""}>${esc(lbl)}</option>`).join("")}
                 </select>
+                ${chartModeSwitchHtml}
               </div>
               <span class="dig-modal-chart-badge ${isMalaModal ? "is-mala" : ""}">${esc(chartBadge)}</span>
             </div>
@@ -2963,14 +2975,14 @@ async function openTendenciaModal(modulo, turno, valvula, esFlores, focusRowId, 
                 esFlores
                   ? numFieldHi("botones", "Botones Florales", row["Botones Florales"], "Botones Florales") +
                     numFieldHi("flores", "Flores", row.Flores, "Flores") +
-                    numField("yemas", "Yemas Hinchadas", row["Yemas Hinchadas"])
+                    numFieldHi("yemas", "Yemas Hinchadas", row["Yemas Hinchadas"], "Yemas Hinchadas")
                   : numFieldHi("bpeq", "Bayas Pequeñas", row["Bayas Pequeñas"], "Bayas Pequeñas") +
                     numFieldHi("bgra", "Bayas Grandes", row["Bayas Grandes Verdes"], "Bayas Grandes Verdes") +
                     numFieldHi("f1", "Fase 1", row["Fase 1"], "Fase 1") +
                     numFieldHi("f2", "Fase 2", row["Fase 2"], "Fase 2") +
                     numFieldHi("crem", "Bayas Cremas", row["Bayas Cremas"], "Bayas Cremas") +
                     numFieldHi("mad", "Bayas Maduras", row["Bayas Maduras"], "Bayas Maduras") +
-                    numField("bcos", "Bayas Cosechables", row["Bayas Cosechables"]) +
+                    numFieldHi("bcos", "Bayas Cosechables", row["Bayas Cosechables"], "Bayas Cosechables") +
                     numFieldHi("pprod", "Plantas Prod.", row["Plantas Productivas"], "Plantas Productivas") +
                     numFieldHi("pnoprod", "Plantas No Prod.", row["Plantas No Productivas"], "Plantas No Productivas")
               }
@@ -2991,6 +3003,22 @@ async function openTendenciaModal(modulo, turno, valvula, esFlores, focusRowId, 
             drawF2Plot();
           };
         }
+        ed.querySelectorAll("[data-chart-mode]").forEach((btn) => {
+          btn.onclick = () => {
+            const nextMode = btn.getAttribute("data-chart-mode");
+            if (!nextMode || nextMode === chartMode) return;
+            chartMode = nextMode;
+            ed.querySelectorAll("[data-chart-mode]").forEach((b) => {
+              const act = b.getAttribute("data-chart-mode") === chartMode;
+              b.style.background = act ? "#ffffff" : "transparent";
+              b.style.color = act ? "#0f172a" : "#64748b";
+              b.style.boxShadow = act ? "0 1px 2px rgba(15,23,42,.08)" : "none";
+            });
+            const ttl = document.getElementById("f2_chart_title_lbl");
+            if (ttl) ttl.textContent = chartMode === "punto" ? "Secuencia Semanal (Punto a Punto)" : chartTitle;
+            drawF2Plot();
+          };
+        });
       }
       if (isPlantasModal && ctxRow) {
         const inpPp = document.getElementById("ed_pprod");
