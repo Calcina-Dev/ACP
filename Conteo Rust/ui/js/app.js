@@ -393,7 +393,7 @@ function syncSearchableSelects() {
    RENDER DE TABLAS Y PESTAÑAS
    ========================================================================== */
 
-function renderGenericTable(container, { headers, rows, rawItems = [], onRowClick = null, exportName = "conteo", extraLeft = "", onAfterRender = null }) {
+function renderGenericTable(container, { headers, rows, rawItems = [], onRowClick = null, exportName = "conteo", extraLeft = "", onAfterRender = null, bulkValidate = null }) {
   const cellText = (cell) => {
     if (cell === null || cell === undefined) return "";
     if (typeof cell === "object" && cell.__html) {
@@ -413,6 +413,7 @@ function renderGenericTable(container, { headers, rows, rawItems = [], onRowClic
 
   let sortCol = null;
   let sortDir = "asc"; // "asc" | "desc"
+  const selectedIdx = new Set();
 
   const draw = () => {
     const items = rows.map((r, i) => ({ r, raw: rawItems[i], i }));
@@ -435,33 +436,134 @@ function renderGenericTable(container, { headers, rows, rawItems = [], onRowClic
     const sortedRows = items.map((x) => x.r);
     STATE.lastExport = { name: exportName, headers, rows: sortedRows };
 
+    const hasBulk = !!(bulkValidate && typeof bulkValidate.getEntries === "function");
+    const selectableItems = hasBulk
+      ? items.filter((it) => it.raw && (!bulkValidate.canSelect || bulkValidate.canSelect(it.raw)))
+      : [];
+    const allChecked =
+      hasBulk && selectableItems.length > 0 && selectableItems.every((it) => selectedIdx.has(it.i));
+
     const bodyHtml = items.length
       ? items
-          .map(
-            (it) =>
-              `<tr data-idx="${it.i}">${it.r
-                .map((cell) => `<td>${cell && typeof cell === "object" && cell.__html ? cell.__html : esc(cell)}</td>`)
-                .join("")}</tr>`
-          )
+          .map((it) => {
+            const canSel = hasBulk && it.raw && (!bulkValidate.canSelect || bulkValidate.canSelect(it.raw));
+            const isSel = canSel && selectedIdx.has(it.i);
+            const chkTd = hasBulk
+              ? `<td class="rust-chk-cell" style="width:36px;text-align:center;padding:6px 8px;">${
+                  canSel
+                    ? `<input type="checkbox" class="rust-bulk-chk" data-bulk-idx="${it.i}" ${isSel ? "checked" : ""} style="cursor:pointer;width:15px;height:15px;accent-color:#059669;" />`
+                    : `<span style="color:#cbd5e1;">—</span>`
+                }</td>`
+              : "";
+            return `<tr data-idx="${it.i}" style="${isSel ? "background:#ecfdf5;" : ""}">${chkTd}${it.r
+              .map((cell) => `<td>${cell && typeof cell === "object" && cell.__html ? cell.__html : esc(cell)}</td>`)
+              .join("")}</tr>`;
+          })
           .join("")
-      : `<tr><td colspan="${headers.length}" style="text-align:center; padding:28px; color:#64748b;">Sin registros para los filtros seleccionados.</td></tr>`;
+      : `<tr><td colspan="${headers.length + (hasBulk ? 1 : 0)}" style="text-align:center; padding:28px; color:#64748b;">Sin registros para los filtros seleccionados.</td></tr>`;
 
-    const headHtml = headers
-      .map((h, ci) => {
-        const isActive = sortCol === ci;
-        const ind = isActive ? (sortDir === "asc" ? " ▲" : " ▼") : "";
-        return `<th class="rust-th-sort ${isActive ? "is-sorted" : ""}" data-sort-col="${ci}" title="Clic para ordenar por ${esc(h)}">${esc(h)}<span class="rust-sort-ind">${ind}</span></th>`;
-      })
-      .join("");
+    const chkTh = hasBulk
+      ? `<th style="width:36px;text-align:center;padding:6px 8px;"><input type="checkbox" id="rust_bulk_all" ${allChecked ? "checked" : ""} title="Seleccionar todos" style="cursor:pointer;width:15px;height:15px;accent-color:#059669;" /></th>`
+      : "";
+
+    const headHtml =
+      chkTh +
+      headers
+        .map((h, ci) => {
+          const isActive = sortCol === ci;
+          const ind = isActive ? (sortDir === "asc" ? " ▲" : " ▼") : "";
+          return `<th class="rust-th-sort ${isActive ? "is-sorted" : ""}" data-sort-col="${ci}" title="Clic para ordenar por ${esc(h)}">${esc(h)}<span class="rust-sort-ind">${ind}</span></th>`;
+        })
+        .join("");
+
+    const bulkBarHtml =
+      hasBulk && selectedIdx.size > 0
+        ? `<div style="display:flex;align-items:center;justify-content:space-between;gap:10px;padding:9px 18px;background:#ecfdf5;border-bottom:1px solid #a7f3d0;flex-wrap:wrap;">
+            <span style="font-size:12.5px;font-weight:600;color:#065f46;">✓ ${selectedIdx.size} ${selectedIdx.size === 1 ? "registro seleccionado" : "registros seleccionados"}</span>
+            <div style="display:flex;gap:8px;align-items:center;">
+              <button type="button" id="btn_bulk_clear" class="rust-btn-sm" style="background:#fff;border-color:#cbd5e1;color:#334155;">Deseleccionar</button>
+              <button type="button" id="btn_bulk_validar_ok" class="rust-btn-sm" style="background:#059669;border-color:#059669;color:#ffffff;font-weight:600;">✓ Marcar como correcto (${selectedIdx.size})</button>
+            </div>
+          </div>`
+        : "";
 
     container.innerHTML = `
       ${extraLeft ? `<div class="rust-table-toolbar">${extraLeft}<span style="font-size:12px;color:#64748b;">${rows.length.toLocaleString()} filas</span></div>` : ""}
+      ${bulkBarHtml}
       <div class="rust-table-wrap">
         <table class="rust-table">
           <thead><tr>${headHtml}</tr></thead>
           <tbody>${bodyHtml}</tbody>
         </table>
       </div>`;
+
+    if (hasBulk) {
+      const chkAll = container.querySelector("#rust_bulk_all");
+      if (chkAll) {
+        chkAll.addEventListener("change", (ev) => {
+          ev.stopPropagation();
+          if (chkAll.checked) {
+            selectableItems.forEach((it) => selectedIdx.add(it.i));
+          } else {
+            selectedIdx.clear();
+          }
+          draw();
+        });
+      }
+      container.querySelectorAll(".rust-chk-cell").forEach((td) => {
+        td.addEventListener("click", (ev) => ev.stopPropagation());
+      });
+      container.querySelectorAll(".rust-bulk-chk").forEach((chk) => {
+        chk.addEventListener("change", (ev) => {
+          ev.stopPropagation();
+          const idx = parseInt(chk.getAttribute("data-bulk-idx"), 10);
+          if (chk.checked) selectedIdx.add(idx);
+          else selectedIdx.delete(idx);
+          draw();
+        });
+      });
+      const btnClr = container.querySelector("#btn_bulk_clear");
+      if (btnClr) {
+        btnClr.addEventListener("click", () => {
+          selectedIdx.clear();
+          draw();
+        });
+      }
+      const btnVal = container.querySelector("#btn_bulk_validar_ok");
+      if (btnVal) {
+        btnVal.addEventListener("click", async () => {
+          const picked = [...selectedIdx].map((idx) => rawItems[idx]).filter(Boolean);
+          const entries = bulkValidate.getEntries(picked) || [];
+          const byTipo = new Map();
+          entries.forEach(({ tipo, rowIds }) => {
+            if (!tipo || !rowIds?.length) return;
+            if (!byTipo.has(tipo)) byTipo.set(tipo, new Set());
+            const s = byTipo.get(tipo);
+            rowIds.forEach((id) => { if (id) s.add(id); });
+          });
+          if (byTipo.size === 0) return;
+          btnVal.disabled = true;
+          btnVal.textContent = "Validando...";
+          try {
+            let totalPts = 0;
+            for (const [tipo, idSet] of byTipo.entries()) {
+              const ids = [...idSet];
+              if (ids.length) {
+                const n = await invoke("validar_como_correcto", { rowIds: ids, tipoValidacion: tipo });
+                totalPts += Number(n || 0);
+              }
+            }
+            selectedIdx.clear();
+            toast(`✓ ${totalPts} punto(s) marcados como Validado correcto.`, "success");
+            await renderActiveTab();
+          } catch (err) {
+            toast("Error en validación múltiple: " + err, "error");
+            btnVal.disabled = false;
+            btnVal.textContent = `✓ Marcar como correcto (${selectedIdx.size})`;
+          }
+        });
+      }
+    }
 
     container.querySelectorAll("thead th[data-sort-col]").forEach((th) => {
       th.addEventListener("click", () => {
@@ -840,6 +942,7 @@ async function renderAuditoriaDetallada() {
         detalle: g.detalle,
         org_por_planta: promOrg,
         _ptos_txt: ptosSorted.map((p) => `P${p}`).join(", "),
+        _all_row_ids: g._rows.map((rr) => rr.row_id).filter(Boolean),
       };
     });
   };
@@ -1012,6 +1115,13 @@ async function renderAuditoriaDetallada() {
         ]),
         rawItems: digFiltered,
         onRowClick: (r) => openTendenciaModal(r.modulo, r.turno, r.valvula, esFlores, r.row_id, "Digitación", "fase2", r),
+        bulkValidate: {
+          getEntries: (picked) =>
+            picked.map((r) => ({
+              tipo: "Digitación",
+              rowIds: r._all_row_ids?.length ? r._all_row_ids : [r.row_id],
+            })),
+        },
       });
     } else if (STATE.valSubF2 === "mala_eval") {
       renderGenericTable(slot, {
@@ -1024,6 +1134,9 @@ async function renderAuditoriaDetallada() {
         ]),
         rawItems: f2.mala_eval,
         onRowClick: (r) => openTendenciaModal(r.modulo, r.turno, r.valvula, esFlores, r.row_ids[0], "Mala Evaluación", "fase2", r),
+        bulkValidate: {
+          getEntries: (picked) => picked.map((r) => ({ tipo: "Mala Evaluación", rowIds: r.row_ids || [] })),
+        },
       });
     } else if (STATE.valSubF2 === "plantas_totales") {
       renderGenericTable(slot, {
@@ -1037,6 +1150,9 @@ async function renderAuditoriaDetallada() {
         ]),
         rawItems: plantasList,
         onRowClick: (r) => openTendenciaModal(r.modulo, r.turno, r.valvula, false, r.row_id, "Plantas Totales", "fase2", r),
+        bulkValidate: {
+          getEntries: (picked) => picked.map((r) => ({ tipo: "Plantas Totales", rowIds: [r.row_id] })),
+        },
       });
     } else if (STATE.valSubF2 === "cosechables") {
       renderGenericTable(slot, {
@@ -1048,6 +1164,10 @@ async function renderAuditoriaDetallada() {
         ]),
         rawItems: cosechList,
         onRowClick: (r) => openTendenciaModal(r.modulo, r.turno, r.valvula, false, r.row_id, "Bayas Cosechables No Programadas", "fase2", r),
+        bulkValidate: {
+          getEntries: (picked) =>
+            picked.map((r) => ({ tipo: "Bayas Cosechables No Programadas", rowIds: [r.row_id] })),
+        },
       });
     } else if (STATE.valSubF2 === "concurrencia") {
       renderGenericTable(slot, {
@@ -1060,6 +1180,10 @@ async function renderAuditoriaDetallada() {
         ]),
         rawItems: concList,
         onRowClick: (r) => openTendenciaModal(r.first_modulo, r.first_turno, r.first_valvula, esFlores, r.first_row_id, "Concurrencia de Datos", "fase2", r),
+        bulkValidate: {
+          getEntries: (picked) =>
+            picked.map((r) => ({ tipo: "Concurrencia de Datos", rowIds: r.row_ids || [r.first_row_id] })),
+        },
       });
     } else {
       renderGenericTable(slot, {
@@ -1355,6 +1479,22 @@ async function renderAuditoriaDetallada() {
         r.cat === "Concurrencia de Datos"
           ? openTendenciaModal(r.origRow.first_modulo, r.origRow.first_turno, r.origRow.first_valvula, r.esFlores, r.origRow.first_row_id, r.cat, "fase2", r.origRow)
           : openTendenciaModal(r.modulo, r.turno, r.valvula, r.esFlores, r.row_id, r.cat, "fase2", r.origRow),
+      bulkValidate: {
+        canSelect: (r) => r.cat !== "Duplicidad",
+        getEntries: (picked) =>
+          picked
+            .filter((r) => r.cat !== "Duplicidad")
+            .map((r) => {
+              const o = r.origRow || {};
+              const rowIds =
+                r.cat === "Digitación"
+                  ? o._all_row_ids?.length ? o._all_row_ids : [r.row_id]
+                  : r.cat === "Mala Evaluación" || r.cat === "Concurrencia de Datos"
+                  ? o.row_ids?.length ? o.row_ids : [r.row_id]
+                  : [r.row_id];
+              return { tipo: r.cat, rowIds };
+            }),
+      },
     });
   }
 }
