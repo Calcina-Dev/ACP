@@ -456,3 +456,16 @@ pub struct RegistroBorradoRow {
     pub sincronizado_excel: bool,
     pub registro: ConteoBdRow,
 }
+
+/// Rango min/max de plantas por línea del Censo Final 2026 (excluyendo Hoyos) por (Módulo, Turno, Válvula, Variedad).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CensoPlantaRango {
+    pub modulo: String,
+    pub turno: i32,
+    pub valvula: i32,
+    pub variedad_clave: String,
+    pub variedad: String,
+    pub min_plantas: f64,
+    pub max_plantas: f64,
+    pub n_lineas: usize,
+}

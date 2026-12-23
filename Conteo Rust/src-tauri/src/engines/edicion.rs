@@ -243,6 +243,12 @@ pub fn editar_fila_bd(state: &mut AppState, patch: RowPatch) -> Result<ConteoBdR
         row_new.dni.as_deref().unwrap_or(""),
         &cat,
     );
+    let es_plantas_cat = cat.to_lowercase().contains("plantas total");
+    let fmt_plantas = |r: &ConteoBdRow| -> String {
+        let pp = r.plantas_productivas.unwrap_or(0.0);
+        let pnp = r.plantas_no_productivas.unwrap_or(0.0);
+        format!("Prod: {:.0} | No Prod: {:.0} | Total: {:.0}", pp, pnp, pp + pnp)
+    };
     let val_orig = if cambio_ubicacion {
         format!(
             "M{}-T{}-V{} P{} ({}) | {}",
@@ -253,6 +259,8 @@ pub fn editar_fila_bd(state: &mut AppState, patch: RowPatch) -> Result<ConteoBdR
             old_snap.variedad.as_deref().unwrap_or(""),
             val_orig_org
         )
+    } else if es_plantas_cat {
+        fmt_plantas(&old_snap)
     } else {
         val_orig_org
     };
@@ -266,6 +274,8 @@ pub fn editar_fila_bd(state: &mut AppState, patch: RowPatch) -> Result<ConteoBdR
             row_new.variedad.as_deref().unwrap_or(""),
             resumir_organos(&row_new)
         )
+    } else if es_plantas_cat {
+        fmt_plantas(&row_new)
     } else {
         resumir_organos(&row_new)
     };
@@ -779,10 +789,10 @@ pub fn consolidar_lote(
         });
     }
 
-    // 2C. Errores originales Fase 2 del lote (Digitación, Mala Evaluación, Duplicidad)
+    // 2C. Errores originales Fase 2 del lote (Digitación, Mala Evaluación, Duplicidad, Plantas Totales)
     for es_fl in [true, false] {
         let base = state.get_baseline(es_fl);
-        let f2 = calcular_auditoria_f2_con_baseline(&lote, &state.bd_hist, &prog_sem, es_fl, 30.0, &base);
+        let f2 = calcular_auditoria_f2_con_baseline(&lote, &state.bd_hist, &prog_sem, es_fl, 30.0, &base, &state.censo_plantas);
         let lab_str = if es_fl { "Conteo de Flores" } else { "Conteo de Fases" };
         let sem_n = sem_lote.unwrap_or(0);
         for d in f2.digitacion {
@@ -852,6 +862,30 @@ pub fn consolidar_lote(
                 severidad: dup.severidad,
                 detalle_error_original: dup.dictamen,
                 valores_originales: format!("Total: {:.0} ({} repeticiones)", dup.total_organos, dup.repeticiones),
+                valores_corregidos: String::new(),
+                observacion_datos: String::new(),
+                estado_error: "Detectado originalmente".to_string(),
+            });
+        }
+        for pt in f2.plantas_totales {
+            err_lote.push(RegistroErrorRow {
+                id_error: generar_id_error_unico(sem_n, &pt.modulo, pt.turno, pt.valvula, pt.punto, lab_str, &pt.dni, "Plantas Totales"),
+                fecha_hora_registro: ts.clone(),
+                semana_num: Some(sem_n),
+                semana: pt.semana,
+                fecha: pt.fecha,
+                dni: pt.dni,
+                nombres: pt.nombres,
+                modulo: pt.modulo,
+                turno: Some(pt.turno),
+                valvula: Some(pt.valvula),
+                variedad: pt.variedad,
+                punto: Some(pt.punto),
+                labor: lab_str.to_string(),
+                categoria_error: "Plantas Totales".to_string(),
+                severidad: pt.severidad,
+                detalle_error_original: pt.detalle,
+                valores_originales: format!("Prod: {:.0} | No Prod: {:.0} | Total: {:.0} (Censo {:.0}–{:.0})", pt.plantas_productivas, pt.plantas_no_productivas, pt.suma_plantas, pt.min_censo, pt.max_censo),
                 valores_corregidos: String::new(),
                 observacion_datos: String::new(),
                 estado_error: "Detectado originalmente".to_string(),

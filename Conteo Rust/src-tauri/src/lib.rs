@@ -414,6 +414,7 @@ fn get_auditoria_f2(
         es_flores,
         umbral,
         &baseline,
+        &st.censo_plantas,
     ))
 }
 
@@ -451,8 +452,8 @@ fn get_evaluadores(
     let f1 = calcular_validacion_f1(&datos, &prog, &st.prog_bundle.data, &filters, &st.kmz_valvulas, &st.master_dni);
     let base_fl = st.get_baseline(true);
     let base_fa = st.get_baseline(false);
-    let f2_fl = calcular_auditoria_f2_con_baseline(&datos, &st.bd_hist, &prog, true, umbral, &base_fl);
-    let f2_fa = calcular_auditoria_f2_con_baseline(&datos, &st.bd_hist, &prog, false, umbral, &base_fa);
+    let f2_fl = calcular_auditoria_f2_con_baseline(&datos, &st.bd_hist, &prog, true, umbral, &base_fl, &st.censo_plantas);
+    let f2_fa = calcular_auditoria_f2_con_baseline(&datos, &st.bd_hist, &prog, false, umbral, &base_fa, &st.censo_plantas);
 
     let mut dig = f2_fl.digitacion;
     dig.extend(f2_fa.digitacion);
@@ -460,6 +461,7 @@ fn get_evaluadores(
     mala.extend(f2_fa.mala_eval);
     let mut dup = f2_fl.duplicidad;
     dup.extend(f2_fa.duplicidad);
+    let plantas_tot = f2_fa.plantas_totales;
 
     Ok(calcular_evaluadores(
         &datos,
@@ -467,6 +469,7 @@ fn get_evaluadores(
         &dig,
         &mala,
         &dup,
+        &plantas_tot,
         &f1.fuera_fecha,
         &st.registro_errores,
         filters.semana,
@@ -1116,8 +1119,8 @@ fn exportar_reporte_evaluadores_xlsx(
     let f1 = calcular_validacion_f1(&datos, &prog, &st.prog_bundle.data, &filters, &st.kmz_valvulas, &st.master_dni);
     let base_fl = st.get_baseline(true);
     let base_fa = st.get_baseline(false);
-    let f2_fl = calcular_auditoria_f2_con_baseline(&datos, &st.bd_hist, &prog, true, umbral, &base_fl);
-    let f2_fa = calcular_auditoria_f2_con_baseline(&datos, &st.bd_hist, &prog, false, umbral, &base_fa);
+    let f2_fl = calcular_auditoria_f2_con_baseline(&datos, &st.bd_hist, &prog, true, umbral, &base_fl, &st.censo_plantas);
+    let f2_fa = calcular_auditoria_f2_con_baseline(&datos, &st.bd_hist, &prog, false, umbral, &base_fa, &st.censo_plantas);
 
     let mut dig = f2_fl.digitacion;
     dig.extend(f2_fa.digitacion);
@@ -1125,6 +1128,7 @@ fn exportar_reporte_evaluadores_xlsx(
     mala.extend(f2_fa.mala_eval);
     let mut dup = f2_fl.duplicidad;
     dup.extend(f2_fa.duplicidad);
+    let plantas_tot = f2_fa.plantas_totales;
 
     let ev = calcular_evaluadores(
         &datos,
@@ -1132,6 +1136,7 @@ fn exportar_reporte_evaluadores_xlsx(
         &dig,
         &mala,
         &dup,
+        &plantas_tot,
         &f1.fuera_fecha,
         &st.registro_errores,
         filters.semana,
@@ -1154,7 +1159,7 @@ fn exportar_reporte_evaluadores_xlsx(
 
     let h_cons: Vec<String> = vec![
         "DNI", "Evaluador", "Módulos", "Ptos Evaluados", "Total Órganos",
-        "Error Digitación", "Mala Evaluación", "Duplicidad", "Fuera de Fecha",
+        "Error Digitación", "Mala Evaluación", "Duplicidad", "Plantas Totales", "Fuera de Fecha",
         "Ubicación / Envío", "Total Errores", "Tasa Error %", "Estado",
     ]
     .into_iter()
@@ -1173,6 +1178,7 @@ fn exportar_reporte_evaluadores_xlsx(
                 serde_json::json!(r.err_digitacion),
                 serde_json::json!(r.err_mala_eval),
                 serde_json::json!(r.err_duplicidad),
+                serde_json::json!(r.err_plantas_totales),
                 serde_json::json!(r.err_fuera_fecha),
                 serde_json::json!(r.err_ubicacion),
                 serde_json::json!(r.total_errores),
@@ -1238,6 +1244,8 @@ fn exportar_reporte_evaluadores_xlsx(
             "MALA"
         } else if low.contains("duplic") {
             "DUP"
+        } else if low.contains("plantas total") || low.contains("censo") {
+            "PT"
         } else if low.contains("fuera") {
             "FF"
         } else {
@@ -1247,18 +1255,19 @@ fn exportar_reporte_evaluadores_xlsx(
     let mut seen_det: HashSet<String> = HashSet::new();
     for r in &det_limpio {
         let b = cat_bucket(&r.categoria_error);
-        let pto_k = if matches!(b, "DIG" | "DUP") { r.punto.unwrap_or(0) } else { 0 };
-        if b == "DUP" {
+        let pto_k = if matches!(b, "DIG" | "DUP" | "PT") { r.punto.unwrap_or(0) } else { 0 };
+        if b == "DUP" || b == "PT" {
             let vk = crate::norm::normalizar_variedad_clave(&r.variedad);
             seen_det.insert(format!(
-                "{}|{}|{}|{}|{}|{}|{}|DUP",
+                "{}|{}|{}|{}|{}|{}|{}|{}",
                 r.dni.trim(),
                 r.modulo.trim(),
                 r.turno.unwrap_or(0),
                 r.valvula.unwrap_or(0),
                 vk,
                 pto_k,
-                lab_k(&r.labor)
+                lab_k(&r.labor),
+                b
             ));
         } else {
             seen_det.insert(format!(
@@ -1354,6 +1363,34 @@ fn exportar_reporte_evaluadores_xlsx(
                 severidad: d.severidad.clone(),
                 detalle_error_original: d.dictamen.clone(),
                 valores_originales: format!("Total: {:.0} ({} repeticiones)", d.total_organos, d.repeticiones),
+                valores_corregidos: "Pendiente de revisión".to_string(),
+                observacion_datos: String::new(),
+                estado_error: "Pendiente de revisión (activo)".to_string(),
+            });
+        }
+    }
+    for pt in &plantas_tot {
+        let vk = crate::norm::normalizar_variedad_clave(&pt.variedad);
+        let k = format!("{}|{}|{}|{}|{}|{}|{}|PT", pt.dni.trim(), pt.modulo.trim(), pt.turno, pt.valvula, vk, pt.punto, lab_k(&pt.labor));
+        if seen_det.insert(k) {
+            det_limpio.push(crate::models::RegistroErrorRow {
+                id_error: String::new(),
+                fecha_hora_registro: ts_now.clone(),
+                semana_num: filters.semana,
+                semana: pt.semana.clone(),
+                fecha: pt.fecha.clone(),
+                dni: pt.dni.clone(),
+                nombres: pt.nombres.clone(),
+                modulo: pt.modulo.clone(),
+                turno: Some(pt.turno),
+                valvula: Some(pt.valvula),
+                variedad: pt.variedad.clone(),
+                punto: Some(pt.punto),
+                labor: pt.labor.clone(),
+                categoria_error: "Plantas Totales".to_string(),
+                severidad: pt.severidad.clone(),
+                detalle_error_original: pt.detalle.clone(),
+                valores_originales: format!("Prod: {:.0} | No Prod: {:.0} | Total: {:.0} (Censo {:.0}–{:.0})", pt.plantas_productivas, pt.plantas_no_productivas, pt.suma_plantas, pt.min_censo, pt.max_censo),
                 valores_corregidos: "Pendiente de revisión".to_string(),
                 observacion_datos: String::new(),
                 estado_error: "Pendiente de revisión (activo)".to_string(),
@@ -1686,8 +1723,8 @@ mod integration_tests {
         let f1 = calcular_validacion_f1(&datos, &prog, &st.prog_bundle.data, &filters, &st.kmz_valvulas, &st.master_dni);
         let base_fl = st.get_baseline(true);
         let base_fa = st.get_baseline(false);
-        let f2_fl = calcular_auditoria_f2_con_baseline(&datos, &st.bd_hist, &prog, true, 30.0, &base_fl);
-        let f2_fa = calcular_auditoria_f2_con_baseline(&datos, &st.bd_hist, &prog, false, 30.0, &base_fa);
+        let f2_fl = calcular_auditoria_f2_con_baseline(&datos, &st.bd_hist, &prog, true, 30.0, &base_fl, &st.censo_plantas);
+        let f2_fa = calcular_auditoria_f2_con_baseline(&datos, &st.bd_hist, &prog, false, 30.0, &base_fa, &st.censo_plantas);
         let mapa = calcular_mapa_payload(
             &datos,
             &prog,

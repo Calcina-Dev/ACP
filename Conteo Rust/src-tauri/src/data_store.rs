@@ -15,9 +15,9 @@ use crate::config::{load_app_config, AppConfig};
 use crate::engines::auditoria_f2::{calcular_baseline_dispersion_2026, UmbralEmpiricoRow};
 use crate::io::prog_color_parser::leer_master_dni_desde_xlsx;
 use crate::models::{
-    BootPayload, ConteoBdRow, DniInfo, FilterOptionsPayload, LoteInfo, MasterFilters,
-    ProgramacionRow, ProgramacionesBundle, RegistroBorradoRow, RegistroErrorRow, TrabajadorOption,
-    ValvulaCatalogo,
+    BootPayload, CensoPlantaRango, ConteoBdRow, DniInfo, FilterOptionsPayload, LoteInfo,
+    MasterFilters, ProgramacionRow, ProgramacionesBundle, RegistroBorradoRow, RegistroErrorRow,
+    TrabajadorOption, ValvulaCatalogo,
 };
 use crate::norm::{
     generar_clave_conteo_bd, homologar_codigo_mapa_acp, map_dia_a_num, modulo_sort_key,
@@ -96,6 +96,7 @@ pub struct AppState {
     pub papelera_borrados: Vec<RegistroBorradoRow>,
     pub catalogo_valvulas: Vec<ValvulaCatalogo>,
     pub kmz_valvulas: HashMap<String, HashSet<String>>,
+    pub censo_plantas: HashMap<(String, i32, i32, String), CensoPlantaRango>,
     pub master_dni: HashMap<String, DniInfo>,
     pub cambios_sin_volcar: usize,
     pub bd_prod_ref: Option<Vec<ConteoBdRow>>,
@@ -133,6 +134,7 @@ impl AppState {
             papelera_borrados: Vec::new(),
             catalogo_valvulas: Vec::new(),
             kmz_valvulas: HashMap::new(),
+            censo_plantas: HashMap::new(),
             master_dni: HashMap::new(),
             cambios_sin_volcar: 0,
             bd_prod_ref: None,
@@ -175,6 +177,7 @@ impl AppState {
         self.catalogo_valvulas =
             load_json_gz(&self.data_dir.join("valvulas_normalizadas.json.gz")).unwrap_or_default();
         self.kmz_valvulas = Self::load_kmz_catalog(&self.data_dir, &self.catalogo_valvulas);
+        self.censo_plantas = Self::load_censo_plantas(&self.data_dir);
         let prog_od_path = self.data_dir.join("PROGRAMACIONES_SEMANA_ACTUAL.xlsx");
         let mut dni_map = leer_master_dni_desde_xlsx(&prog_od_path);
         // Paridad Conteo R (`app.R:3971-3984`): completar nombres faltantes desde `bd_hist`
@@ -205,6 +208,53 @@ impl AppState {
         self.master_dni = dni_map;
         self.bd_prod_ref = None;
         self.invalidate_baselines();
+    }
+
+    fn load_censo_plantas(
+        data_dir: &Path,
+    ) -> HashMap<(String, i32, i32, String), CensoPlantaRango> {
+        let mut candidates: Vec<PathBuf> = vec![
+            data_dir.join("censo_plantas_rango.json.gz"),
+            PathBuf::from(r"D:\ACP\Conteo Rust\data\censo_plantas_rango.json.gz"),
+            PathBuf::from(r"G:\Unidades compartidas\Compartido Proyecciones\3.- Arándano\Proyectos R\estado_apps\censo_plantas_rango.json.gz"),
+        ];
+        if let Some(up) = std::env::var_os("USERPROFILE") {
+            let p = PathBuf::from(up)
+                .join(r"OneDrive - AGRICOLA CERRO PRIETO S.A\Proyecciones Agrícolas ACP - General\3.- Arándano\Proyectos R\estado_apps\censo_plantas_rango.json.gz");
+            candidates.push(p);
+        }
+        // Elegir el archivo más reciente entre los candidatos existentes
+        let best = candidates
+            .into_iter()
+            .filter(|p| p.is_file())
+            .max_by_key(|p| {
+                fs::metadata(p)
+                    .and_then(|m| m.modified())
+                    .unwrap_or(std::time::SystemTime::UNIX_EPOCH)
+            });
+
+        let rows: Vec<CensoPlantaRango> = best
+            .as_deref()
+            .and_then(|p| load_json_gz::<Vec<CensoPlantaRango>>(p).ok())
+            .filter(|v| !v.is_empty())
+            .unwrap_or_else(|| {
+                // Fallback embebido dentro del ejecutable para usuarios sin OneDrive ni Red G:
+                static EMBEDDED: &[u8] = include_bytes!("../assets/censo_plantas_rango.json.gz");
+                let gz = GzDecoder::new(EMBEDDED);
+                serde_json::from_reader(gz).unwrap_or_default()
+            });
+
+        let mut map = HashMap::with_capacity(rows.len());
+        for r in rows {
+            let k = (
+                crate::norm::normalizar_modulo_acp(&r.modulo, Some(r.turno)),
+                r.turno,
+                r.valvula,
+                crate::norm::normalizar_variedad_clave(&r.variedad_clave),
+            );
+            map.insert(k, r);
+        }
+        map
     }
 
     fn load_kmz_catalog(

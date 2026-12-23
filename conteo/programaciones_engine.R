@@ -53,14 +53,13 @@ GOOGLE_DOMINIO_PERMITIDO <- "acpagro.com"
 ONEDRIVE_PROG_SHARE_URL    <- "https://1drv.ms/x/c/4f15292e096846ac/IQDAEAynv_YnQKz_lzkK1kqMAfF9K8lv15zZIiGvWQ4KkqY?e=E67uFw"
 ONEDRIVE_PROG_DOWNLOAD_URL <- "https://onedrive.live.com/personal/4f15292e096846ac/_layouts/15/download.aspx?UniqueId=a70c10c0-f6bf-4027-acff-97390ad64a8c"
 
-# Rutas relativas portables (compatibles con local y shinyapps.io)
+# Rutas relativas portables (compatibles con local, cron desde System32 y shinyapps.io)
 resolver_ruta_local <- function(nombre_archivo) {
-  if (file.exists(nombre_archivo)) return(nombre_archivo)
-  ruta_conteo <- file.path("d:/ACP/conteo", nombre_archivo)
   if (dir.exists("d:/ACP/conteo") && !grepl("^/", getwd())) {
-    if (normalizePath(getwd(), winslash = "/", mustWork = FALSE) == "d:/ACP/conteo") {
+    if (tolower(normalizePath(getwd(), winslash = "/", mustWork = FALSE)) == "d:/acp/conteo") {
       return(nombre_archivo)
     }
+    return(file.path("d:/ACP/conteo", nombre_archivo))
   }
   nombre_archivo
 }

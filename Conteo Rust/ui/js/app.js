@@ -849,7 +849,7 @@ async function renderAuditoriaDetallada() {
   const digFlGrp = agruparDigPorValvula(f2FlAll.digitacion);
   const digFaGrp = agruparDigPorValvula(f2FaAll.digitacion);
   const nErrFl = digFlGrp.length + f2FlAll.mala_eval.length + f2FlAll.duplicidad.length;
-  const nErrFa = digFaGrp.length + f2FaAll.mala_eval.length + f2FaAll.duplicidad.length;
+  const nErrFa = digFaGrp.length + f2FaAll.mala_eval.length + f2FaAll.duplicidad.length + (f2FaAll.plantas_totales?.length || 0);
   const bFl = document.getElementById("badge_f2_flores");
   const bFa = document.getElementById("badge_f2_fases");
   const bRes = document.getElementById("badge_f2_resumen");
@@ -868,11 +868,16 @@ async function renderAuditoriaDetallada() {
     renderKpis(kpisAdj);
     STATE.lastUmbrales = f2.umbrales_dispersion || [];
 
+    if (esFlores && STATE.valSubF2 === "plantas_totales") {
+      STATE.valSubF2 = "digitacion";
+    }
+    const plantasList = f2.plantas_totales || [];
     subbar.innerHTML = `<div class="rust-subtabs">
       <button class="rust-subtab-btn ${STATE.valSubF2 === "datos" ? "is-active" : ""}" data-f2="datos">Datos (BD)</button>
       <button class="rust-subtab-btn ${STATE.valSubF2 === "digitacion" ? "is-active" : ""}" data-f2="digitacion">Error de Digitación <span class="rust-subtab-count">${digGrp.length}</span></button>
       <button class="rust-subtab-btn ${STATE.valSubF2 === "mala_eval" ? "is-active" : ""}" data-f2="mala_eval">Mala Evaluación <span class="rust-subtab-count">${f2.mala_eval.length}</span></button>
       <button class="rust-subtab-btn ${STATE.valSubF2 === "duplicidad" ? "is-active" : ""}" data-f2="duplicidad">Duplicidad <span class="rust-subtab-count">${f2.duplicidad.length}</span></button>
+      ${!esFlores ? `<button class="rust-subtab-btn ${STATE.valSubF2 === "plantas_totales" ? "is-active" : ""}" data-f2="plantas_totales">Plantas Totales <span class="rust-subtab-count">${plantasList.length}</span></button>` : ""}
       <button id="btn_show_umbrales" class="rust-btn-sm" style="margin-left:auto;">Umbrales 2026 (P50–P95)</button>
     </div>`;
 
@@ -917,6 +922,19 @@ async function renderAuditoriaDetallada() {
         ]),
         rawItems: f2.mala_eval,
         onRowClick: (r) => openTendenciaModal(r.modulo, r.turno, r.valvula, esFlores, r.row_ids[0], "Mala Evaluación", "fase2", r),
+      });
+    } else if (STATE.valSubF2 === "plantas_totales") {
+      renderGenericTable(slot, {
+        exportName: "f2_fases_plantas_totales",
+        headers: ["Semana", "Fecha", "Mód", "Tur", "Válv", "Variedad", "Pto", "DNI", "Evaluador", "Pl. Prod.", "Pl. No Prod.", "Total Pl.", "Rango Censo", "Dif.", "Severidad", "Detalle"],
+        rows: plantasList.map((r) => [
+          r.semana, r.fecha, r.modulo, r.turno, r.valvula, r.variedad, `P${r.punto}`, r.dni, r.nombres,
+          r.plantas_productivas, r.plantas_no_productivas, r.suma_plantas,
+          `${r.min_censo} – ${r.max_censo}`, `${r.desviacion > 0 ? "+" : ""}${r.desviacion}`,
+          { __html: sevPill(r.severidad) }, r.detalle,
+        ]),
+        rawItems: plantasList,
+        onRowClick: (r) => openTendenciaModal(r.modulo, r.turno, r.valvula, false, r.row_id, "Plantas Totales", "fase2", r),
       });
     } else {
       renderGenericTable(slot, {
@@ -978,10 +996,10 @@ async function renderAuditoriaDetallada() {
     if (STATE.valSubEv === "resumen") {
       renderGenericTable(slot, {
         exportName: "evaluadores_consolidado",
-        headers: ["DNI", "Evaluador", "Módulos", "Ptos Eval.", "Tot. Órganos", "Dig.", "Mala Eval.", "Dup.", "Fuera Fecha", "Ubic./Envío", "Total Err.", "Tasa%", "Estado"],
+        headers: ["DNI", "Evaluador", "Módulos", "Ptos Eval.", "Tot. Órganos", "Dig.", "Mala Eval.", "Dup.", "Pl. Tot.", "Fuera Fecha", "Ubic./Envío", "Total Err.", "Tasa%", "Estado"],
         rows: ev.resumen.map((r) => [
           r.dni, r.evaluador, r.modulos, r.puntos_evaluados, r.total_organos, r.err_digitacion,
-          r.err_mala_eval, r.err_duplicidad, r.err_fuera_fecha, r.err_ubicacion ?? 0,
+          r.err_mala_eval, r.err_duplicidad, r.err_plantas_totales ?? 0, r.err_fuera_fecha, r.err_ubicacion ?? 0,
           r.total_errores, `${r.tasa_error_pct}%`, { __html: sevPill(r.estado) },
         ]),
       });
@@ -1108,6 +1126,24 @@ async function renderAuditoriaDetallada() {
           origRow: r,
         })
       );
+      (f2.plantas_totales || []).forEach((r) =>
+        allRows.push({
+          lab,
+          cat: "Plantas Totales",
+          fecha: r.fecha,
+          modulo: r.modulo,
+          turno: r.turno,
+          valvula: r.valvula,
+          punto: `P${r.punto}`,
+          dni: r.dni,
+          nombres: r.nombres,
+          sev: r.severidad,
+          detalle: r.detalle,
+          row_id: r.row_id,
+          esFlores: false,
+          origRow: r,
+        })
+      );
     };
     if (STATE.resumenF2Filtro !== "fases") pushF2(f2Fl, "Conteo de Flores");
     if (STATE.resumenF2Filtro !== "flores") pushF2(f2Fa, "Conteo de Fases");
@@ -1115,11 +1151,13 @@ async function renderAuditoriaDetallada() {
     const nDig = allRows.filter((x) => x.cat === "Digitación").length;
     const nMala = allRows.filter((x) => x.cat === "Mala Evaluación").length;
     const nDup = allRows.filter((x) => x.cat === "Duplicidad").length;
+    const nPt = allRows.filter((x) => x.cat === "Plantas Totales").length;
     renderKpis([
       { label: "Total Errores F2", value: String(allRows.length), sub: "En filtro activo", tone: allRows.length ? "danger" : "success" },
       { label: "Digitación", value: String(nDig), sub: "Dispersión / formato", tone: nDig ? "danger" : "success" },
       { label: "Mala Evaluación", value: String(nMala), sub: "Exceso vs pares", tone: nMala ? "warn" : "success" },
       { label: "Duplicidad", value: String(nDup), sub: "Matriz 4 reglas ACP", tone: nDup ? "warn" : "success" },
+      { label: "Plantas Totales", value: String(nPt), sub: "Fuera de rango Censo 2026", tone: nPt ? "danger" : "success" },
     ]);
 
     subbar.innerHTML = `<div class="rust-subtabs">
@@ -1854,6 +1892,7 @@ async function openTendenciaModal(modulo, turno, valvula, esFlores, focusRowId, 
   const isDigModal = !isFase1Modal && categoriaError === "Digitación";
   const isMalaModal = !isFase1Modal && categoriaError === "Mala Evaluación";
   const isDupModal = !isFase1Modal && categoriaError === "Duplicidad";
+  const isPlantasModal = !isFase1Modal && categoriaError === "Plantas Totales";
 
   const isDetalleDatos = isFase1Modal && categoriaError === "Detalle Datos";
 
@@ -1875,6 +1914,8 @@ async function openTendenciaModal(modulo, turno, valvula, esFlores, focusRowId, 
       ? "Mala Evaluación"
       : isDupModal
       ? "Duplicidad"
+      : isPlantasModal
+      ? "Plantas Totales (Censo)"
       : "Tendencia Histórica";
     const labCls = esFlores ? "is-flores" : "is-fases";
     titleEl.innerHTML = `
@@ -2175,13 +2216,13 @@ async function openTendenciaModal(modulo, turno, valvula, esFlores, focusRowId, 
 
     const isReadOnlySummary =
       isFase1Modal && ["Eval. No Asignado", "Fuera de Fecha", "Detalle Datos"].includes(categoriaError || "");
-    // Paridad Conteo R: Digitación y Mala Evaluación no eliminan registros; Duplicidad / F1 Sobrante sí permiten eliminar
-    const allowDeleteInModal = !isReadOnlySummary && !isDigModal && !isMalaModal;
+    // Paridad Conteo R: Digitación, Mala Evaluación y Plantas Totales no eliminan registros; Duplicidad / F1 Sobrante sí permiten eliminar
+    const allowDeleteInModal = !isReadOnlySummary && !isDigModal && !isMalaModal && !isPlantasModal;
     const saveBtn = document.getElementById("btn_modal_save");
 
     delBtn.style.display = allowDeleteInModal ? "" : "none";
     if (saveBtn) saveBtn.style.display = isReadOnlySummary ? "none" : "";
-    if (valOkBtn) valOkBtn.style.display = isDigModal || isMalaModal ? "" : "none";
+    if (valOkBtn) valOkBtn.style.display = isDigModal || isMalaModal || isPlantasModal ? "" : "none";
     const numField = (id, lbl, val) =>
       `<div class="rust-field"><label>${lbl}</label><input id="ed_${id}" type="number" step="1" value="${val ?? 0}" /></div>`;
 
@@ -2648,6 +2689,47 @@ async function openTendenciaModal(modulo, turno, valvula, esFlores, focusRowId, 
               <span class="dig-modal-kpi-sub">${esc(ctxRow.nombres)}</span>
             </div>
           </div>`;
+      } else if (isPlantasModal && ctxRow) {
+        const sc = sevClsOf(ctxRow.severidad);
+        const ppCur = Number(row["Plantas Productivas"] ?? ctxRow.plantas_productivas ?? 0);
+        const pnpCur = Number(row["Plantas No Productivas"] ?? ctxRow.plantas_no_productivas ?? 0);
+        const sumaCur = ppCur + pnpCur;
+        const fueraCur = sumaCur < ctxRow.min_censo || sumaCur > ctxRow.max_censo;
+        bannerHtml = `
+          <div class="dig-modal-banner ${sc}">
+            <div class="dig-modal-banner-left">
+              <span class="dig-modal-banner-dot ${sc}"></span>
+              <div>
+                <div class="dig-modal-banner-title">${esc(ctxRow.detalle)}</div>
+                <div class="dig-modal-banner-sub">Edita <b>Plantas Prod.</b> y <b>Plantas No Prod.</b> para que su suma quede dentro del rango del Censo 2026 (${ctxRow.n_lineas || "—"} líneas censadas)</div>
+              </div>
+            </div>
+            <span class="dig-modal-sev-badge ${sc}">${esc(ctxRow.severidad)}</span>
+          </div>`;
+
+        kpisHtml = `
+          <div class="dig-modal-kpis">
+            <div class="dig-modal-kpi ${fueraCur ? "is-alert" : ""}" id="pt_kpi_suma_card">
+              <span class="dig-modal-kpi-lbl">Suma Evaluada (P${row.Punto ?? ctxRow.punto})</span>
+              <span class="dig-modal-kpi-val" id="pt_kpi_suma_val">${sumaCur} pl.</span>
+              <span class="dig-modal-kpi-sub" id="pt_kpi_suma_sub">${fueraCur ? "Fuera del rango Censo" : "Dentro del rango Censo"}</span>
+            </div>
+            <div class="dig-modal-kpi">
+              <span class="dig-modal-kpi-lbl">Rango Censo 2026</span>
+              <span class="dig-modal-kpi-val">${ctxRow.min_censo} – ${ctxRow.max_censo} pl.</span>
+              <span class="dig-modal-kpi-sub">${esc(ctxRow.variedad || payload.variedad || "")} · ${ctxRow.n_lineas || 0} líneas</span>
+            </div>
+            <div class="dig-modal-kpi">
+              <span class="dig-modal-kpi-lbl">Plantas Productivas</span>
+              <span class="dig-modal-kpi-val">${ppCur}</span>
+              <span class="dig-modal-kpi-sub">Valor actual en BD</span>
+            </div>
+            <div class="dig-modal-kpi">
+              <span class="dig-modal-kpi-lbl">Plantas No Productivas</span>
+              <span class="dig-modal-kpi-val">${pnpCur}</span>
+              <span class="dig-modal-kpi-sub">Valor actual en BD</span>
+            </div>
+          </div>`;
       }
 
       // Identificar exactamente qué estadio(s) dispararon el error para resaltar sus celdas, inputs y mostrar tag "Revisar: ..."
@@ -2693,6 +2775,9 @@ async function openTendenciaModal(modulo, turno, valvula, esFlores, focusRowId, 
           });
           if (topStage && topDiff >= (esFlores ? 1.5 : 3.0)) flaggedStages.add(topStage);
         }
+      } else if (isPlantasModal) {
+        flaggedStages.add("Plantas Productivas");
+        flaggedStages.add("Plantas No Productivas");
       }
       const revisarTagsHtml = flaggedStages.size
         ? `<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin:10px 0 6px;">
@@ -2721,6 +2806,7 @@ async function openTendenciaModal(modulo, turno, valvula, esFlores, focusRowId, 
           const isSel = pt.row_id === row.row_id;
           const isObsRow =
             (isDigModal && ctxRow && (pt.row_id === ctxRow.row_id || pt.Punto === ctxRow.punto)) ||
+            (isPlantasModal && ctxRow && pt.row_id === ctxRow.row_id) ||
             (isMalaModal && ctxRow && (ctxRow.row_ids || []).includes(pt.row_id));
           const rowBgStyle = isObsRow
             ? "background:#FEF2F2;box-shadow:inset 3px 0 0 #DC2626;"
@@ -2755,12 +2841,13 @@ async function openTendenciaModal(modulo, turno, valvula, esFlores, focusRowId, 
       const numFieldHi = (id, lbl, val, stageName) => {
         const isRowObs =
           (isDigModal && ctxRow && (row.row_id === ctxRow.row_id || row.Punto === ctxRow.punto)) ||
+          (isPlantasModal && ctxRow && row.row_id === ctxRow.row_id) ||
           (isMalaModal && ctxRow && (ctxRow.row_ids || []).includes(row.row_id));
         const hi = isRowObs && flaggedStages.has(stageName);
         return `<div class="rust-field"><label style="${hi ? "color:#B91C1C;font-weight:700;" : ""}">${lbl}${hi ? " ●" : ""}</label><input id="ed_${id}" type="number" step="1" value="${val ?? 0}" style="${hi ? "border-color:#EF4444;background:#FEF2F2;color:#991B1B;font-weight:700;" : ""}" /></div>`;
       };
 
-      const chartCardHtml = !isDupModal
+      const chartCardHtml = !isDupModal && !isPlantasModal
         ? `<div class="dig-modal-chart-card">
             <div class="dig-modal-chart-toolbar">
               <div class="dig-modal-chart-title" style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
@@ -2884,8 +2971,8 @@ async function openTendenciaModal(modulo, turno, valvula, esFlores, focusRowId, 
                     numFieldHi("crem", "Bayas Cremas", row["Bayas Cremas"], "Bayas Cremas") +
                     numFieldHi("mad", "Bayas Maduras", row["Bayas Maduras"], "Bayas Maduras") +
                     numField("bcos", "Bayas Cosechables", row["Bayas Cosechables"]) +
-                    numField("pprod", "Plantas Prod.", row["Plantas Productivas"]) +
-                    numField("pnoprod", "Plantas No Prod.", row["Plantas No Productivas"])
+                    numFieldHi("pprod", "Plantas Prod.", row["Plantas Productivas"], "Plantas Productivas") +
+                    numFieldHi("pnoprod", "Plantas No Prod.", row["Plantas No Productivas"], "Plantas No Productivas")
               }
               <div class="rust-field" style="grid-column: span 2;">
                 <label>Observación de Auditoría</label>
@@ -2895,7 +2982,7 @@ async function openTendenciaModal(modulo, turno, valvula, esFlores, focusRowId, 
           </div>
         </div>`;
 
-      if (!isDupModal) {
+      if (!isDupModal && !isPlantasModal) {
         drawF2Plot();
         const stSel = document.getElementById("f2_stage_select");
         if (stSel) {
@@ -2904,6 +2991,22 @@ async function openTendenciaModal(modulo, turno, valvula, esFlores, focusRowId, 
             drawF2Plot();
           };
         }
+      }
+      if (isPlantasModal && ctxRow) {
+        const inpPp = document.getElementById("ed_pprod");
+        const inpPnp = document.getElementById("ed_pnoprod");
+        const syncLivePlantas = () => {
+          const s = (Number(inpPp?.value) || 0) + (Number(inpPnp?.value) || 0);
+          const ok = s >= ctxRow.min_censo && s <= ctxRow.max_censo;
+          const card = document.getElementById("pt_kpi_suma_card");
+          const valEl = document.getElementById("pt_kpi_suma_val");
+          const subEl = document.getElementById("pt_kpi_suma_sub");
+          if (valEl) valEl.textContent = `${s} pl.`;
+          if (subEl) subEl.textContent = ok ? "✓ Dentro del rango Censo" : `Fuera de rango [${ctxRow.min_censo} – ${ctxRow.max_censo}]`;
+          if (card) card.classList.toggle("is-alert", !ok);
+        };
+        if (inpPp) inpPp.addEventListener("input", syncLivePlantas);
+        if (inpPnp) inpPnp.addEventListener("input", syncLivePlantas);
       }
 
       ed.querySelectorAll("[data-f2-quick-del]").forEach((btn) => {
@@ -2990,7 +3093,7 @@ function openExportErroresPngModal({ fase, semana, f1, f2Rows, evData }) {
           <thead>
             <tr>
               <th>DNI</th><th>Evaluador</th><th>Mód.</th><th class="is-num">Ptos</th>
-              <th class="is-num">Dig.</th><th class="is-num">Mala</th><th class="is-num">Dup.</th>
+              <th class="is-num">Dig.</th><th class="is-num">Mala</th><th class="is-num">Dup.</th><th class="is-num">Pl.Tot</th>
               <th class="is-num">F. Fecha</th><th class="is-num">Ubic.</th><th class="is-num">Total</th>
               <th class="is-num">Tasa%</th><th>Estado</th>
             </tr>
@@ -3006,6 +3109,7 @@ function openExportErroresPngModal({ fase, semana, f1, f2Rows, evData }) {
                   <td class="is-num">${r.err_digitacion || "·"}</td>
                   <td class="is-num">${r.err_mala_eval || "·"}</td>
                   <td class="is-num">${r.err_duplicidad || "·"}</td>
+                  <td class="is-num">${r.err_plantas_totales || "·"}</td>
                   <td class="is-num">${r.err_fuera_fecha || "·"}</td>
                   <td class="is-num">${r.err_ubicacion || "·"}</td>
                   <td class="is-num"><span style="background:#f4f4f5;border-radius:99px;padding:2px 8px;font-weight:700;">${r.total_errores}</span></td>
@@ -3020,6 +3124,7 @@ function openExportErroresPngModal({ fase, semana, f1, f2Rows, evData }) {
               <td class="is-num">${sumC((r) => r.err_digitacion)}</td>
               <td class="is-num">${sumC((r) => r.err_mala_eval)}</td>
               <td class="is-num">${sumC((r) => r.err_duplicidad)}</td>
+              <td class="is-num">${sumC((r) => r.err_plantas_totales || 0)}</td>
               <td class="is-num">${sumC((r) => r.err_fuera_fecha)}</td>
               <td class="is-num">${sumC((r) => r.err_ubicacion || 0)}</td>
               <td class="is-num">${sumErr}</td>
@@ -3496,6 +3601,9 @@ function openExportErroresPngModal({ fase, semana, f1, f2Rows, evData }) {
         }
         return "Registro duplicado en el mismo punto — verificar cuál corresponde";
       }
+      if (cat === "Plantas Totales") {
+        return s;
+      }
       return s;
     };
 
@@ -3530,6 +3638,7 @@ function openExportErroresPngModal({ fase, semana, f1, f2Rows, evData }) {
     const nDig = allGrouped.filter((x) => x.cat === "Digitación").length;
     const nMala = allGrouped.filter((x) => x.cat === "Mala Evaluación").length;
     const nDup = allGrouped.filter((x) => x.cat === "Duplicidad").length;
+    const nPt = allGrouped.filter((x) => x.cat === "Plantas Totales").length;
     const totValvsF2 = allGrouped.length;
     headerBadgeTxt = `${totValvsF2} ${totValvsF2 === 1 ? "válvula por revisar" : "válvulas por revisar"}`;
     headerDotCol = totValvsF2 > 0 ? "#ef4444" : "#10b981";
@@ -3574,10 +3683,11 @@ function openExportErroresPngModal({ fase, semana, f1, f2Rows, evData }) {
           <span style="font-size:11px;font-weight:700;background:#18181b;color:#fff;padding:2px 7px;border-radius:6px;">01</span>
           <span style="font-size:13.5px;font-weight:650;color:#09090b;">Qué debe revisar cada evaluador</span>
         </div>
-        <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-bottom:12px;">
+        <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin-bottom:12px;">
           ${kpiMini("Error de Digitación", nDig, "#ef4444")}
           ${kpiMini("Mala Evaluación", nMala, "#f97316")}
           ${kpiMini("Duplicidad", nDup, "#8b5cf6")}
+          ${kpiMini("Plantas Totales", nPt, "#dc2626")}
         </div>
         ${cardsHtml}
       </div>`;
@@ -4120,10 +4230,13 @@ function bindEvents() {
   if (btnValOk) {
     btnValOk.onclick = async () => {
       if (!STATE.editingRow) return;
-      const ids = STATE.editingRow.all_row_ids?.length
-        ? STATE.editingRow.all_row_ids
-        : [STATE.editingRow.row_id];
       const tipo = STATE.editingRow.categoria_error || "Digitación";
+      const ids =
+        tipo === "Plantas Totales"
+          ? [STATE.editingRow.row_id]
+          : STATE.editingRow.all_row_ids?.length
+          ? STATE.editingRow.all_row_ids
+          : [STATE.editingRow.row_id];
       try {
         const n = await invoke("validar_como_correcto", { rowIds: ids, tipoValidacion: tipo });
         closeModal("modal_tendencia", true);

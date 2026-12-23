@@ -2,7 +2,7 @@ use chrono::Datelike;
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 
-use crate::models::{ConteoBdRow, KpiCard, ProgramacionRow};
+use crate::models::{CensoPlantaRango, ConteoBdRow, KpiCard, ProgramacionRow};
 use crate::norm::{generar_clave_conteo_bd, normalizar_variedad_clave, now_lima, quantile_type7};
 
 #[derive(Debug, Clone, Serialize)]
@@ -91,12 +91,38 @@ pub struct UmbralEmpiricoRow {
 }
 
 #[derive(Debug, Clone, Serialize)]
+pub struct PlantasTotalesRow {
+    pub row_id: usize,
+    pub semana: String,
+    pub fecha: String,
+    pub dni: String,
+    pub nombres: String,
+    pub modulo: String,
+    pub turno: i32,
+    pub valvula: i32,
+    pub variedad: String,
+    pub punto: i32,
+    pub labor: String,
+    pub plantas_productivas: f64,
+    pub plantas_no_productivas: f64,
+    pub suma_plantas: f64,
+    pub min_censo: f64,
+    pub max_censo: f64,
+    pub n_lineas: usize,
+    pub desviacion: f64,
+    pub severidad: String,
+    pub detalle: String,
+    pub observacion: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
 pub struct AuditoriaF2Payload {
     pub labor: String,
     pub kpis: Vec<KpiCard>,
     pub digitacion: Vec<ErrorDigitacionRow>,
     pub mala_eval: Vec<MalaEvaluacionRow>,
     pub duplicidad: Vec<DuplicidadRow>,
+    pub plantas_totales: Vec<PlantasTotalesRow>,
     pub umbrales_dispersion: Vec<UmbralEmpiricoRow>,
 }
 
@@ -1209,6 +1235,100 @@ pub fn identificar_duplicidad(datos: &[ConteoBdRow], es_flores: bool) -> Vec<Dup
     out
 }
 
+/// 4. Plantas Totales — valida por (Módulo, Turno, Válvula, Variedad) en Conteo de Fases que
+/// `Plantas Productivas + Plantas No Productivas` esté dentro del rango `[min_censo, max_censo]`
+/// del Censo Final 2026 (excluyendo Hoyos).
+pub fn identificar_plantas_totales(
+    datos: &[ConteoBdRow],
+    censo: &HashMap<(String, i32, i32, String), CensoPlantaRango>,
+    es_flores: bool,
+) -> Vec<PlantasTotalesRow> {
+    if es_flores || censo.is_empty() {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    for r in datos {
+        if r.es_flores() {
+            continue;
+        }
+        if let Some(ref obs) = r.observacion {
+            let lo = obs.to_lowercase();
+            if lo.contains("validado correcto (plantas") || lo.trim() == "validado correcto" {
+                continue;
+            }
+        }
+        let (Some(tur), Some(val)) = (r.turno, r.valvula) else {
+            continue;
+        };
+        let mod_s = r.modulo_norm();
+        let var_raw = r.variedad.as_deref().unwrap_or("").trim().to_uppercase();
+        let var_k = normalizar_variedad_clave(&var_raw);
+        let Some(rng) = censo.get(&(mod_s.clone(), tur, val, var_k)) else {
+            continue;
+        };
+
+        let pp = r.plantas_productivas.unwrap_or(0.0);
+        let pnp = r.plantas_no_productivas.unwrap_or(0.0);
+        let suma = pp + pnp;
+
+        if suma < rng.min_plantas || suma > rng.max_plantas {
+            let desv = if suma > rng.max_plantas {
+                suma - rng.max_plantas
+            } else {
+                suma - rng.min_plantas
+            };
+            let sev = if desv.abs() >= 15.0 || suma <= 0.0 {
+                "Alta (Error)"
+            } else {
+                "Media"
+            };
+            let dir_txt = if desv > 0.0 {
+                format!("+{:.0} sobre máx.", desv)
+            } else {
+                format!("{:.0} bajo mín.", desv)
+            };
+            let detalle = format!(
+                "Total {:.0} pl. (Prod: {:.0} + No Prod: {:.0}) fuera de Censo [{:.0} – {:.0}] ({})",
+                suma, pp, pnp, rng.min_plantas, rng.max_plantas, dir_txt
+            );
+            out.push(PlantasTotalesRow {
+                row_id: r.row_id.unwrap_or(0),
+                semana: r.semana.clone().unwrap_or_default(),
+                fecha: r.fecha.clone().unwrap_or_default(),
+                dni: r.dni.clone().unwrap_or_default(),
+                nombres: r.nombres.clone().unwrap_or_default(),
+                modulo: mod_s,
+                turno: tur,
+                valvula: val,
+                variedad: if var_raw.is_empty() { rng.variedad.clone() } else { var_raw },
+                punto: r.punto.unwrap_or(0),
+                labor: r.labor_norm().to_string(),
+                plantas_productivas: pp,
+                plantas_no_productivas: pnp,
+                suma_plantas: suma,
+                min_censo: rng.min_plantas,
+                max_censo: rng.max_plantas,
+                n_lineas: rng.n_lineas,
+                desviacion: desv,
+                severidad: sev.to_string(),
+                detalle,
+                observacion: r.observacion.clone().unwrap_or_default(),
+            });
+        }
+    }
+    out.sort_by(|a, b| {
+        b.desviacion
+            .abs()
+            .partial_cmp(&a.desviacion.abs())
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| a.modulo.cmp(&b.modulo))
+            .then_with(|| a.turno.cmp(&b.turno))
+            .then_with(|| a.valvula.cmp(&b.valvula))
+            .then_with(|| a.punto.cmp(&b.punto))
+    });
+    out
+}
+
 /// Ejecuta la Auditoría Fase 2 completa para una labor ("Conteo de Flores" o "Conteo de Fases").
 pub fn calcular_auditoria_f2(
     datos: &[ConteoBdRow],
@@ -1216,9 +1336,10 @@ pub fn calcular_auditoria_f2(
     prog: &[ProgramacionRow],
     es_flores: bool,
     umbral_mala_eval: f64,
+    censo: &HashMap<(String, i32, i32, String), CensoPlantaRango>,
 ) -> AuditoriaF2Payload {
     let baseline = calcular_baseline_dispersion_2026(df_hist, es_flores);
-    calcular_auditoria_f2_con_baseline(datos, df_hist, prog, es_flores, umbral_mala_eval, &baseline)
+    calcular_auditoria_f2_con_baseline(datos, df_hist, prog, es_flores, umbral_mala_eval, &baseline, censo)
 }
 
 /// Variante optimizada que reutiliza el baseline de dispersión ya cacheado en `AppState`.
@@ -1229,10 +1350,12 @@ pub fn calcular_auditoria_f2_con_baseline(
     es_flores: bool,
     umbral_mala_eval: f64,
     baseline: &HashMap<String, UmbralEmpiricoRow>,
+    censo: &HashMap<(String, i32, i32, String), CensoPlantaRango>,
 ) -> AuditoriaF2Payload {
     let digitacion = identificar_errores_digitacion(datos, df_hist, es_flores, baseline);
     let mala_eval = identificar_mala_evaluacion(datos, df_hist, es_flores, umbral_mala_eval);
     let duplicidad = identificar_duplicidad(datos, es_flores);
+    let plantas_totales = identificar_plantas_totales(datos, censo, es_flores);
 
     let mut umbrales_dispersion: Vec<UmbralEmpiricoRow> = baseline.values().cloned().collect();
     umbrales_dispersion.sort_by(|a, b| a.estadio.cmp(&b.estadio));
@@ -1244,7 +1367,7 @@ pub fn calcular_auditoria_f2_con_baseline(
         "Conteo de Fases"
     };
 
-    let kpis = vec![
+    let mut kpis = vec![
         KpiCard {
             label: format!("Registros {}", if es_flores { "Flores" } else { "Fases" }),
             value: n_total_labor.to_string(),
@@ -1270,6 +1393,14 @@ pub fn calcular_auditoria_f2_con_baseline(
             tone: if duplicidad.is_empty() { "success" } else { "warn" }.into(),
         },
     ];
+    if !es_flores {
+        kpis.push(KpiCard {
+            label: "Plantas Totales".into(),
+            value: plantas_totales.len().to_string(),
+            sub: "Fuera de rango Censo 2026".into(),
+            tone: if plantas_totales.is_empty() { "success" } else { "danger" }.into(),
+        });
+    }
 
     AuditoriaF2Payload {
         labor: labor_lbl.to_string(),
@@ -1277,6 +1408,7 @@ pub fn calcular_auditoria_f2_con_baseline(
         digitacion,
         mala_eval,
         duplicidad,
+        plantas_totales,
         umbrales_dispersion,
     }
 }

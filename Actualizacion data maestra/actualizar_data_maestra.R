@@ -58,8 +58,17 @@ resolver_raiz_arandano <- function() {
 }
 
 ruta_drive_raiz  <- resolver_raiz_arandano()
+ruta_gdrive_arandano <- "G:/Unidades compartidas/Compartido Proyecciones/3.- Arándano"
 ruta_proyectos_r <- file.path(ruta_drive_raiz, "Proyectos R")
 ruta_estado_apps <- file.path(ruta_proyectos_r, "estado_apps")
+
+elegir_archivo_mas_reciente <- function(candidatos) {
+  candidatos <- unique(candidatos[!is.na(candidatos) & nzchar(candidatos)])
+  existentes <- candidatos[file.exists(candidatos)]
+  if (length(existentes) == 0) return(NA_character_)
+  mtimes <- file.info(existentes)$mtime
+  existentes[which.max(mtimes)]
+}
 cat(sprintf("📁 Raíz OneDrive detectada: %s\n", ruta_drive_raiz))
 if (dir.exists(ruta_drive_raiz)) {
   if (!dir.exists(ruta_proyectos_r)) dir.create(ruta_proyectos_r, recursive = TRUE, showWarnings = FALSE)
@@ -183,9 +192,14 @@ if (!file.exists(ruta_rdata_base)) {
 }
 
 dir_hist_cosecha <- file.path(ruta_drive_raiz, "Histórico de Cosecha")
-arch_bi_cosecha2 <- if (dir.exists(dir_hist_cosecha)) {
-  list.files(dir_hist_cosecha, pattern = "^BI_Cosecha2.*\\.(xlsx|xls)$", full.names = TRUE, ignore.case = TRUE)[1]
-} else NA_character_
+dirs_hist_cand <- c(
+  dir_hist_cosecha,
+  file.path(ruta_gdrive_arandano, "Histórico de Cosecha")
+)
+cands_bi2 <- unlist(lapply(dirs_hist_cand[dir.exists(dirs_hist_cand)], function(d) {
+  list.files(d, pattern = "^BI_Cosecha2.*\\.(xlsx|xls)$", full.names = TRUE, ignore.case = TRUE)
+}))
+arch_bi_cosecha2 <- elegir_archivo_mas_reciente(cands_bi2)
 
 if (file.exists(ruta_rdata_base)) {
   env_hist <- new.env()
@@ -572,11 +586,16 @@ if (!is.na(ruta_clima_excel) && file.exists(ruta_clima_excel)) {
 # ------------------------------------------------------------------------------
 cat("📊 [2/5] Buscando y procesando archivo SAP diario...\n")
 
-ruta_sap <- file.path(ruta_drive_raiz, "Campaña 26-27", "Cosecha", "BI", "Cosecha_SAP_2026_dash.xlsx")
-tiene_sap <- file.exists(ruta_sap)
+cands_sap <- c(
+  file.path(ruta_drive_raiz, "Campaña 26-27", "Cosecha", "BI", "Cosecha_SAP_2026_dash.xlsx"),
+  file.path(ruta_gdrive_arandano, "Campaña 26-27", "Cosecha", "BI", "Cosecha_SAP_2026_dash.xlsx")
+)
+ruta_sap <- elegir_archivo_mas_reciente(cands_sap)
+tiene_sap <- !is.na(ruta_sap) && file.exists(ruta_sap)
 
 if (tiene_sap) {
-  cat(sprintf("   ✔ Archivo SAP detectado: %s\n", basename(ruta_sap)))
+  cat(sprintf("   ✔ Archivo SAP más reciente detectado: %s (%s)\n",
+              ruta_sap, format(file.info(ruta_sap)$mtime, "%Y-%m-%d %H:%M")))
   
   df_sap_raw <- suppressMessages(read_excel(ruta_sap))
   if ("IDCULTIVO" %in% names(df_sap_raw)) {
@@ -933,9 +952,106 @@ if (tiene_sap) {
     )
   
   if (nrow(df_hist_oficial_wide) > 0) {
-    df_hist_oficial_wide <- df_hist_oficial_wide %>%
-      filter(!Semana %in% semanas_en_sap) %>%
-      bind_rows(df_sap_wide_full)
+    # Actualización incremental POR DÍA (igual que df_cosecha):
+    # Si el Excel SAP trae un corte parcial de una semana (ej. solo Lun-Mar de S51),
+    # solo se reemplazan las columnas Kg_<Dia> de los días presentes en SAP para esa semana,
+    # preservando los días ya cargados previamente (ej. Mié-Vie).
+    cols_kg_dias <- c("Kg_Lunes", "Kg_Martes", "Kg_Miércoles", "Kg_Jueves", "Kg_Viernes", "Kg_Sábado")
+    dias_por_sem <- df_sap_valvs %>%
+      distinct(Semana, dia_col)
+
+    hist_otras_sems <- df_hist_oficial_wide %>%
+      filter(!(Campaña == 2026 & Semana %in% semanas_en_sap))
+
+    hist_sems_act <- lapply(semanas_en_sap, function(sem_i) {
+      dias_i <- dias_por_sem$dia_col[dias_por_sem$Semana == sem_i]
+      cols_reemplazar <- intersect(paste0("Kg_", dias_i), cols_kg_dias)
+
+      prev_i <- df_hist_oficial_wide %>%
+        filter(Campaña == 2026, Semana == sem_i)
+      new_i <- df_sap_wide_full %>%
+        filter(Campaña == 2026, Semana == sem_i)
+
+      if (nrow(prev_i) == 0) return(new_i)
+
+      # Poner en 0 solo los días que vienen en el SAP actual para esta semana
+      for (ck in cols_reemplazar) {
+        if (ck %in% names(prev_i)) prev_i[[ck]] <- 0
+      }
+
+      comb_i <- bind_rows(
+        prev_i %>% mutate(.src_ord = 1L),
+        new_i  %>% mutate(.src_ord = 2L)
+      ) %>%
+        arrange(.src_ord) %>%
+        group_by(Campaña, Semana, Pasada, Codigo_Valv, Variedad) %>%
+        summarise(
+          Sector       = last(Sector),
+          Módulo_Norm  = last(Módulo_Norm),
+          Turno_Norm   = last(Turno_Norm),
+          Area_Ha      = last(Area_Ha),
+          Kg_Lunes     = round(sum(Kg_Lunes, na.rm = TRUE), 3),
+          Kg_Martes    = round(sum(Kg_Martes, na.rm = TRUE), 3),
+          Kg_Miércoles = round(sum(Kg_Miércoles, na.rm = TRUE), 3),
+          Kg_Jueves    = round(sum(Kg_Jueves, na.rm = TRUE), 3),
+          Kg_Viernes   = round(sum(Kg_Viernes, na.rm = TRUE), 3),
+          Kg_Sábado    = round(sum(Kg_Sábado, na.rm = TRUE), 3),
+          Modo         = last(Modo),
+          Evaluador    = last(Evaluador),
+          Fecha_Hora   = last(Fecha_Hora),
+          .groups      = "drop"
+        ) %>%
+        mutate(
+          Kg_Total_Sem  = round(Kg_Lunes + Kg_Martes + Kg_Miércoles + Kg_Jueves + Kg_Viernes + Kg_Sábado, 3)
+        ) %>%
+        filter(Kg_Total_Sem > 0) %>%
+        mutate(
+          Pct_Lunes     = round((Kg_Lunes / Kg_Total_Sem) * 100),
+          Pct_Martes    = round((Kg_Martes / Kg_Total_Sem) * 100),
+          Pct_Miércoles = round((Kg_Miércoles / Kg_Total_Sem) * 100),
+          Pct_Jueves    = round((Kg_Jueves / Kg_Total_Sem) * 100),
+          Pct_Viernes   = round((Kg_Viernes / Kg_Total_Sem) * 100),
+          Pct_Sábado    = round((Kg_Sábado / Kg_Total_Sem) * 100)
+        )
+
+      if (nrow(comb_i) > 0) {
+        m_kg  <- as.matrix(comb_i[, cols_kg_dias, drop = FALSE])
+        m_pct <- as.matrix(comb_i[, c("Pct_Lunes", "Pct_Martes", "Pct_Miércoles", "Pct_Jueves", "Pct_Viernes", "Pct_Sábado"), drop = FALSE])
+        for (r_i in seq_len(nrow(m_pct))) {
+          diff_p <- 100 - sum(m_pct[r_i, ])
+          if (diff_p != 0) {
+            idx_m <- which.max(m_kg[r_i, ])
+            m_pct[r_i, idx_m] <- m_pct[r_i, idx_m] + diff_p
+          }
+        }
+        comb_i$Pct_Lunes     <- m_pct[, 1]
+        comb_i$Pct_Martes    <- m_pct[, 2]
+        comb_i$Pct_Miércoles <- m_pct[, 3]
+        comb_i$Pct_Jueves    <- m_pct[, 4]
+        comb_i$Pct_Viernes   <- m_pct[, 5]
+        comb_i$Pct_Sábado    <- m_pct[, 6]
+      }
+
+      comb_i %>%
+        mutate(
+          Ha_Lunes      = round(Area_Ha * (Pct_Lunes / 100), 2),
+          Ha_Martes     = round(Area_Ha * (Pct_Martes / 100), 2),
+          Ha_Miércoles  = round(Area_Ha * (Pct_Miércoles / 100), 2),
+          Ha_Jueves     = round(Area_Ha * (Pct_Jueves / 100), 2),
+          Ha_Viernes    = round(Area_Ha * (Pct_Viernes / 100), 2),
+          Ha_Sábado     = round(Area_Ha * (Pct_Sábado / 100), 2),
+          Ha_Total_Sem  = Area_Ha
+        ) %>%
+        select(
+          Campaña, Semana, Pasada, Sector, Módulo_Norm, Turno_Norm, Codigo_Valv, Variedad, Area_Ha,
+          Kg_Miércoles, Kg_Viernes, Kg_Jueves, Kg_Martes, Kg_Lunes, Kg_Sábado, Kg_Total_Sem,
+          Pct_Lunes, Pct_Martes, Pct_Miércoles, Pct_Jueves, Pct_Viernes, Pct_Sábado,
+          Ha_Lunes, Ha_Martes, Ha_Miércoles, Ha_Jueves, Ha_Viernes, Ha_Sábado, Ha_Total_Sem,
+          Modo, Evaluador, Fecha_Hora
+        )
+    })
+
+    df_hist_oficial_wide <- bind_rows(hist_otras_sems, bind_rows(hist_sems_act))
   } else {
     df_hist_oficial_wide <- df_sap_wide_full
   }
@@ -1415,6 +1531,87 @@ estado_frecuencias_obj <- leer_rds_seguro(c(
 ))
 
 # ------------------------------------------------------------------------------
+# 5C. CENSO FINAL 2026 — RANGOS MIN/MAX DE PLANTAS POR VÁLVULA Y VARIEDAD
+# ------------------------------------------------------------------------------
+cat("🌱 [4B/5] Procesando Censo Final 2026 (rangos min/max de plantas por válvula/variedad)...\n")
+ruta_censo_xlsx <- file.path(ruta_drive_raiz, "Campaña 26-27", "Censo", "Censo Final 2026_Revisado solo Proyecciones.xlsx")
+df_censo_plantas_rango <- tryCatch({
+  if (!file.exists(ruta_censo_xlsx)) {
+    cat("   ⚠️ No se encontró Censo Final 2026 en:", ruta_censo_xlsx, "\n")
+    NULL
+  } else {
+    tmp_censo <- tempfile(fileext = ".xlsx")
+    on.exit(unlink(tmp_censo), add = TRUE)
+    file.copy(ruta_censo_xlsx, tmp_censo, overwrite = TRUE)
+    bd_c <- suppressMessages(readxl::read_excel(tmp_censo, sheet = "BD (Final)"))
+    norm_mod_c <- function(m, t) {
+      s <- toupper(trimws(as.character(m)))
+      s <- sub("^M", "", s); s <- sub("\\.0$", "", s)
+      tn <- suppressWarnings(as.integer(t))
+      ifelse(s == "13" & !is.na(tn) & tn <= 9, "13.1",
+      ifelse(s == "13" & !is.na(tn) & tn >= 10, "13.2",
+      ifelse(s == "14" & !is.na(tn) & tn <= 8, "14.1",
+      ifelse(s == "14" & !is.na(tn) & tn >= 9, "14.2",
+      ifelse(s == "9"  & !is.na(tn) & tn <= 11, "9.2",
+      ifelse(s == "9"  & !is.na(tn) & tn >= 12, "9.1",
+      ifelse(s == "11" & !is.na(tn) & tn <= 12, "11.1",
+      ifelse(s == "11" & !is.na(tn) & tn >= 13, "11.2", s))))))))
+    }
+    norm_var_c <- function(v) {
+      base <- sub("\\(.*", "", as.character(v))
+      toupper(gsub("[^A-Za-z0-9]", "", base))
+    }
+    res_c <- bd_c %>%
+      dplyr::filter(
+        !is.na(Modulo), !is.na(Turno), !is.na(`Nro Valvula`), !is.na(Linea),
+        !grepl("hoyo", as.character(`Estado Fenolog`), ignore.case = TRUE)
+      ) %>%
+      dplyr::mutate(
+        modulo         = norm_mod_c(Modulo, Turno),
+        turno          = suppressWarnings(as.integer(Turno)),
+        valvula        = suppressWarnings(as.integer(`Nro Valvula`)),
+        variedad_clave = norm_var_c(Variedad),
+        variedad       = toupper(trimws(as.character(Variedad))),
+        lin_n          = suppressWarnings(as.integer(Linea)),
+        cant           = suppressWarnings(as.numeric(Cantidad))
+      ) %>%
+      dplyr::filter(!is.na(turno), !is.na(valvula), !is.na(lin_n), !is.na(cant)) %>%
+      dplyr::group_by(modulo, turno, valvula, variedad_clave, lin_n) %>%
+      dplyr::summarise(cant_lin = sum(cant, na.rm = TRUE), variedad = dplyr::first(variedad), .groups = "drop") %>%
+      dplyr::filter(cant_lin > 0) %>%
+      dplyr::group_by(modulo, turno, valvula, variedad_clave) %>%
+      dplyr::summarise(
+        variedad    = dplyr::first(variedad),
+        min_plantas = min(cant_lin, na.rm = TRUE),
+        max_plantas = max(cant_lin, na.rm = TRUE),
+        n_lineas    = dplyr::n(),
+        .groups     = "drop"
+      )
+    cat(sprintf("   ✔ Censo Final 2026 consolidado: %d válvulas-variedad con rango min/max\n", nrow(res_c)))
+    # Exportar JSON.gz ligero para Conteo Rust (OneDrive, local Conteo Rust y Red G:)
+    rutas_censo_json <- c(
+      file.path(ruta_estado_apps, "censo_plantas_rango.json.gz"),
+      "D:/ACP/Conteo Rust/data/censo_plantas_rango.json.gz",
+      "G:/Unidades compartidas/Compartido Proyecciones/3.- Arándano/Proyectos R/estado_apps/censo_plantas_rango.json.gz"
+    )
+    json_c <- jsonlite::toJSON(res_c, auto_unbox = TRUE, na = "null")
+    for (rj in rutas_censo_json) {
+      tryCatch({
+        if (dir.exists(dirname(rj))) {
+          con_c <- gzfile(rj, open = "wb", compression = 6)
+          writeChar(json_c, con_c, eos = NULL, useBytes = TRUE)
+          close(con_c)
+        }
+      }, error = function(e) NULL)
+    }
+    res_c
+  }
+}, error = function(e) {
+  cat(sprintf("   ⚠️ Error leyendo Censo Final 2026 (%s)\n", e$message))
+  NULL
+})
+
+# ------------------------------------------------------------------------------
 # 6. GUARDAR EL ARCHIVO RDATA MAESTRO UNIFICADO (Proyectos R/MASTER_datos_arandano_2026.RData)
 # ------------------------------------------------------------------------------
 cat("💾 [5/5] Guardando datos maestros unificados...\n")
@@ -1440,6 +1637,7 @@ save(
   df_clima_semanal,
   programaciones_consolidadas,
   df_conteo_bd_prod,
+  df_censo_plantas_rango,
   estado_rutas_cosecha,
   estado_escenarios_ajuste,
   estado_ajuste_valvulas,

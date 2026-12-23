@@ -3,6 +3,7 @@ use std::collections::{HashMap, HashSet};
 
 use crate::engines::auditoria_f2::{
     calcular_total_organos_acp, DuplicidadRow, ErrorDigitacionRow, MalaEvaluacionRow,
+    PlantasTotalesRow,
 };
 use crate::engines::validacion_f1::FueraFechaRow;
 use crate::models::{ConteoBdRow, KpiCard, ProgramacionRow, RegistroErrorRow};
@@ -19,6 +20,7 @@ pub struct ResumenEvaluadorRow {
     pub err_duplicidad: usize,
     pub err_fuera_fecha: usize,
     pub err_ubicacion: usize,
+    pub err_plantas_totales: usize,
     pub err_registro_hist: usize,
     pub total_errores: usize,
     pub tasa_error_pct: f64,
@@ -52,6 +54,7 @@ pub fn calcular_evaluadores(
     dig: &[ErrorDigitacionRow],
     mala: &[MalaEvaluacionRow],
     dup: &[DuplicidadRow],
+    plantas_tot: &[PlantasTotalesRow],
     ff: &[FueraFechaRow],
     registro_errores: &[RegistroErrorRow],
     sem_filtro: Option<i32>,
@@ -70,6 +73,7 @@ pub fn calcular_evaluadores(
         dup_keys: HashSet<String>,
         ff_keys: HashSet<String>,
         ubic_keys: HashSet<String>,
+        pt_keys: HashSet<String>,
         err_hist: usize,
     }
 
@@ -88,6 +92,7 @@ pub fn calcular_evaluadores(
             dup_keys: HashSet::new(),
             ff_keys: HashSet::new(),
             ubic_keys: HashSet::new(),
+            pt_keys: HashSet::new(),
             err_hist: 0,
         });
         if e.nombre.is_empty() && !nom.is_empty() {
@@ -154,6 +159,17 @@ pub fn calcular_evaluadores(
             lab_key(&d.labor)
         ));
     }
+    for pt in plantas_tot {
+        let e = get_or_insert(&mut map, &pt.dni, &pt.nombres, &pt.modulo);
+        e.pt_keys.insert(format!(
+            "{}|{}|{}|{}|{}",
+            pt.modulo,
+            pt.turno,
+            pt.valvula,
+            crate::norm::normalizar_variedad_clave(&pt.variedad),
+            pt.punto
+        ));
+    }
     for f in ff {
         let e = get_or_insert(&mut map, &f.dni, &f.nombres, &f.modulo);
         e.ff_keys.insert(format!(
@@ -181,6 +197,8 @@ pub fn calcular_evaluadores(
             "MALA"
         } else if low.contains("duplic") {
             "DUP"
+        } else if low.contains("plantas total") || low.contains("censo") {
+            "PT"
         } else if low.contains("fuera") {
             "FF"
         } else {
@@ -203,10 +221,10 @@ pub fn calcular_evaluadores(
         let pto = re.punto.unwrap_or(0);
         let lk = lab_key(&re.labor);
         let b = cat_bucket(&re.categoria_error);
-        let pto_k = if matches!(b, "DIG" | "DUP") { pto } else { 0 };
-        if b == "DUP" {
+        let pto_k = if matches!(b, "DIG" | "DUP" | "PT") { pto } else { 0 };
+        if b == "DUP" || b == "PT" {
             let vk = crate::norm::normalizar_variedad_clave(&re.variedad);
-            seen_reg.insert(format!("{}|{}|{}|{}|{}|{}|{}|DUP", re.dni.trim(), re.modulo.trim(), t, v, vk, pto_k, lk));
+            seen_reg.insert(format!("{}|{}|{}|{}|{}|{}|{}|{}", re.dni.trim(), re.modulo.trim(), t, v, vk, pto_k, lk, b));
         } else {
             seen_reg.insert(format!("{}|{}|{}|{}|{}|{}|{}", re.dni.trim(), re.modulo.trim(), t, v, pto_k, lk, b));
         }
@@ -226,6 +244,15 @@ pub fn calcular_evaluadores(
             ));
         } else if cat_low.contains("fuera") {
             e.ff_keys.insert(format!("{}|{}|{}|{}", re.modulo, t, v, lk));
+        } else if cat_low.contains("plantas total") || cat_low.contains("censo") {
+            e.pt_keys.insert(format!(
+                "{}|{}|{}|{}|{}",
+                re.modulo,
+                t,
+                v,
+                crate::norm::normalizar_variedad_clave(&re.variedad),
+                pto
+            ));
         } else if cat_low.contains("ubicaci") || cat_low.contains("envío") || cat_low.contains("envio") {
             e.ubic_keys.insert(format!("{}|{}|{}|{}|{}", re.modulo, t, v, pto, lk));
         }
@@ -319,6 +346,34 @@ pub fn calcular_evaluadores(
             });
         }
     }
+    for pt in plantas_tot {
+        let vk = crate::norm::normalizar_variedad_clave(&pt.variedad);
+        let k = format!("{}|{}|{}|{}|{}|{}|{}|PT", pt.dni.trim(), pt.modulo.trim(), pt.turno, pt.valvula, vk, pt.punto, lab_key(&pt.labor));
+        if seen_reg.insert(k) {
+            reg_filtrado.push(RegistroErrorRow {
+                id_error: String::new(),
+                fecha_hora_registro: ts_now.clone(),
+                semana_num: sem_filtro,
+                semana: pt.semana.clone(),
+                fecha: pt.fecha.clone(),
+                dni: pt.dni.clone(),
+                nombres: pt.nombres.clone(),
+                modulo: pt.modulo.clone(),
+                turno: Some(pt.turno),
+                valvula: Some(pt.valvula),
+                variedad: pt.variedad.clone(),
+                punto: Some(pt.punto),
+                labor: pt.labor.clone(),
+                categoria_error: "Plantas Totales".to_string(),
+                severidad: pt.severidad.clone(),
+                detalle_error_original: pt.detalle.clone(),
+                valores_originales: format!("Prod: {:.0} | No Prod: {:.0} | Total: {:.0} (Censo {:.0}–{:.0})", pt.plantas_productivas, pt.plantas_no_productivas, pt.suma_plantas, pt.min_censo, pt.max_censo),
+                valores_corregidos: "Pendiente de revisión".to_string(),
+                observacion_datos: String::new(),
+                estado_error: "Pendiente de revisión (activo)".to_string(),
+            });
+        }
+    }
     for f in ff {
         let k = format!("{}|{}|{}|{}|0|{}|FF", f.dni.trim(), f.modulo.trim(), f.turno, f.valvula, lab_key(&f.labor));
         if seen_reg.insert(k) {
@@ -365,7 +420,8 @@ pub fn calcular_evaluadores(
         let err_dup = acc.dup_keys.len();
         let err_ff = acc.ff_keys.len();
         let err_ubic = acc.ubic_keys.len();
-        let total_err = err_dig + err_mala + err_dup + err_ff + err_ubic;
+        let err_pt = acc.pt_keys.len();
+        let total_err = err_dig + err_mala + err_dup + err_ff + err_ubic + err_pt;
         let tasa = if total_pts > 0 {
             ((total_err as f64 / total_pts as f64) * 1000.0).round() / 10.0
         } else {
@@ -392,6 +448,7 @@ pub fn calcular_evaluadores(
             err_duplicidad: err_dup,
             err_fuera_fecha: err_ff,
             err_ubicacion: err_ubic,
+            err_plantas_totales: err_pt,
             err_registro_hist: acc.err_hist,
             total_errores: total_err,
             tasa_error_pct: tasa,
