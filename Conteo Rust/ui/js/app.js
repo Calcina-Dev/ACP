@@ -977,14 +977,20 @@ async function renderAuditoriaDetallada() {
 
       const filterBarHtml =
         faseKeys.length > 0
-          ? `<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:10px;">
-              <span style="font-size:11.5px;font-weight:600;color:#64748b;">Filtrar fase / planta:</span>
-              <button type="button" data-dig-fase="" class="rust-subtab-btn ${!STATE.digFaseFilter ? "is-active" : ""}" style="padding:4px 10px;font-size:11.5px;">Todos <span class="rust-subtab-count">${digEnriched.length}</span></button>
+          ? `<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:10px 18px;background:#f8fafc;border-top:1px solid #eef2f6;border-bottom:1px solid #e2e8f0;">
+              <span style="font-size:11px;font-weight:600;color:#64748b;letter-spacing:0.01em;margin-right:4px;">Filtrar por fase / planta:</span>
+              <button type="button" data-dig-fase="" style="display:inline-flex;align-items:center;gap:6px;padding:4px 11px;border-radius:999px;font-size:11.5px;font-weight:600;cursor:pointer;border:1px solid ${!STATE.digFaseFilter ? "#1e293b" : "#cbd5e1"};background:${!STATE.digFaseFilter ? "#1e293b" : "#ffffff"};color:${!STATE.digFaseFilter ? "#ffffff" : "#334155"};transition:all .15s;">
+                <span>Todos</span>
+                <span style="font-size:10.5px;padding:0 6px;border-radius:999px;background:${!STATE.digFaseFilter ? "rgba(255,255,255,.2)" : "#f1f5f9"};color:${!STATE.digFaseFilter ? "#fff" : "#475569"};">${digEnriched.length}</span>
+              </button>
               ${faseKeys
-                .map(
-                  (fk) =>
-                    `<button type="button" data-dig-fase="${esc(fk)}" class="rust-subtab-btn ${STATE.digFaseFilter === fk ? "is-active" : ""}" style="padding:4px 10px;font-size:11.5px;">${esc(fk)} <span class="rust-subtab-count">${faseCounts.get(fk)}</span></button>`
-                )
+                .map((fk) => {
+                  const act = STATE.digFaseFilter === fk;
+                  return `<button type="button" data-dig-fase="${esc(fk)}" style="display:inline-flex;align-items:center;gap:6px;padding:4px 11px;border-radius:999px;font-size:11.5px;font-weight:600;cursor:pointer;border:1px solid ${act ? "#2563eb" : "#cbd5e1"};background:${act ? "#eff6ff" : "#ffffff"};color:${act ? "#1d4ed8" : "#334155"};transition:all .15s;">
+                    <span>${esc(fk)}</span>
+                    <span style="font-size:10.5px;padding:0 6px;border-radius:999px;background:${act ? "#dbeafe" : "#f1f5f9"};color:${act ? "#1d4ed8" : "#475569"};">${faseCounts.get(fk)}</span>
+                  </button>`;
+                })
                 .join("")}
             </div>`
           : "";
