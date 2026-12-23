@@ -189,6 +189,8 @@ pub struct TendenciaPunto {
     pub bayas_cremas: f64,
     pub bayas_maduras: f64,
     pub bayas_cosechables: f64,
+    pub plantas_prod: f64,
+    pub plantas_noprod: f64,
 }
 
 #[derive(Debug, Clone, Serialize, Default)]
@@ -207,6 +209,8 @@ pub struct TendenciaPuntoPorPto {
     pub bayas_cremas: f64,
     pub bayas_maduras: f64,
     pub bayas_cosechables: f64,
+    pub plantas_prod: f64,
+    pub plantas_noprod: f64,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -1997,6 +2001,8 @@ struct StageSums {
     cr: f64,
     ma: f64,
     co: f64,
+    pp: f64,
+    pnp: f64,
 }
 
 impl StageSums {
@@ -2014,6 +2020,8 @@ impl StageSums {
         self.cr += r.bayas_cremas.unwrap_or(0.0);
         self.ma += r.bayas_maduras.unwrap_or(0.0);
         self.co += r.bayas_cosechables.unwrap_or(0.0);
+        self.pp += r.plantas_productivas.unwrap_or(0.0);
+        self.pnp += r.plantas_no_productivas.unwrap_or(0.0);
     }
 }
 
@@ -2081,6 +2089,7 @@ pub fn calcular_modal_tendencia(
         .into_iter()
         .map(|(sem, s)| {
             let m = s.mues.max(1.0);
+            let n_f = (s.n.max(1)) as f64;
             TendenciaPunto {
                 semana: sem,
                 label: format!("S{}", sem),
@@ -2098,6 +2107,8 @@ pub fn calcular_modal_tendencia(
                 bayas_cremas: r1(s.cr / m),
                 bayas_maduras: r1(s.ma / m),
                 bayas_cosechables: r1(s.co / m),
+                plantas_prod: r1(s.pp / n_f),
+                plantas_noprod: r1(s.pnp / n_f),
             }
         })
         .collect();
@@ -2107,6 +2118,7 @@ pub fn calcular_modal_tendencia(
         .into_iter()
         .map(|((sem, pto), s)| {
             let m = s.mues.max(1.0);
+            let n_f = (s.n.max(1)) as f64;
             TendenciaPuntoPorPto {
                 semana: sem,
                 label: format!("S{}", sem),
@@ -2122,6 +2134,8 @@ pub fn calcular_modal_tendencia(
                 bayas_cremas: r1(s.cr / m),
                 bayas_maduras: r1(s.ma / m),
                 bayas_cosechables: r1(s.co / m),
+                plantas_prod: r1(s.pp / n_f),
+                plantas_noprod: r1(s.pnp / n_f),
             }
         })
         .collect();

@@ -2052,8 +2052,15 @@ async function openTendenciaModal(modulo, turno, valvula, esFlores, focusRowId, 
         ["bayas_cremas", "Bayas Cremas"],
         ["bayas_maduras", "Bayas Maduras"],
         ["bayas_cosechables", "Bayas Cosechables"],
+        ["plantas_prod", "Plantas Productivas"],
+        ["plantas_noprod", "Plantas No Productivas"],
       ];
   let activeStageKey = "org_por_planta";
+  if (!esFlores && isDigModal && ctxRow?.detalle) {
+    const dl0 = String(ctxRow.detalle).toLowerCase();
+    if (dl0.includes("plantas productivas")) activeStageKey = "plantas_prod";
+    else if (dl0.includes("plantas no productivas")) activeStageKey = "plantas_noprod";
+  }
   const hasSeriePorPunto = !!(payload.serie_por_punto && payload.serie_por_punto.length > 0);
   let chartMode = isDigModal && hasSeriePorPunto ? "punto" : "agrupado";
 
@@ -2062,6 +2069,9 @@ async function openTendenciaModal(modulo, turno, valvula, esFlores, focusRowId, 
     const chartBox = document.getElementById("f2_plotly_canvas") || plotEl;
     if (!chartBox) return;
     const stageLbl = (stageChoices.find(([k]) => k === activeStageKey) || [, "Órg/Planta"])[1];
+    const isPlantasSeries = activeStageKey === "plantas_prod" || activeStageKey === "plantas_noprod";
+    const unitSuffix = isPlantasSeries ? "pl." : "/ pl.";
+    const yAxisTitle = isPlantasSeries ? `${stageLbl} (pl.)` : `${stageLbl} / pl.`;
     const semObsNum = ctxRow
       ? Number(String(ctxRow.semana_num || ctxRow.semana || "").replace(/[^0-9]/g, "")) || null
       : null;
@@ -2089,7 +2099,7 @@ async function openTendenciaModal(modulo, turno, valvula, esFlores, focusRowId, 
             connectgaps: false,
             line: { color: col, width: 2.5 },
             marker: { color: col, size: 7.5, line: { color: "#FFFFFF", width: 1.5 } },
-            hovertemplate: `<b>%{x} · Punto ${pto}</b><br>${stageLbl}: <b>%{y} /pl.</b><extra></extra>`,
+            hovertemplate: `<b>%{x} · Punto ${pto}</b><br>${stageLbl}: <b>%{y} ${unitSuffix}</b><extra></extra>`,
           };
         });
 
@@ -2123,7 +2133,7 @@ async function openTendenciaModal(modulo, turno, valvula, esFlores, focusRowId, 
           type: "scatter",
           mode: "markers",
           marker: { color: "#DC2626", size: 14, symbol: "circle", line: { color: "#FFFFFF", width: 2.5 } },
-          hovertemplate: `<b>REGISTRO OBSERVADO · ${lblTarget} · P${ptoObs}</b><br>${stageLbl}: <b>%{y} /pl.</b><extra></extra>`,
+          hovertemplate: `<b>REGISTRO OBSERVADO · ${lblTarget} · P${ptoObs}</b><br>${stageLbl}: <b>%{y} ${unitSuffix}</b><extra></extra>`,
         });
       }
 
@@ -2136,7 +2146,7 @@ async function openTendenciaModal(modulo, turno, valvula, esFlores, focusRowId, 
           plot_bgcolor: "#FFFFFF",
           hovermode: "closest",
           xaxis: { showgrid: false, linecolor: "#E2E8F0", tickfont: { size: 10.5, color: "#475569" } },
-          yaxis: { title: `${stageLbl} / pl.`, gridcolor: "#F1F5F9", zerolinecolor: "#E2E8F0", tickfont: { size: 10.5, color: "#475569" } },
+          yaxis: { title: yAxisTitle, gridcolor: "#F1F5F9", zerolinecolor: "#E2E8F0", tickfont: { size: 10.5, color: "#475569" } },
           legend: { orientation: "h", x: 0, y: 1.15, font: { size: 11 } },
         },
         { responsive: true, displayModeBar: false }
@@ -2245,7 +2255,7 @@ async function openTendenciaModal(modulo, turno, valvula, esFlores, focusRowId, 
           hovermode: "closest",
           shapes,
           xaxis: { showgrid: false, linecolor: "#E2E8F0", tickfont: { size: 10.5, color: "#475569" } },
-          yaxis: { title: `${stageLbl} / pl.`, gridcolor: "#F1F5F9", zerolinecolor: "#E2E8F0", tickfont: { size: 10.5, color: "#475569" } },
+          yaxis: { title: yAxisTitle, gridcolor: "#F1F5F9", zerolinecolor: "#E2E8F0", tickfont: { size: 10.5, color: "#475569" } },
           legend: { orientation: "h", x: 0, y: 1.15, font: { size: 11 } },
         },
         { responsive: true, displayModeBar: false }
@@ -2266,7 +2276,7 @@ async function openTendenciaModal(modulo, turno, valvula, esFlores, focusRowId, 
         ],
         {
           margin: { t: 18, r: 18, b: 32, l: 44 },
-          yaxis: { title: `${stageLbl} / pl.` },
+          yaxis: { title: yAxisTitle },
         },
         { responsive: true, displayModeBar: false }
       );
