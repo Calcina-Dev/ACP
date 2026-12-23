@@ -845,7 +845,7 @@ pub fn consolidar_lote(
                 modulo: dup.modulo,
                 turno: Some(dup.turno),
                 valvula: Some(dup.valvula),
-                variedad: String::new(),
+                variedad: dup.variedad,
                 punto: Some(dup.punto),
                 labor: lab_str.to_string(),
                 categoria_error: "Duplicidad".to_string(),

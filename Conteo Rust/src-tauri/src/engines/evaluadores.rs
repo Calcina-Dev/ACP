@@ -145,10 +145,11 @@ pub fn calcular_evaluadores(
     for d in dup {
         let e = get_or_insert(&mut map, &d.dni, &d.nombres, &d.modulo);
         e.dup_keys.insert(format!(
-            "{}|{}|{}|{}|{}",
+            "{}|{}|{}|{}|{}|{}",
             d.modulo,
             d.turno,
             d.valvula,
+            crate::norm::normalizar_variedad_clave(&d.variedad),
             d.punto,
             lab_key(&d.labor)
         ));
@@ -203,13 +204,26 @@ pub fn calcular_evaluadores(
         let lk = lab_key(&re.labor);
         let b = cat_bucket(&re.categoria_error);
         let pto_k = if matches!(b, "DIG" | "DUP") { pto } else { 0 };
-        seen_reg.insert(format!("{}|{}|{}|{}|{}|{}|{}", re.dni.trim(), re.modulo.trim(), t, v, pto_k, lk, b));
+        if b == "DUP" {
+            let vk = crate::norm::normalizar_variedad_clave(&re.variedad);
+            seen_reg.insert(format!("{}|{}|{}|{}|{}|{}|{}|DUP", re.dni.trim(), re.modulo.trim(), t, v, vk, pto_k, lk));
+        } else {
+            seen_reg.insert(format!("{}|{}|{}|{}|{}|{}|{}", re.dni.trim(), re.modulo.trim(), t, v, pto_k, lk, b));
+        }
         if cat_low.contains("digitaci") {
             e.dig_keys.insert(format!("{}|{}|{}|{}|{}", re.modulo, t, v, pto, lk));
         } else if cat_low.contains("mala eval") {
             e.mala_keys.insert(format!("{}|{}|{}|{}", re.modulo, t, v, lk));
         } else if cat_low.contains("duplic") {
-            e.dup_keys.insert(format!("{}|{}|{}|{}|{}", re.modulo, t, v, pto, lk));
+            e.dup_keys.insert(format!(
+                "{}|{}|{}|{}|{}|{}",
+                re.modulo,
+                t,
+                v,
+                crate::norm::normalizar_variedad_clave(&re.variedad),
+                pto,
+                lk
+            ));
         } else if cat_low.contains("fuera") {
             e.ff_keys.insert(format!("{}|{}|{}|{}", re.modulo, t, v, lk));
         } else if cat_low.contains("ubicaci") || cat_low.contains("envío") || cat_low.contains("envio") {
@@ -278,7 +292,8 @@ pub fn calcular_evaluadores(
         }
     }
     for d in dup {
-        let k = format!("{}|{}|{}|{}|{}|{}|DUP", d.dni.trim(), d.modulo.trim(), d.turno, d.valvula, d.punto, lab_key(&d.labor));
+        let vk = crate::norm::normalizar_variedad_clave(&d.variedad);
+        let k = format!("{}|{}|{}|{}|{}|{}|{}|DUP", d.dni.trim(), d.modulo.trim(), d.turno, d.valvula, vk, d.punto, lab_key(&d.labor));
         if seen_reg.insert(k) {
             reg_filtrado.push(RegistroErrorRow {
                 id_error: String::new(),
@@ -291,7 +306,7 @@ pub fn calcular_evaluadores(
                 modulo: d.modulo.clone(),
                 turno: Some(d.turno),
                 valvula: Some(d.valvula),
-                variedad: String::new(),
+                variedad: d.variedad.clone(),
                 punto: Some(d.punto),
                 labor: d.labor.clone(),
                 categoria_error: "Duplicidad".to_string(),

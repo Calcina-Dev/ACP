@@ -921,9 +921,9 @@ async function renderAuditoriaDetallada() {
     } else {
       renderGenericTable(slot, {
         exportName: esFlores ? "f2_flores_duplicidad" : "f2_fases_duplicidad",
-        headers: ["Semana", "Fecha", "Mód", "Tur", "Válv", "Pto", "DNI", "Evaluador", "Tot.Órg", "Rep.", "Severidad", "Dictamen", "Acción"],
+        headers: ["Semana", "Fecha", "Mód", "Tur", "Válv", "Variedad", "Pto", "DNI", "Evaluador", "Tot.Órg", "Rep.", "Severidad", "Dictamen", "Acción"],
         rows: f2.duplicidad.map((r) => [
-          r.semana, r.fecha, r.modulo, r.turno, r.valvula, r.punto, r.dni, r.nombres,
+          r.semana, r.fecha, r.modulo, r.turno, r.valvula, r.variedad || "", r.punto, r.dni, r.nombres,
           r.total_organos, r.repeticiones, { __html: sevPill(r.severidad) }, r.dictamen, r.accion_requerida,
         ]),
         rawItems: f2.duplicidad,

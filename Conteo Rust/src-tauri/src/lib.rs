@@ -1248,16 +1248,30 @@ fn exportar_reporte_evaluadores_xlsx(
     for r in &det_limpio {
         let b = cat_bucket(&r.categoria_error);
         let pto_k = if matches!(b, "DIG" | "DUP") { r.punto.unwrap_or(0) } else { 0 };
-        seen_det.insert(format!(
-            "{}|{}|{}|{}|{}|{}|{}",
-            r.dni.trim(),
-            r.modulo.trim(),
-            r.turno.unwrap_or(0),
-            r.valvula.unwrap_or(0),
-            pto_k,
-            lab_k(&r.labor),
-            b
-        ));
+        if b == "DUP" {
+            let vk = crate::norm::normalizar_variedad_clave(&r.variedad);
+            seen_det.insert(format!(
+                "{}|{}|{}|{}|{}|{}|{}|DUP",
+                r.dni.trim(),
+                r.modulo.trim(),
+                r.turno.unwrap_or(0),
+                r.valvula.unwrap_or(0),
+                vk,
+                pto_k,
+                lab_k(&r.labor)
+            ));
+        } else {
+            seen_det.insert(format!(
+                "{}|{}|{}|{}|{}|{}|{}",
+                r.dni.trim(),
+                r.modulo.trim(),
+                r.turno.unwrap_or(0),
+                r.valvula.unwrap_or(0),
+                pto_k,
+                lab_k(&r.labor),
+                b
+            ));
+        }
     }
     let ts_now = crate::norm::now_lima().format("%Y-%m-%d %H:%M:%S").to_string();
     for d in &dig {
@@ -1319,7 +1333,8 @@ fn exportar_reporte_evaluadores_xlsx(
         }
     }
     for d in &dup {
-        let k = format!("{}|{}|{}|{}|{}|{}|DUP", d.dni.trim(), d.modulo.trim(), d.turno, d.valvula, d.punto, lab_k(&d.labor));
+        let vk = crate::norm::normalizar_variedad_clave(&d.variedad);
+        let k = format!("{}|{}|{}|{}|{}|{}|{}|DUP", d.dni.trim(), d.modulo.trim(), d.turno, d.valvula, vk, d.punto, lab_k(&d.labor));
         if seen_det.insert(k) {
             det_limpio.push(crate::models::RegistroErrorRow {
                 id_error: String::new(),
@@ -1332,7 +1347,7 @@ fn exportar_reporte_evaluadores_xlsx(
                 modulo: d.modulo.clone(),
                 turno: Some(d.turno),
                 valvula: Some(d.valvula),
-                variedad: String::new(),
+                variedad: d.variedad.clone(),
                 punto: Some(d.punto),
                 labor: d.labor.clone(),
                 categoria_error: "Duplicidad".to_string(),

@@ -3,7 +3,7 @@ use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 
 use crate::models::{ConteoBdRow, KpiCard, ProgramacionRow};
-use crate::norm::{generar_clave_conteo_bd, now_lima, quantile_type7};
+use crate::norm::{generar_clave_conteo_bd, normalizar_variedad_clave, now_lima, quantile_type7};
 
 #[derive(Debug, Clone, Serialize)]
 pub struct ErrorDigitacionRow {
@@ -243,9 +243,9 @@ fn calcular_baseline_dispersion_estratificado(
     es_flores: bool,
 ) -> (HashMap<(String, i32), LimitesDisp>, HashMap<String, UmbralEmpiricoRow>) {
     let min_media = if es_flores { 1.0 } else { 2.0 };
-    type GrpKey = (i32, i32, String, i32, i32, &'static str, i32);
+    type GrpKey = (i32, i32, String, i32, i32, String, &'static str, i32);
     let mut groups: HashMap<GrpKey, Vec<f64>> = HashMap::new();
-    let mut seen_ptos: HashSet<(i32, i32, String, i32, i32, i32)> = HashSet::new();
+    let mut seen_ptos: HashSet<(i32, i32, String, i32, i32, String, i32)> = HashSet::new();
 
     let anio_fallback = now_lima().date().year();
     for r in df_hist {
@@ -258,14 +258,15 @@ fn calcular_baseline_dispersion_estratificado(
         let (Some(tur), Some(val), Some(pto)) = (r.turno, r.valvula, r.punto) else {
             continue;
         };
-        if pto < 1 || !seen_ptos.insert((anio, sem, mod_s.clone(), tur, val, pto)) {
+        let var_k = normalizar_variedad_clave(r.variedad.as_deref().unwrap_or(""));
+        if pto < 1 || !seen_ptos.insert((anio, sem, mod_s.clone(), tur, val, var_k.clone(), pto)) {
             continue;
         }
         let mues = extraer_muestra_acp(r, es_flores).max(1.0);
         let mues_grp = mues.round() as i32;
         for (est, v) in estadio_valores(r, es_flores) {
             groups
-                .entry((anio, sem, mod_s.clone(), tur, val, est, mues_grp))
+                .entry((anio, sem, mod_s.clone(), tur, val, var_k.clone(), est, mues_grp))
                 .or_default()
                 .push(v / mues);
         }
@@ -273,7 +274,7 @@ fn calcular_baseline_dispersion_estratificado(
 
     let mut by_est_mues: HashMap<(&'static str, i32), (Vec<f64>, Vec<f64>)> = HashMap::new();
     let mut by_est: HashMap<&'static str, (Vec<f64>, Vec<f64>)> = HashMap::new();
-    for ((_, _, _, _, _, est, mues_grp), vals) in groups {
+    for ((_, _, _, _, _, _, est, mues_grp), vals) in groups {
         if vals.len() < 2 {
             continue;
         }
@@ -380,8 +381,9 @@ pub fn identificar_errores_digitacion(
     };
 
     // Pool de puntos del lote actual + puntos pares de la misma semana en histórico (deduplicado con prioridad lote actual)
-    type PtoKey = (i32, i32, String, i32, i32, i32);
-    type ValvKey = (i32, i32, String, i32, i32);
+    // Incluye variedad normalizada para soportar válvulas multi-variedad (ej. M12-T17-V59).
+    type PtoKey = (i32, i32, String, i32, i32, String, i32);
+    type ValvKey = (i32, i32, String, i32, i32, String);
     let mut sems_activas: HashSet<(i32, i32)> = HashSet::new();
     let mut seen_pool: HashSet<PtoKey> = HashSet::new();
     let mut pool_entries: Vec<(ValvKey, i32, i32, Vec<(&'static str, f64)>)> = Vec::new();
@@ -397,14 +399,15 @@ pub fn identificar_errores_digitacion(
             continue;
         }
         let mod_s = r.modulo_norm();
-        if seen_pool.insert((anio, sem, mod_s.clone(), tur, val, pto)) {
+        let var_k = normalizar_variedad_clave(r.variedad.as_deref().unwrap_or(""));
+        if seen_pool.insert((anio, sem, mod_s.clone(), tur, val, var_k.clone(), pto)) {
             let mues = extraer_muestra_acp(r, es_flores).max(1.0);
             let mues_grp = mues.round() as i32;
             let ests: Vec<(&'static str, f64)> = estadio_valores(r, es_flores)
                 .into_iter()
                 .map(|(e, v)| (e, v / mues))
                 .collect();
-            pool_entries.push(((anio, sem, mod_s, tur, val), pto, mues_grp, ests));
+            pool_entries.push(((anio, sem, mod_s, tur, val, var_k), pto, mues_grp, ests));
         }
     }
     for r in df_hist {
@@ -423,14 +426,15 @@ pub fn identificar_errores_digitacion(
             continue;
         }
         let mod_s = r.modulo_norm();
-        if seen_pool.insert((anio, sem, mod_s.clone(), tur, val, pto)) {
+        let var_k = normalizar_variedad_clave(r.variedad.as_deref().unwrap_or(""));
+        if seen_pool.insert((anio, sem, mod_s.clone(), tur, val, var_k.clone(), pto)) {
             let mues = extraer_muestra_acp(r, es_flores).max(1.0);
             let mues_grp = mues.round() as i32;
             let ests: Vec<(&'static str, f64)> = estadio_valores(r, es_flores)
                 .into_iter()
                 .map(|(e, v)| (e, v / mues))
                 .collect();
-            pool_entries.push(((anio, sem, mod_s, tur, val), pto, mues_grp, ests));
+            pool_entries.push(((anio, sem, mod_s, tur, val, var_k), pto, mues_grp, ests));
         }
     }
 
@@ -610,7 +614,8 @@ pub fn identificar_errores_digitacion(
         if let (Some(sem), Some(tur), Some(val), Some(pto)) =
             (r.semana_num(), r.turno, r.valvula, r.punto)
         {
-            let vk = (r.anio.unwrap_or(anio_fallback), sem, r.modulo_norm(), tur, val);
+            let var_k = normalizar_variedad_clave(r.variedad.as_deref().unwrap_or(""));
+            let vk = (r.anio.unwrap_or(anio_fallback), sem, r.modulo_norm(), tur, val, var_k);
             if let Some(list) = alertas_pto.get(&(vk, pto)) {
                 let mut sorted = list.clone();
                 sorted.sort_by(|a, b| b.0.cmp(&a.0));
@@ -747,10 +752,10 @@ pub fn identificar_mala_evaluacion(
         return Vec::new();
     }
 
-    // 2. Combinar actual + histórico deduplicando mismo (Año, Semana, Modulo, Turno, Valvula, Punto)
-    type PtoKey = (i32, i32, String, i32, i32, i32);
-    type SKey = (String, i32, i32, i32, i32);
-    type VKey = (String, i32, i32);
+    // 2. Combinar actual + histórico deduplicando mismo (Año, Semana, Modulo, Turno, Valvula, Variedad, Punto)
+    type PtoKey = (i32, i32, String, i32, i32, String, i32);
+    type SKey = (String, i32, i32, String, i32, i32);
+    type VKey = (String, i32, i32, String);
 
     let mut seen_pts: HashSet<PtoKey> = HashSet::new();
     let mut hist_agg: HashMap<SKey, (f64, f64, String)> = HashMap::new();
@@ -765,7 +770,8 @@ pub fn identificar_mala_evaluacion(
         let (Some(tur), Some(val)) = (r.turno, r.valvula) else { continue };
         let mod_s = r.modulo_norm();
         let pto = r.punto.unwrap_or(0);
-        if !seen_pts.insert((anio, sem, mod_s.clone(), tur, val, pto)) {
+        let var_k = normalizar_variedad_clave(r.variedad.as_deref().unwrap_or(""));
+        if !seen_pts.insert((anio, sem, mod_s.clone(), tur, val, var_k.clone(), pto)) {
             continue;
         }
         let tot = calcular_total_organos_acp(r, es_flores);
@@ -777,7 +783,7 @@ pub fn identificar_mala_evaluacion(
             .trim()
             .to_uppercase();
         let entry = hist_agg
-            .entry((mod_s, tur, val, anio, sem))
+            .entry((mod_s, tur, val, var_k, anio, sem))
             .or_insert_with(|| (0.0, 0.0, String::new()));
         entry.0 += tot;
         entry.1 += mues;
@@ -786,16 +792,16 @@ pub fn identificar_mala_evaluacion(
         }
     }
 
-    // Series semanales ordenadas por válvula
+    // Series semanales ordenadas por válvula + variedad
     let mut by_valv: HashMap<VKey, Vec<(i32, i32, f64, String)>> = HashMap::new();
-    for ((m, t, v, anio, sem), (s_org, s_mues, var)) in &hist_agg {
+    for ((m, t, v, vk, anio, sem), (s_org, s_mues, var)) in &hist_agg {
         let prom = if *s_mues > 0.0 {
             r1(s_org / s_mues)
         } else {
             0.0
         };
         by_valv
-            .entry((m.clone(), *t, *v))
+            .entry((m.clone(), *t, *v, vk.clone()))
             .or_default()
             .push((*anio, *sem, prom, var.clone()));
     }
@@ -896,13 +902,14 @@ pub fn identificar_mala_evaluacion(
         .collect();
     let has_baseline = trans.len() >= 10 && !ref_dir.is_empty();
 
-    // 4. Agrupar lote actual filtrado por (Modulo, Turno, Valvula, Año, Semana)
+    // 4. Agrupar lote actual filtrado por (Modulo, Turno, Valvula, Variedad, Año, Semana)
     let mut cur_grp: HashMap<SKey, Vec<&ConteoBdRow>> = HashMap::new();
     for r in sub_cur {
         let Some(sem) = r.semana_num() else { continue };
         let (Some(tur), Some(val)) = (r.turno, r.valvula) else { continue };
+        let var_k = normalizar_variedad_clave(r.variedad.as_deref().unwrap_or(""));
         cur_grp
-            .entry((r.modulo_norm(), tur, val, r.anio.unwrap_or(anio_fallback), sem))
+            .entry((r.modulo_norm(), tur, val, var_k, r.anio.unwrap_or(anio_fallback), sem))
             .or_default()
             .push(r);
     }
@@ -916,8 +923,8 @@ pub fn identificar_mala_evaluacion(
     };
 
     let mut out = Vec::new();
-    for ((m, t, v, anio, sem), rows) in cur_grp {
-        let Some(series) = by_valv.get(&(m.clone(), t, v)) else {
+    for ((m, t, v, vk, anio, sem), rows) in cur_grp {
+        let Some(series) = by_valv.get(&(m.clone(), t, v, vk)) else {
             continue;
         };
         let prevs: Vec<&(i32, i32, f64, String)> = series
@@ -1093,8 +1100,10 @@ pub fn identificar_mala_evaluacion(
 }
 
 /// 3. Duplicidad (Matriz exacta de 4 reglas ACP).
+/// Incluye `variedad` normalizada en la clave porque existen válvulas con doble/triple variedad
+/// (ej. M12-T17-V59: MADEIRA / MEGAGEM / MEGAEARLY), cada una con sus propios P1, P2, etc.
 pub fn identificar_duplicidad(datos: &[ConteoBdRow], es_flores: bool) -> Vec<DuplicidadRow> {
-    type DupKey = (String, String, i32, i32, i32);
+    type DupKey = (String, String, i32, i32, String, i32);
     let mut groups: HashMap<DupKey, Vec<&ConteoBdRow>> = HashMap::new();
 
     for r in datos {
@@ -1106,6 +1115,7 @@ pub fn identificar_duplicidad(datos: &[ConteoBdRow], es_flores: bool) -> Vec<Dup
             r.modulo_norm(),
             r.turno.unwrap_or(0),
             r.valvula.unwrap_or(0),
+            normalizar_variedad_clave(r.variedad.as_deref().unwrap_or("")),
             r.punto.unwrap_or(0),
         );
         groups.entry(k).or_default().push(r);
@@ -1193,6 +1203,8 @@ pub fn identificar_duplicidad(datos: &[ConteoBdRow], es_flores: bool) -> Vec<Dup
             .then_with(|| a.modulo.cmp(&b.modulo))
             .then_with(|| a.turno.cmp(&b.turno))
             .then_with(|| a.valvula.cmp(&b.valvula))
+            .then_with(|| a.variedad.cmp(&b.variedad))
+            .then_with(|| a.punto.cmp(&b.punto))
     });
     out
 }
