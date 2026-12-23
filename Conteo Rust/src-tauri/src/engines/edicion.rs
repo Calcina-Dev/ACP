@@ -891,6 +891,37 @@ pub fn consolidar_lote(
                 estado_error: "Detectado originalmente".to_string(),
             });
         }
+        for c in f2.concurrencia {
+            err_lote.push(RegistroErrorRow {
+                id_error: format!(
+                    "CONC_S{}_{}_{}_{}_{:.0}",
+                    sem_n,
+                    c.fecha,
+                    c.dni,
+                    c.estadio.replace(' ', "_"),
+                    c.valor_repetido
+                ),
+                fecha_hora_registro: ts.clone(),
+                semana_num: Some(sem_n),
+                semana: c.semana,
+                fecha: c.fecha,
+                dni: c.dni,
+                nombres: c.nombres,
+                modulo: c.modulo,
+                turno: None,
+                valvula: None,
+                variedad: String::new(),
+                punto: None,
+                labor: lab_str.to_string(),
+                categoria_error: "Concurrencia de Datos".to_string(),
+                severidad: c.severidad,
+                detalle_error_original: c.detalle,
+                valores_originales: format!("{}: valor {:.0} en {} válvulas ({} ptos)", c.estadio, c.valor_repetido, c.n_valvulas, c.n_puntos),
+                valores_corregidos: String::new(),
+                observacion_datos: String::new(),
+                estado_error: "Detectado originalmente".to_string(),
+            });
+        }
     }
 
     registrar_lote_errores_originales(state, err_lote, false, true)?;

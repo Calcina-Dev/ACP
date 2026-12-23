@@ -116,6 +116,28 @@ pub struct PlantasTotalesRow {
 }
 
 #[derive(Debug, Clone, Serialize)]
+pub struct ConcurrenciaRow {
+    pub semana: String,
+    pub fecha: String,
+    pub dni: String,
+    pub nombres: String,
+    pub modulo: String,
+    pub labor: String,
+    pub estadio: String,
+    pub valor_repetido: f64,
+    pub n_valvulas: usize,
+    pub n_puntos: usize,
+    pub valvulas_detalle: String,
+    pub severidad: String,
+    pub detalle: String,
+    pub first_modulo: String,
+    pub first_turno: i32,
+    pub first_valvula: i32,
+    pub first_row_id: usize,
+    pub row_ids: Vec<usize>,
+}
+
+#[derive(Debug, Clone, Serialize)]
 pub struct AuditoriaF2Payload {
     pub labor: String,
     pub kpis: Vec<KpiCard>,
@@ -123,6 +145,7 @@ pub struct AuditoriaF2Payload {
     pub mala_eval: Vec<MalaEvaluacionRow>,
     pub duplicidad: Vec<DuplicidadRow>,
     pub plantas_totales: Vec<PlantasTotalesRow>,
+    pub concurrencia: Vec<ConcurrenciaRow>,
     pub umbrales_dispersion: Vec<UmbralEmpiricoRow>,
 }
 
@@ -1348,6 +1371,173 @@ pub fn identificar_plantas_totales(
     out
 }
 
+/// 5. Concurrencia de Datos — detecta cuando un mismo evaluador, en un mismo día y estadio,
+/// registra el mismo valor positivo (> 0) en más de 3 válvulas distintas (`n_valvulas > 3`).
+pub fn identificar_concurrencia_datos(
+    datos: &[ConteoBdRow],
+    es_flores: bool,
+) -> Vec<ConcurrenciaRow> {
+    // Clave: (Fecha, DNI, Estadio, Valor_entero_o_dec10)
+    type ConcKey = (String, String, &'static str, i64);
+    struct ConcAcc {
+        semana: String,
+        nombres: String,
+        valor: f64,
+        valvulas: HashSet<(String, i32, i32)>,
+        modulos: HashSet<String>,
+        n_puntos: usize,
+        first_ref: Option<(String, i32, i32, usize)>,
+        row_ids: Vec<usize>,
+    }
+
+    let mut groups: HashMap<ConcKey, ConcAcc> = HashMap::new();
+    let labor_lbl = if es_flores {
+        "Conteo de Flores"
+    } else {
+        "Conteo de Fases"
+    };
+
+    for r in datos {
+        if r.es_flores() != es_flores {
+            continue;
+        }
+        if let Some(ref obs) = r.observacion {
+            let lo = obs.to_lowercase();
+            if lo.contains("validado correcto (concurrencia") || lo.trim() == "validado correcto" {
+                continue;
+            }
+        }
+        let fecha = r.fecha.as_deref().unwrap_or("").trim().to_string();
+        let dni = r.dni.as_deref().unwrap_or("").trim().to_string();
+        let (Some(tur), Some(val)) = (r.turno, r.valvula) else {
+            continue;
+        };
+        if fecha.is_empty() || dni.is_empty() {
+            continue;
+        }
+        let mod_s = r.modulo_norm();
+        if mod_s.is_empty() {
+            continue;
+        }
+        let nom = r.nombres.as_deref().unwrap_or("").trim().to_string();
+        let sem = r.semana.as_deref().unwrap_or("").trim().to_string();
+        let rid = r.row_id.unwrap_or(0);
+
+        for (est, v) in estadio_valores(r, es_flores) {
+            if !v.is_finite() || v <= 0.0 {
+                continue;
+            }
+            let v_key = (v * 10.0).round() as i64;
+            let acc = groups
+                .entry((fecha.clone(), dni.clone(), est, v_key))
+                .or_insert_with(|| ConcAcc {
+                    semana: sem.clone(),
+                    nombres: nom.clone(),
+                    valor: v,
+                    valvulas: HashSet::new(),
+                    modulos: HashSet::new(),
+                    n_puntos: 0,
+                    first_ref: None,
+                    row_ids: Vec::new(),
+                });
+            if acc.nombres.is_empty() && !nom.is_empty() {
+                acc.nombres = nom.clone();
+            }
+            acc.valvulas.insert((mod_s.clone(), tur, val));
+            acc.modulos.insert(mod_s.clone());
+            acc.n_puntos += 1;
+            if acc.first_ref.is_none() && rid > 0 {
+                acc.first_ref = Some((mod_s.clone(), tur, val, rid));
+            }
+            if rid > 0 {
+                acc.row_ids.push(rid);
+            }
+        }
+    }
+
+    let mut out = Vec::new();
+    for ((fecha, dni, est, _), acc) in groups {
+        let n_valv = acc.valvulas.len();
+        if n_valv <= 3 {
+            continue;
+        }
+        let mut valvs_vec: Vec<(String, i32, i32)> = acc.valvulas.into_iter().collect();
+        valvs_vec.sort_by(|a, b| {
+            crate::norm::modulo_sort_key(&a.0)
+                .partial_cmp(&crate::norm::modulo_sort_key(&b.0))
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then_with(|| a.1.cmp(&b.1))
+                .then_with(|| a.2.cmp(&b.2))
+        });
+        let valvs_str = valvs_vec
+            .iter()
+            .map(|(m, t, v)| format!("M{}-T{}-V{}", m, t, v))
+            .collect::<Vec<_>>()
+            .join(", ");
+
+        let mut mods_vec: Vec<String> = acc.modulos.into_iter().collect();
+        mods_vec.sort_by(|a, b| {
+            crate::norm::modulo_sort_key(a)
+                .partial_cmp(&crate::norm::modulo_sort_key(b))
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
+        let mod_str = mods_vec.join(", ");
+
+        let sev = if n_valv >= 8 {
+            "Alta (Error)"
+        } else if n_valv >= 5 {
+            "Media"
+        } else {
+            "Observación"
+        };
+
+        let val_txt = if (acc.valor - acc.valor.round()).abs() < 1e-6 {
+            format!("{:.0}", acc.valor)
+        } else {
+            format!("{:.1}", acc.valor)
+        };
+        let detalle = format!(
+            "{}: valor {} repetido en {} válvulas ({} ptos) · {}",
+            est, val_txt, n_valv, acc.n_puntos, valvs_str
+        );
+
+        let (fm, ft, fv, frid) = acc.first_ref.unwrap_or_else(|| {
+            let first = valvs_vec.first().cloned().unwrap_or_default();
+            (first.0, first.1, first.2, 0)
+        });
+
+        out.push(ConcurrenciaRow {
+            semana: acc.semana,
+            fecha,
+            dni,
+            nombres: acc.nombres,
+            modulo: mod_str,
+            labor: labor_lbl.to_string(),
+            estadio: est.to_string(),
+            valor_repetido: acc.valor,
+            n_valvulas: n_valv,
+            n_puntos: acc.n_puntos,
+            valvulas_detalle: valvs_str,
+            severidad: sev.to_string(),
+            detalle,
+            first_modulo: fm,
+            first_turno: ft,
+            first_valvula: fv,
+            first_row_id: frid,
+            row_ids: acc.row_ids,
+        });
+    }
+
+    out.sort_by(|a, b| {
+        b.n_valvulas
+            .cmp(&a.n_valvulas)
+            .then_with(|| b.n_puntos.cmp(&a.n_puntos))
+            .then_with(|| a.nombres.cmp(&b.nombres))
+            .then_with(|| a.estadio.cmp(&b.estadio))
+    });
+    out
+}
+
 /// Ejecuta la Auditoría Fase 2 completa para una labor ("Conteo de Flores" o "Conteo de Fases").
 pub fn calcular_auditoria_f2(
     datos: &[ConteoBdRow],
@@ -1375,6 +1565,7 @@ pub fn calcular_auditoria_f2_con_baseline(
     let mala_eval = identificar_mala_evaluacion(datos, df_hist, es_flores, umbral_mala_eval);
     let duplicidad = identificar_duplicidad(datos, es_flores);
     let plantas_totales = identificar_plantas_totales(datos, censo, es_flores);
+    let concurrencia = identificar_concurrencia_datos(datos, es_flores);
 
     let mut umbrales_dispersion: Vec<UmbralEmpiricoRow> = baseline.values().cloned().collect();
     umbrales_dispersion.sort_by(|a, b| a.estadio.cmp(&b.estadio));
@@ -1420,6 +1611,12 @@ pub fn calcular_auditoria_f2_con_baseline(
             tone: if plantas_totales.is_empty() { "success" } else { "danger" }.into(),
         });
     }
+    kpis.push(KpiCard {
+        label: "Concurrencia".into(),
+        value: concurrencia.len().to_string(),
+        sub: "Mismo valor en >3 válvulas".into(),
+        tone: if concurrencia.is_empty() { "success" } else { "warn" }.into(),
+    });
 
     AuditoriaF2Payload {
         labor: labor_lbl.to_string(),
@@ -1428,6 +1625,7 @@ pub fn calcular_auditoria_f2_con_baseline(
         mala_eval,
         duplicidad,
         plantas_totales,
+        concurrencia,
         umbrales_dispersion,
     }
 }

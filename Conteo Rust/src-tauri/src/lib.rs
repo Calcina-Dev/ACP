@@ -462,6 +462,8 @@ fn get_evaluadores(
     let mut dup = f2_fl.duplicidad;
     dup.extend(f2_fa.duplicidad);
     let plantas_tot = f2_fa.plantas_totales;
+    let mut conc = f2_fl.concurrencia;
+    conc.extend(f2_fa.concurrencia);
 
     Ok(calcular_evaluadores(
         &datos,
@@ -470,6 +472,7 @@ fn get_evaluadores(
         &mala,
         &dup,
         &plantas_tot,
+        &conc,
         &f1.fuera_fecha,
         &st.registro_errores,
         filters.semana,
@@ -1129,6 +1132,8 @@ fn exportar_reporte_evaluadores_xlsx(
     let mut dup = f2_fl.duplicidad;
     dup.extend(f2_fa.duplicidad);
     let plantas_tot = f2_fa.plantas_totales;
+    let mut conc = f2_fl.concurrencia;
+    conc.extend(f2_fa.concurrencia);
 
     let ev = calcular_evaluadores(
         &datos,
@@ -1137,6 +1142,7 @@ fn exportar_reporte_evaluadores_xlsx(
         &mala,
         &dup,
         &plantas_tot,
+        &conc,
         &f1.fuera_fecha,
         &st.registro_errores,
         filters.semana,
@@ -1159,8 +1165,8 @@ fn exportar_reporte_evaluadores_xlsx(
 
     let h_cons: Vec<String> = vec![
         "DNI", "Evaluador", "Módulos", "Ptos Evaluados", "Total Órganos",
-        "Error Digitación", "Mala Evaluación", "Duplicidad", "Plantas Totales", "Fuera de Fecha",
-        "Ubicación / Envío", "Total Errores", "Tasa Error %", "Estado",
+        "Error Digitación", "Mala Evaluación", "Duplicidad", "Plantas Totales", "Concurrencia",
+        "Fuera de Fecha", "Ubicación / Envío", "Total Errores", "Tasa Error %", "Estado",
     ]
     .into_iter()
     .map(String::from)
@@ -1179,6 +1185,7 @@ fn exportar_reporte_evaluadores_xlsx(
                 serde_json::json!(r.err_mala_eval),
                 serde_json::json!(r.err_duplicidad),
                 serde_json::json!(r.err_plantas_totales),
+                serde_json::json!(r.err_concurrencia),
                 serde_json::json!(r.err_fuera_fecha),
                 serde_json::json!(r.err_ubicacion),
                 serde_json::json!(r.total_errores),
@@ -1246,6 +1253,8 @@ fn exportar_reporte_evaluadores_xlsx(
             "DUP"
         } else if low.contains("plantas total") || low.contains("censo") {
             "PT"
+        } else if low.contains("concurrencia") {
+            "CONC"
         } else if low.contains("fuera") {
             "FF"
         } else {
@@ -1268,6 +1277,14 @@ fn exportar_reporte_evaluadores_xlsx(
                 pto_k,
                 lab_k(&r.labor),
                 b
+            ));
+        } else if b == "CONC" {
+            seen_det.insert(format!(
+                "{}|{}|{}|{}|CONC",
+                r.dni.trim(),
+                r.fecha.trim(),
+                lab_k(&r.labor),
+                r.valores_originales.trim()
             ));
         } else {
             seen_det.insert(format!(
@@ -1391,6 +1408,34 @@ fn exportar_reporte_evaluadores_xlsx(
                 severidad: pt.severidad.clone(),
                 detalle_error_original: pt.detalle.clone(),
                 valores_originales: format!("Prod: {:.0} | No Prod: {:.0} | Total: {:.0} (Censo {:.0}–{:.0})", pt.plantas_productivas, pt.plantas_no_productivas, pt.suma_plantas, pt.min_censo, pt.max_censo),
+                valores_corregidos: "Pendiente de revisión".to_string(),
+                observacion_datos: String::new(),
+                estado_error: "Pendiente de revisión (activo)".to_string(),
+            });
+        }
+    }
+    for c in &conc {
+        let val_orig_c = format!("{}: valor {:.0} en {} válvulas ({} ptos)", c.estadio, c.valor_repetido, c.n_valvulas, c.n_puntos);
+        let k = format!("{}|{}|{}|{}|CONC", c.dni.trim(), c.fecha.trim(), lab_k(&c.labor), val_orig_c);
+        if seen_det.insert(k) {
+            det_limpio.push(crate::models::RegistroErrorRow {
+                id_error: String::new(),
+                fecha_hora_registro: ts_now.clone(),
+                semana_num: filters.semana,
+                semana: c.semana.clone(),
+                fecha: c.fecha.clone(),
+                dni: c.dni.clone(),
+                nombres: c.nombres.clone(),
+                modulo: c.modulo.clone(),
+                turno: None,
+                valvula: None,
+                variedad: String::new(),
+                punto: None,
+                labor: c.labor.clone(),
+                categoria_error: "Concurrencia de Datos".to_string(),
+                severidad: c.severidad.clone(),
+                detalle_error_original: c.detalle.clone(),
+                valores_originales: val_orig_c,
                 valores_corregidos: "Pendiente de revisión".to_string(),
                 observacion_datos: String::new(),
                 estado_error: "Pendiente de revisión (activo)".to_string(),

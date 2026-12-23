@@ -848,8 +848,8 @@ async function renderAuditoriaDetallada() {
   ]);
   const digFlGrp = agruparDigPorValvula(f2FlAll.digitacion);
   const digFaGrp = agruparDigPorValvula(f2FaAll.digitacion);
-  const nErrFl = digFlGrp.length + f2FlAll.mala_eval.length + f2FlAll.duplicidad.length;
-  const nErrFa = digFaGrp.length + f2FaAll.mala_eval.length + f2FaAll.duplicidad.length + (f2FaAll.plantas_totales?.length || 0);
+  const nErrFl = digFlGrp.length + f2FlAll.mala_eval.length + f2FlAll.duplicidad.length + (f2FlAll.concurrencia?.length || 0);
+  const nErrFa = digFaGrp.length + f2FaAll.mala_eval.length + f2FaAll.duplicidad.length + (f2FaAll.plantas_totales?.length || 0) + (f2FaAll.concurrencia?.length || 0);
   const bFl = document.getElementById("badge_f2_flores");
   const bFa = document.getElementById("badge_f2_fases");
   const bRes = document.getElementById("badge_f2_resumen");
@@ -872,12 +872,14 @@ async function renderAuditoriaDetallada() {
       STATE.valSubF2 = "digitacion";
     }
     const plantasList = f2.plantas_totales || [];
+    const concList = f2.concurrencia || [];
     subbar.innerHTML = `<div class="rust-subtabs">
       <button class="rust-subtab-btn ${STATE.valSubF2 === "datos" ? "is-active" : ""}" data-f2="datos">Datos (BD)</button>
       <button class="rust-subtab-btn ${STATE.valSubF2 === "digitacion" ? "is-active" : ""}" data-f2="digitacion">Error de Digitación <span class="rust-subtab-count">${digGrp.length}</span></button>
       <button class="rust-subtab-btn ${STATE.valSubF2 === "mala_eval" ? "is-active" : ""}" data-f2="mala_eval">Mala Evaluación <span class="rust-subtab-count">${f2.mala_eval.length}</span></button>
       <button class="rust-subtab-btn ${STATE.valSubF2 === "duplicidad" ? "is-active" : ""}" data-f2="duplicidad">Duplicidad <span class="rust-subtab-count">${f2.duplicidad.length}</span></button>
       ${!esFlores ? `<button class="rust-subtab-btn ${STATE.valSubF2 === "plantas_totales" ? "is-active" : ""}" data-f2="plantas_totales">Plantas Totales <span class="rust-subtab-count">${plantasList.length}</span></button>` : ""}
+      <button class="rust-subtab-btn ${STATE.valSubF2 === "concurrencia" ? "is-active" : ""}" data-f2="concurrencia">Concurrencia <span class="rust-subtab-count">${concList.length}</span></button>
       <button id="btn_show_umbrales" class="rust-btn-sm" style="margin-left:auto;">Umbrales 2026 (P50–P95)</button>
     </div>`;
 
@@ -935,6 +937,18 @@ async function renderAuditoriaDetallada() {
         ]),
         rawItems: plantasList,
         onRowClick: (r) => openTendenciaModal(r.modulo, r.turno, r.valvula, false, r.row_id, "Plantas Totales", "fase2", r),
+      });
+    } else if (STATE.valSubF2 === "concurrencia") {
+      renderGenericTable(slot, {
+        exportName: esFlores ? "f2_flores_concurrencia" : "f2_fases_concurrencia",
+        headers: ["Semana", "Fecha", "Mód", "DNI", "Evaluador", "Fase / Estadio", "Valor Rep.", "Válvulas", "Ptos", "Severidad", "Válvulas Afectadas"],
+        rows: concList.map((r) => [
+          r.semana, r.fecha, r.modulo, r.dni, r.nombres, r.estadio,
+          r.valor_repetido, `${r.n_valvulas} válv.`, r.n_puntos,
+          { __html: sevPill(r.severidad) }, r.valvulas_detalle,
+        ]),
+        rawItems: concList,
+        onRowClick: (r) => openTendenciaModal(r.first_modulo, r.first_turno, r.first_valvula, esFlores, r.first_row_id, "Concurrencia de Datos", "fase2", r),
       });
     } else {
       renderGenericTable(slot, {
@@ -996,10 +1010,10 @@ async function renderAuditoriaDetallada() {
     if (STATE.valSubEv === "resumen") {
       renderGenericTable(slot, {
         exportName: "evaluadores_consolidado",
-        headers: ["DNI", "Evaluador", "Módulos", "Ptos Eval.", "Tot. Órganos", "Dig.", "Mala Eval.", "Dup.", "Pl. Tot.", "Fuera Fecha", "Ubic./Envío", "Total Err.", "Tasa%", "Estado"],
+        headers: ["DNI", "Evaluador", "Módulos", "Ptos Eval.", "Tot. Órganos", "Dig.", "Mala Eval.", "Dup.", "Pl. Tot.", "Conc.", "Fuera Fecha", "Ubic./Envío", "Total Err.", "Tasa%", "Estado"],
         rows: ev.resumen.map((r) => [
           r.dni, r.evaluador, r.modulos, r.puntos_evaluados, r.total_organos, r.err_digitacion,
-          r.err_mala_eval, r.err_duplicidad, r.err_plantas_totales ?? 0, r.err_fuera_fecha, r.err_ubicacion ?? 0,
+          r.err_mala_eval, r.err_duplicidad, r.err_plantas_totales ?? 0, r.err_concurrencia ?? 0, r.err_fuera_fecha, r.err_ubicacion ?? 0,
           r.total_errores, `${r.tasa_error_pct}%`, { __html: sevPill(r.estado) },
         ]),
       });
@@ -1144,6 +1158,24 @@ async function renderAuditoriaDetallada() {
           origRow: r,
         })
       );
+      (f2.concurrencia || []).forEach((r) =>
+        allRows.push({
+          lab,
+          cat: "Concurrencia de Datos",
+          fecha: r.fecha,
+          modulo: r.modulo,
+          turno: "—",
+          valvula: `${r.n_valvulas} válv.`,
+          punto: `${r.n_puntos} ptos`,
+          dni: r.dni,
+          nombres: r.nombres,
+          sev: r.severidad,
+          detalle: r.detalle,
+          row_id: r.first_row_id,
+          esFlores: lab === "Conteo de Flores",
+          origRow: r,
+        })
+      );
     };
     if (STATE.resumenF2Filtro !== "fases") pushF2(f2Fl, "Conteo de Flores");
     if (STATE.resumenF2Filtro !== "flores") pushF2(f2Fa, "Conteo de Fases");
@@ -1152,12 +1184,14 @@ async function renderAuditoriaDetallada() {
     const nMala = allRows.filter((x) => x.cat === "Mala Evaluación").length;
     const nDup = allRows.filter((x) => x.cat === "Duplicidad").length;
     const nPt = allRows.filter((x) => x.cat === "Plantas Totales").length;
+    const nConc = allRows.filter((x) => x.cat === "Concurrencia de Datos").length;
     renderKpis([
       { label: "Total Errores F2", value: String(allRows.length), sub: "En filtro activo", tone: allRows.length ? "danger" : "success" },
       { label: "Digitación", value: String(nDig), sub: "Dispersión / formato", tone: nDig ? "danger" : "success" },
       { label: "Mala Evaluación", value: String(nMala), sub: "Exceso vs pares", tone: nMala ? "warn" : "success" },
       { label: "Duplicidad", value: String(nDup), sub: "Matriz 4 reglas ACP", tone: nDup ? "warn" : "success" },
       { label: "Plantas Totales", value: String(nPt), sub: "Fuera de rango Censo 2026", tone: nPt ? "danger" : "success" },
+      { label: "Concurrencia", value: String(nConc), sub: "Mismo valor en >3 válvulas", tone: nConc ? "warn" : "success" },
     ]);
 
     subbar.innerHTML = `<div class="rust-subtabs">
@@ -1186,7 +1220,10 @@ async function renderAuditoriaDetallada() {
         { __html: sevPill(r.sev) }, r.detalle,
       ]),
       rawItems: allRows,
-      onRowClick: (r) => openTendenciaModal(r.modulo, r.turno, r.valvula, r.esFlores, r.row_id, r.cat, "fase2", r.origRow),
+      onRowClick: (r) =>
+        r.cat === "Concurrencia de Datos"
+          ? openTendenciaModal(r.origRow.first_modulo, r.origRow.first_turno, r.origRow.first_valvula, r.esFlores, r.origRow.first_row_id, r.cat, "fase2", r.origRow)
+          : openTendenciaModal(r.modulo, r.turno, r.valvula, r.esFlores, r.row_id, r.cat, "fase2", r.origRow),
     });
   }
 }
@@ -1893,6 +1930,7 @@ async function openTendenciaModal(modulo, turno, valvula, esFlores, focusRowId, 
   const isMalaModal = !isFase1Modal && categoriaError === "Mala Evaluación";
   const isDupModal = !isFase1Modal && categoriaError === "Duplicidad";
   const isPlantasModal = !isFase1Modal && categoriaError === "Plantas Totales";
+  const isConcModal = !isFase1Modal && categoriaError === "Concurrencia de Datos";
 
   const isDetalleDatos = isFase1Modal && categoriaError === "Detalle Datos";
 
@@ -1916,6 +1954,8 @@ async function openTendenciaModal(modulo, turno, valvula, esFlores, focusRowId, 
       ? "Duplicidad"
       : isPlantasModal
       ? "Plantas Totales (Censo)"
+      : isConcModal
+      ? "Concurrencia de Datos"
       : "Tendencia Histórica";
     const labCls = esFlores ? "is-flores" : "is-fases";
     titleEl.innerHTML = `
@@ -2202,7 +2242,9 @@ async function openTendenciaModal(modulo, turno, valvula, esFlores, focusRowId, 
     STATE.editingRow = row
       ? {
           row_id: row.row_id,
-          all_row_ids: payload.filas_actuales.map((x) => x.row_id).filter(Boolean),
+          all_row_ids: isConcModal && ctxRow?.row_ids?.length
+            ? ctxRow.row_ids
+            : payload.filas_actuales.map((x) => x.row_id).filter(Boolean),
           categoria_error: categoriaError,
           esFlores,
           isFase1Modal,
@@ -2218,13 +2260,13 @@ async function openTendenciaModal(modulo, turno, valvula, esFlores, focusRowId, 
 
     const isReadOnlySummary =
       isFase1Modal && ["Eval. No Asignado", "Fuera de Fecha", "Detalle Datos"].includes(categoriaError || "");
-    // Paridad Conteo R: Digitación, Mala Evaluación y Plantas Totales no eliminan registros; Duplicidad / F1 Sobrante sí permiten eliminar
-    const allowDeleteInModal = !isReadOnlySummary && !isDigModal && !isMalaModal && !isPlantasModal;
+    // Paridad Conteo R: Digitación, Mala Evaluación, Plantas Totales y Concurrencia no eliminan registros; Duplicidad / F1 Sobrante sí permiten eliminar
+    const allowDeleteInModal = !isReadOnlySummary && !isDigModal && !isMalaModal && !isPlantasModal && !isConcModal;
     const saveBtn = document.getElementById("btn_modal_save");
 
     delBtn.style.display = allowDeleteInModal ? "" : "none";
     if (saveBtn) saveBtn.style.display = isReadOnlySummary ? "none" : "";
-    if (valOkBtn) valOkBtn.style.display = isDigModal || isMalaModal || isPlantasModal ? "" : "none";
+    if (valOkBtn) valOkBtn.style.display = isDigModal || isMalaModal || isPlantasModal || isConcModal ? "" : "none";
     const numField = (id, lbl, val) =>
       `<div class="rust-field"><label>${lbl}</label><input id="ed_${id}" type="number" step="1" value="${val ?? 0}" /></div>`;
 
@@ -2732,6 +2774,43 @@ async function openTendenciaModal(modulo, turno, valvula, esFlores, focusRowId, 
               <span class="dig-modal-kpi-sub">Valor actual en BD</span>
             </div>
           </div>`;
+      } else if (isConcModal && ctxRow) {
+        const sc = sevClsOf(ctxRow.severidad);
+        bannerHtml = `
+          <div class="dig-modal-banner ${sc}">
+            <div class="dig-modal-banner-left">
+              <span class="dig-modal-banner-dot ${sc}"></span>
+              <div>
+                <div class="dig-modal-banner-title">Concurrencia detectada en ${esc(ctxRow.estadio)} · Valor ${ctxRow.valor_repetido}</div>
+                <div class="dig-modal-banner-sub">${esc(ctxRow.nombres)} (DNI ${esc(ctxRow.dni)}) repitió el valor <b>${ctxRow.valor_repetido}</b> el <b>${esc(ctxRow.fecha)}</b> en <b>${ctxRow.n_valvulas} válvulas</b> (${ctxRow.n_puntos} puntos): ${esc(ctxRow.valvulas_detalle)}</div>
+              </div>
+            </div>
+            <span class="dig-modal-sev-badge ${sc}">${esc(ctxRow.severidad)}</span>
+          </div>`;
+
+        kpisHtml = `
+          <div class="dig-modal-kpis">
+            <div class="dig-modal-kpi is-alert">
+              <span class="dig-modal-kpi-lbl">Valor Repetido</span>
+              <span class="dig-modal-kpi-val">${ctxRow.valor_repetido}</span>
+              <span class="dig-modal-kpi-sub">${esc(ctxRow.estadio)}</span>
+            </div>
+            <div class="dig-modal-kpi is-alert">
+              <span class="dig-modal-kpi-lbl">Válvulas Distintas</span>
+              <span class="dig-modal-kpi-val">${ctxRow.n_valvulas} válv.</span>
+              <span class="dig-modal-kpi-sub">Umbral alerta: &gt; 3 válvulas</span>
+            </div>
+            <div class="dig-modal-kpi">
+              <span class="dig-modal-kpi-lbl">Puntos Repetidos</span>
+              <span class="dig-modal-kpi-val">${ctxRow.n_puntos} ptos</span>
+              <span class="dig-modal-kpi-sub">${esc(ctxRow.fecha)}</span>
+            </div>
+            <div class="dig-modal-kpi">
+              <span class="dig-modal-kpi-lbl">Módulos</span>
+              <span class="dig-modal-kpi-val" style="font-size:14px;">M${esc(ctxRow.modulo)}</span>
+              <span class="dig-modal-kpi-sub">${esc(ctxRow.labor)}</span>
+            </div>
+          </div>`;
       }
 
       // Identificar exactamente qué estadio(s) dispararon el error para resaltar sus celdas, inputs y mostrar tag "Revisar: ..."
@@ -2782,6 +2861,8 @@ async function openTendenciaModal(modulo, turno, valvula, esFlores, focusRowId, 
       } else if (isPlantasModal) {
         flaggedStages.add("Plantas Productivas");
         flaggedStages.add("Plantas No Productivas");
+      } else if (isConcModal && ctxRow?.estadio) {
+        flaggedStages.add(ctxRow.estadio);
       }
       const revisarTagsHtml = flaggedStages.size
         ? `<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin:10px 0 6px;">
@@ -2858,7 +2939,7 @@ async function openTendenciaModal(modulo, turno, valvula, esFlores, focusRowId, 
           </div>`
         : "";
 
-      const chartCardHtml = !isDupModal && !isPlantasModal
+      const chartCardHtml = !isDupModal && !isPlantasModal && !isConcModal
         ? `<div class="dig-modal-chart-card">
             <div class="dig-modal-chart-toolbar">
               <div class="dig-modal-chart-title" style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
@@ -2994,7 +3075,7 @@ async function openTendenciaModal(modulo, turno, valvula, esFlores, focusRowId, 
           </div>
         </div>`;
 
-      if (!isDupModal && !isPlantasModal) {
+      if (!isDupModal && !isPlantasModal && !isConcModal) {
         drawF2Plot();
         const stSel = document.getElementById("f2_stage_select");
         if (stSel) {
@@ -3121,7 +3202,7 @@ function openExportErroresPngModal({ fase, semana, f1, f2Rows, evData }) {
           <thead>
             <tr>
               <th>DNI</th><th>Evaluador</th><th>Mód.</th><th class="is-num">Ptos</th>
-              <th class="is-num">Dig.</th><th class="is-num">Mala</th><th class="is-num">Dup.</th><th class="is-num">Pl.Tot</th>
+              <th class="is-num">Dig.</th><th class="is-num">Mala</th><th class="is-num">Dup.</th><th class="is-num">Pl.Tot</th><th class="is-num">Conc.</th>
               <th class="is-num">F. Fecha</th><th class="is-num">Ubic.</th><th class="is-num">Total</th>
               <th class="is-num">Tasa%</th><th>Estado</th>
             </tr>
@@ -3138,6 +3219,7 @@ function openExportErroresPngModal({ fase, semana, f1, f2Rows, evData }) {
                   <td class="is-num">${r.err_mala_eval || "·"}</td>
                   <td class="is-num">${r.err_duplicidad || "·"}</td>
                   <td class="is-num">${r.err_plantas_totales || "·"}</td>
+                  <td class="is-num">${r.err_concurrencia || "·"}</td>
                   <td class="is-num">${r.err_fuera_fecha || "·"}</td>
                   <td class="is-num">${r.err_ubicacion || "·"}</td>
                   <td class="is-num"><span style="background:#f4f4f5;border-radius:99px;padding:2px 8px;font-weight:700;">${r.total_errores}</span></td>
@@ -3153,6 +3235,7 @@ function openExportErroresPngModal({ fase, semana, f1, f2Rows, evData }) {
               <td class="is-num">${sumC((r) => r.err_mala_eval)}</td>
               <td class="is-num">${sumC((r) => r.err_duplicidad)}</td>
               <td class="is-num">${sumC((r) => r.err_plantas_totales || 0)}</td>
+              <td class="is-num">${sumC((r) => r.err_concurrencia || 0)}</td>
               <td class="is-num">${sumC((r) => r.err_fuera_fecha)}</td>
               <td class="is-num">${sumC((r) => r.err_ubicacion || 0)}</td>
               <td class="is-num">${sumErr}</td>
@@ -3629,7 +3712,7 @@ function openExportErroresPngModal({ fase, semana, f1, f2Rows, evData }) {
         }
         return "Registro duplicado en el mismo punto — verificar cuál corresponde";
       }
-      if (cat === "Plantas Totales") {
+      if (cat === "Plantas Totales" || cat === "Concurrencia de Datos") {
         return s;
       }
       return s;
@@ -3642,7 +3725,10 @@ function openExportErroresPngModal({ fase, semana, f1, f2Rows, evData }) {
       const kEv = r.dni || r.nombres || "Sin DNI";
       if (!byEv.has(kEv)) byEv.set(kEv, { dni: r.dni, nom: r.nombres, byValv: new Map() });
       const evObj = byEv.get(kEv);
-      const kValv = `${r.modulo}|${r.turno}|${r.valvula}|${r.lab}|${r.cat}`;
+      const isConcRow = r.cat === "Concurrencia de Datos";
+      const kValv = isConcRow
+        ? `CONC|${r.fecha}|${r.lab}|${r.origRow?.estadio || ""}|${r.origRow?.valor_repetido ?? ""}`
+        : `${r.modulo}|${r.turno}|${r.valvula}|${r.lab}|${r.cat}`;
       if (!evObj.byValv.has(kValv)) {
         const item = {
           modulo: r.modulo,
@@ -3651,6 +3737,9 @@ function openExportErroresPngModal({ fase, semana, f1, f2Rows, evData }) {
           lab: r.lab,
           cat: r.cat,
           sev: r.sev,
+          isConc: isConcRow,
+          concTitle: isConcRow ? `${r.origRow?.n_valvulas || ""} válvulas · M${r.modulo}` : "",
+          concSub: isConcRow ? `${r.lab} · ${r.fecha} · ${r.origRow?.n_puntos || 0} ptos` : "",
           puntos: new Set(),
           msg: simplificarDetalleF2(r.cat, r.detalle),
         };
@@ -3658,7 +3747,7 @@ function openExportErroresPngModal({ fase, semana, f1, f2Rows, evData }) {
         allGrouped.push(item);
       }
       const vObj = evObj.byValv.get(kValv);
-      if (r.punto !== undefined && r.punto !== null && String(r.punto).trim() !== "") {
+      if (!isConcRow && r.punto !== undefined && r.punto !== null && String(r.punto).trim() !== "") {
         vObj.puntos.add(String(r.punto));
       }
     });
@@ -3667,6 +3756,7 @@ function openExportErroresPngModal({ fase, semana, f1, f2Rows, evData }) {
     const nMala = allGrouped.filter((x) => x.cat === "Mala Evaluación").length;
     const nDup = allGrouped.filter((x) => x.cat === "Duplicidad").length;
     const nPt = allGrouped.filter((x) => x.cat === "Plantas Totales").length;
+    const nConc = allGrouped.filter((x) => x.cat === "Concurrencia de Datos").length;
     const totValvsF2 = allGrouped.length;
     headerBadgeTxt = `${totValvsF2} ${totValvsF2 === 1 ? "válvula por revisar" : "válvulas por revisar"}`;
     headerDotCol = totValvsF2 > 0 ? "#ef4444" : "#10b981";
@@ -3692,8 +3782,8 @@ function openExportErroresPngModal({ fase, semana, f1, f2Rows, evData }) {
                     return `
                     <div style="display:grid;grid-template-columns:205px 1fr auto;gap:12px;align-items:center;padding:8px 14px;${idx < items.length - 1 ? "border-bottom:1px solid #f4f4f5;" : ""}">
                       <div>
-                        <div style="font-size:12.5px;font-weight:600;color:#09090b;">Módulo ${esc(it.modulo)} · T${it.turno} · V${it.valvula}</div>
-                        <div style="font-size:11px;color:#71717a;margin-top:2px;">${esc(it.lab)}${ptsList ? ` · ${esc(ptsList)}` : ""}</div>
+                        <div style="font-size:12.5px;font-weight:600;color:#09090b;">${it.isConc ? esc(it.concTitle) : `Módulo ${esc(it.modulo)} · T${it.turno} · V${it.valvula}`}</div>
+                        <div style="font-size:11px;color:#71717a;margin-top:2px;">${it.isConc ? esc(it.concSub) : `${esc(it.lab)}${ptsList ? ` · ${esc(ptsList)}` : ""}`}</div>
                       </div>
                       <div style="font-size:12px;color:#3f3f46;"><b>${esc(it.cat)}:</b> ${esc(it.msg)}</div>
                       <span style="background:#fffbeb;color:#b45309;border:1px solid #fde68a;border-radius:999px;padding:2px 8px;font-size:10.5px;font-weight:600;">${esc(it.sev)}</span>
@@ -3711,11 +3801,12 @@ function openExportErroresPngModal({ fase, semana, f1, f2Rows, evData }) {
           <span style="font-size:11px;font-weight:700;background:#18181b;color:#fff;padding:2px 7px;border-radius:6px;">01</span>
           <span style="font-size:13.5px;font-weight:650;color:#09090b;">Qué debe revisar cada evaluador</span>
         </div>
-        <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin-bottom:12px;">
+        <div style="display:grid;grid-template-columns:repeat(5,1fr);gap:8px;margin-bottom:12px;">
           ${kpiMini("Error de Digitación", nDig, "#ef4444")}
           ${kpiMini("Mala Evaluación", nMala, "#f97316")}
           ${kpiMini("Duplicidad", nDup, "#8b5cf6")}
           ${kpiMini("Plantas Totales", nPt, "#dc2626")}
+          ${kpiMini("Concurrencia", nConc, "#0284c7")}
         </div>
         ${cardsHtml}
       </div>`;

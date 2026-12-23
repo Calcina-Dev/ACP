@@ -2,8 +2,8 @@ use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 
 use crate::engines::auditoria_f2::{
-    calcular_total_organos_acp, DuplicidadRow, ErrorDigitacionRow, MalaEvaluacionRow,
-    PlantasTotalesRow,
+    calcular_total_organos_acp, ConcurrenciaRow, DuplicidadRow, ErrorDigitacionRow,
+    MalaEvaluacionRow, PlantasTotalesRow,
 };
 use crate::engines::validacion_f1::FueraFechaRow;
 use crate::models::{ConteoBdRow, KpiCard, ProgramacionRow, RegistroErrorRow};
@@ -21,6 +21,7 @@ pub struct ResumenEvaluadorRow {
     pub err_fuera_fecha: usize,
     pub err_ubicacion: usize,
     pub err_plantas_totales: usize,
+    pub err_concurrencia: usize,
     pub err_registro_hist: usize,
     pub total_errores: usize,
     pub tasa_error_pct: f64,
@@ -55,6 +56,7 @@ pub fn calcular_evaluadores(
     mala: &[MalaEvaluacionRow],
     dup: &[DuplicidadRow],
     plantas_tot: &[PlantasTotalesRow],
+    concurrencia: &[ConcurrenciaRow],
     ff: &[FueraFechaRow],
     registro_errores: &[RegistroErrorRow],
     sem_filtro: Option<i32>,
@@ -74,6 +76,7 @@ pub fn calcular_evaluadores(
         ff_keys: HashSet<String>,
         ubic_keys: HashSet<String>,
         pt_keys: HashSet<String>,
+        conc_keys: HashSet<String>,
         err_hist: usize,
     }
 
@@ -93,6 +96,7 @@ pub fn calcular_evaluadores(
             ff_keys: HashSet::new(),
             ubic_keys: HashSet::new(),
             pt_keys: HashSet::new(),
+            conc_keys: HashSet::new(),
             err_hist: 0,
         });
         if e.nombre.is_empty() && !nom.is_empty() {
@@ -170,6 +174,16 @@ pub fn calcular_evaluadores(
             pt.punto
         ));
     }
+    for c in concurrencia {
+        let e = get_or_insert(&mut map, &c.dni, &c.nombres, &c.first_modulo);
+        e.conc_keys.insert(format!(
+            "{}|{}|{}|{:.0}",
+            c.fecha,
+            lab_key(&c.labor),
+            c.estadio,
+            c.valor_repetido
+        ));
+    }
     for f in ff {
         let e = get_or_insert(&mut map, &f.dni, &f.nombres, &f.modulo);
         e.ff_keys.insert(format!(
@@ -199,6 +213,8 @@ pub fn calcular_evaluadores(
             "DUP"
         } else if low.contains("plantas total") || low.contains("censo") {
             "PT"
+        } else if low.contains("concurrencia") {
+            "CONC"
         } else if low.contains("fuera") {
             "FF"
         } else {
@@ -225,6 +241,8 @@ pub fn calcular_evaluadores(
         if b == "DUP" || b == "PT" {
             let vk = crate::norm::normalizar_variedad_clave(&re.variedad);
             seen_reg.insert(format!("{}|{}|{}|{}|{}|{}|{}|{}", re.dni.trim(), re.modulo.trim(), t, v, vk, pto_k, lk, b));
+        } else if b == "CONC" {
+            seen_reg.insert(format!("{}|{}|{}|{}|CONC", re.dni.trim(), re.fecha.trim(), lk, re.valores_originales.trim()));
         } else {
             seen_reg.insert(format!("{}|{}|{}|{}|{}|{}|{}", re.dni.trim(), re.modulo.trim(), t, v, pto_k, lk, b));
         }
@@ -253,6 +271,8 @@ pub fn calcular_evaluadores(
                 crate::norm::normalizar_variedad_clave(&re.variedad),
                 pto
             ));
+        } else if cat_low.contains("concurrencia") {
+            e.conc_keys.insert(format!("{}|{}|{}", re.fecha.trim(), lk, re.valores_originales.trim()));
         } else if cat_low.contains("ubicaci") || cat_low.contains("envío") || cat_low.contains("envio") {
             e.ubic_keys.insert(format!("{}|{}|{}|{}|{}", re.modulo, t, v, pto, lk));
         }
@@ -374,6 +394,34 @@ pub fn calcular_evaluadores(
             });
         }
     }
+    for c in concurrencia {
+        let val_orig_c = format!("{}: valor {:.0} en {} válvulas ({} ptos)", c.estadio, c.valor_repetido, c.n_valvulas, c.n_puntos);
+        let k = format!("{}|{}|{}|{}|CONC", c.dni.trim(), c.fecha.trim(), lab_key(&c.labor), val_orig_c);
+        if seen_reg.insert(k) {
+            reg_filtrado.push(RegistroErrorRow {
+                id_error: String::new(),
+                fecha_hora_registro: ts_now.clone(),
+                semana_num: sem_filtro,
+                semana: c.semana.clone(),
+                fecha: c.fecha.clone(),
+                dni: c.dni.clone(),
+                nombres: c.nombres.clone(),
+                modulo: c.modulo.clone(),
+                turno: None,
+                valvula: None,
+                variedad: String::new(),
+                punto: None,
+                labor: c.labor.clone(),
+                categoria_error: "Concurrencia de Datos".to_string(),
+                severidad: c.severidad.clone(),
+                detalle_error_original: c.detalle.clone(),
+                valores_originales: val_orig_c,
+                valores_corregidos: "Pendiente de revisión".to_string(),
+                observacion_datos: String::new(),
+                estado_error: "Pendiente de revisión (activo)".to_string(),
+            });
+        }
+    }
     for f in ff {
         let k = format!("{}|{}|{}|{}|0|{}|FF", f.dni.trim(), f.modulo.trim(), f.turno, f.valvula, lab_key(&f.labor));
         if seen_reg.insert(k) {
@@ -421,7 +469,8 @@ pub fn calcular_evaluadores(
         let err_ff = acc.ff_keys.len();
         let err_ubic = acc.ubic_keys.len();
         let err_pt = acc.pt_keys.len();
-        let total_err = err_dig + err_mala + err_dup + err_ff + err_ubic + err_pt;
+        let err_conc = acc.conc_keys.len();
+        let total_err = err_dig + err_mala + err_dup + err_ff + err_ubic + err_pt + err_conc;
         let tasa = if total_pts > 0 {
             ((total_err as f64 / total_pts as f64) * 1000.0).round() / 10.0
         } else {
@@ -449,6 +498,7 @@ pub fn calcular_evaluadores(
             err_fuera_fecha: err_ff,
             err_ubicacion: err_ubic,
             err_plantas_totales: err_pt,
+            err_concurrencia: err_conc,
             err_registro_hist: acc.err_hist,
             total_errores: total_err,
             tasa_error_pct: tasa,
