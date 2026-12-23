@@ -2023,6 +2023,8 @@ pub fn calcular_modal_tendencia(
     turno: i32,
     valvula: i32,
     es_flores: bool,
+    row_ids_scope: Option<&[usize]>,
+    por_turno: bool,
 ) -> ModalTendenciaPayload {
     let mut por_sem: HashMap<i32, StageSums> = HashMap::new();
     let mut por_sem_pto: HashMap<(i32, i32), StageSums> = HashMap::new();
@@ -2122,16 +2124,45 @@ pub fn calcular_modal_tendencia(
         .collect();
     serie_por_punto.sort_by_key(|p| (p.semana, p.punto));
 
-    let filas_actuales: Vec<ConteoBdRow> = datos_actuales
-        .iter()
-        .filter(|r| {
-            r.es_flores() == es_flores
-                && r.modulo_norm() == modulo
-                && r.turno == Some(turno)
-                && r.valvula == Some(valvula)
-        })
-        .cloned()
-        .collect();
+    let mut filas_actuales: Vec<ConteoBdRow> = if let Some(ids) = row_ids_scope.filter(|v| !v.is_empty()) {
+        let id_set: HashSet<usize> = ids.iter().copied().collect();
+        datos_actuales
+            .iter()
+            .filter(|r| r.row_id.map(|id| id_set.contains(&id)).unwrap_or(false))
+            .cloned()
+            .collect()
+    } else if por_turno {
+        datos_actuales
+            .iter()
+            .filter(|r| {
+                r.es_flores() == es_flores
+                    && r.modulo_norm() == modulo
+                    && r.turno == Some(turno)
+            })
+            .cloned()
+            .collect()
+    } else {
+        datos_actuales
+            .iter()
+            .filter(|r| {
+                r.es_flores() == es_flores
+                    && r.modulo_norm() == modulo
+                    && r.turno == Some(turno)
+                    && r.valvula == Some(valvula)
+            })
+            .cloned()
+            .collect()
+    };
+    if row_ids_scope.is_some() || por_turno {
+        filas_actuales.sort_by(|a, b| {
+            crate::norm::modulo_sort_key(&a.modulo_norm())
+                .partial_cmp(&crate::norm::modulo_sort_key(&b.modulo_norm()))
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then_with(|| a.turno.unwrap_or(0).cmp(&b.turno.unwrap_or(0)))
+                .then_with(|| a.valvula.unwrap_or(0).cmp(&b.valvula.unwrap_or(0)))
+                .then_with(|| a.punto.unwrap_or(0).cmp(&b.punto.unwrap_or(0)))
+        });
+    }
 
     ModalTendenciaPayload {
         modulo: modulo.to_string(),

@@ -609,6 +609,7 @@ fn save_cosechables_prog(
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 fn get_modal_tendencia(
     state: State<SharedState>,
     filters: MasterFilters,
@@ -616,6 +617,8 @@ fn get_modal_tendencia(
     turno: i32,
     valvula: i32,
     es_flores: bool,
+    row_ids_scope: Option<Vec<usize>>,
+    por_turno: Option<bool>,
 ) -> Result<ModalTendenciaPayload, String> {
     let st = state.read().map_err(|e| e.to_string())?;
     let datos = st.filtrar_bd(&filters);
@@ -626,6 +629,8 @@ fn get_modal_tendencia(
         turno,
         valvula,
         es_flores,
+        row_ids_scope.as_deref(),
+        por_turno.unwrap_or(false),
     ))
 }
 

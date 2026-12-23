@@ -1964,12 +1964,17 @@ async function renderCompararProdTab() {
 
 async function openTendenciaModal(modulo, turno, valvula, esFlores, focusRowId, categoriaError, modoModal = null, ctxRow = null) {
   const filters = getFilters();
+  const isConcPre = categoriaError === "Concurrencia de Datos";
+  const isTurnoPlantasPre =
+    categoriaError === "Digitación" && String(ctxRow?.detalle || "").includes("[Turno ");
   const payload = await invoke("get_modal_tendencia", {
     filters,
     modulo,
     turno,
     valvula,
     esFlores,
+    rowIdsScope: isConcPre && ctxRow?.row_ids?.length ? ctxRow.row_ids : null,
+    porTurno: isTurnoPlantasPre ? true : null,
   });
 
   // Determinar si es modal de corrección Fase 1 (sin gráfico de tendencia ni "Validar como correcto")
@@ -2990,18 +2995,23 @@ async function openTendenciaModal(modulo, turno, valvula, esFlores, focusRowId, 
       const organHeadersF2 = esFlores
         ? `<th style="text-align:right;">Bot.</th><th style="text-align:right;">Flo.</th><th style="text-align:right;">Yem.</th>`
         : `<th style="text-align:right;">B.Peq</th><th style="text-align:right;">B.Ver</th><th style="text-align:right;">F1</th><th style="text-align:right;">F2</th><th style="text-align:right;">Cre.</th><th style="text-align:right;">Mad.</th><th style="text-align:right;">Cos.</th><th style="text-align:right;">P.Prod</th><th style="text-align:right;">P.NoPr</th>`;
+      const showValvColF2 = isConcModal || isTurnoPlantasPre;
       const f2PointsRows = payload.filas_actuales
         .map((pt, idx) => {
           const isSel = pt.row_id === row.row_id;
           const isObsRow =
-            (isDigModal && ctxRow && (pt.row_id === ctxRow.row_id || pt.Punto === ctxRow.punto)) ||
+            (isDigModal && ctxRow && (isTurnoPlantasPre ? pt.row_id === ctxRow.row_id : (pt.row_id === ctxRow.row_id || pt.Punto === ctxRow.punto))) ||
             ((isPlantasModal || isCosechModal) && ctxRow && pt.row_id === ctxRow.row_id) ||
+            isConcModal ||
             (isMalaModal && ctxRow && (ctxRow.row_ids || []).includes(pt.row_id));
           const rowBgStyle = isObsRow
             ? "background:#FEF2F2;box-shadow:inset 3px 0 0 #DC2626;"
             : "";
-          const obsPill = isObsRow
-            ? ` <span class="rust-pill sev-critica" style="font-size:9.5px;padding:1px 6px;margin-left:4px;">${isDigModal ? "Observado" : "Anómalo"}</span>`
+          const obsPill = isObsRow && !isConcModal
+            ? ` <span class="rust-pill sev-critica" style="font-size:9.5px;padding:1px 6px;margin-left:4px;">${isDigModal ? "Observado" : isMalaModal ? "Anómalo" : "Error"}</span>`
+            : "";
+          const valvCell = showValvColF2
+            ? `<td style="font-weight:700;white-space:nowrap;">M${esc(pt.Modulo ?? payload.modulo)}-T${pt.Turno ?? payload.turno}-V${pt.Valvula ?? "-"}</td>`
             : "";
           const organCells = esFlores
             ? cellHi(isObsRow, "Botones Florales", pt["Botones Florales"] ?? 0) +
@@ -3019,6 +3029,7 @@ async function openTendenciaModal(modulo, turno, valvula, esFlores, focusRowId, 
           return `
             <tr class="${isSel ? "is-selected" : ""}" style="${rowBgStyle}" data-switch-row="${pt.row_id}">
               <td style="font-weight:700;color:${isObsRow ? "#DC2626" : "#64748b"};">#${idx + 1}</td>
+              ${valvCell}
               <td><b style="${isObsRow ? "color:#B91C1C;" : ""}">P${pt.Punto ?? "-"}</b>${obsPill}</td>
               <td>${esc(pt.Fecha || "-")}</td>
               <td><div style="font-weight:600;">${esc(pt.Nombres || "-")}</div><div style="font-size:10.5px;color:#64748b;">${esc(pt.DNI || "")}</div></td>
@@ -3137,7 +3148,7 @@ async function openTendenciaModal(modulo, turno, valvula, esFlores, focusRowId, 
             <table class="ek-f1-table">
               <thead>
                 <tr>
-                  <th>#</th><th>Pto</th><th>Fecha</th><th>Evaluador</th><th style="text-align:right;">Mues.</th>
+                  <th>#</th>${showValvColF2 ? "<th>Válvula</th>" : ""}<th>Pto</th><th>Fecha</th><th>Evaluador</th><th style="text-align:right;">Mues.</th>
                   ${organHeadersF2}
                   <th style="text-align:right;">Tot.</th>
                   ${allowDeleteInModal ? `<th style="text-align:right;">Acción</th>` : ""}
