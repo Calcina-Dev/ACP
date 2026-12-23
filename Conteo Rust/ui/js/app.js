@@ -947,6 +947,41 @@ async function renderAuditoriaDetallada() {
     });
   };
 
+  // Agrupar Plantas Totales por (Semana, Módulo, Turno, Válvula, Variedad)
+  const agruparPlantasPorValvula = (list) => {
+    const map = new Map();
+    const sevRank = (s) => (s === "Alta (Error)" || s === "Crítica" ? 0 : s === "Media" ? 1 : 2);
+    (list || []).forEach((r) => {
+      const k = `${r.semana}|${r.modulo}|${r.turno}|${r.valvula}|${r.variedad}`;
+      if (!map.has(k)) {
+        map.set(k, { ...r, _rows: [r] });
+      } else {
+        const g = map.get(k);
+        g._rows.push(r);
+        if (sevRank(r.severidad) < sevRank(g.severidad)) g.severidad = r.severidad;
+      }
+    });
+    return [...map.values()]
+      .map((g) => {
+        const sorted = [...g._rows].sort((a, b) => (a.punto || 0) - (b.punto || 0));
+        const worst = [...sorted].sort((a, b) => Math.abs(b.desviacion || 0) - Math.abs(a.desviacion || 0))[0] || sorted[0];
+        const ptosTxt = sorted.map((x) => `P${x.punto}`).join(", ");
+        const totalsTxt = sorted.map((x) => `${x.suma_plantas}`).join(" | ");
+        const detParts = sorted
+          .map((x) => `P${x.punto}: ${x.suma_plantas} (${x.desviacion > 0 ? "+" : ""}${x.desviacion})`)
+          .join(" | ");
+        return {
+          ...worst,
+          severidad: g.severidad,
+          _ptos_txt: ptosTxt,
+          _totales_txt: totalsTxt,
+          _all_row_ids: sorted.map((x) => x.row_id).filter(Boolean),
+          detalle: `${detParts} · Censo [${worst.min_censo} – ${worst.max_censo}]`,
+        };
+      })
+      .sort((a, b) => Math.abs(b.desviacion || 0) - Math.abs(a.desviacion || 0));
+  };
+
   // Actualizar contadores de errores en Conteo (Flores), Fase (Fases) y Resumen de Errores (agrupados por válvula)
   const [f2FlAll, f2FaAll] = await Promise.all([
     invoke("get_auditoria_f2", { filters, labor: "Conteo de Flores" }),
@@ -954,8 +989,9 @@ async function renderAuditoriaDetallada() {
   ]);
   const digFlGrp = agruparDigPorValvula(f2FlAll.digitacion);
   const digFaGrp = agruparDigPorValvula(f2FaAll.digitacion);
+  const ptFaGrp = agruparPlantasPorValvula(f2FaAll.plantas_totales);
   const nErrFl = digFlGrp.length + f2FlAll.mala_eval.length + f2FlAll.duplicidad.length + (f2FlAll.concurrencia?.length || 0);
-  const nErrFa = digFaGrp.length + f2FaAll.mala_eval.length + f2FaAll.duplicidad.length + (f2FaAll.plantas_totales?.length || 0) + (f2FaAll.concurrencia?.length || 0) + (f2FaAll.cosechables_no_prog?.length || 0);
+  const nErrFa = digFaGrp.length + f2FaAll.mala_eval.length + f2FaAll.duplicidad.length + ptFaGrp.length + (f2FaAll.concurrencia?.length || 0) + (f2FaAll.cosechables_no_prog?.length || 0);
   const bFl = document.getElementById("badge_f2_flores");
   const bFa = document.getElementById("badge_f2_fases");
   const bRes = document.getElementById("badge_f2_resumen");
@@ -969,7 +1005,11 @@ async function renderAuditoriaDetallada() {
     const f2 = esFlores ? f2FlAll : f2FaAll;
     const digGrp = esFlores ? digFlGrp : digFaGrp;
     const kpisAdj = (f2.kpis || []).map((kp) =>
-      kp.label === "Digitación" ? { ...kp, value: String(digGrp.length) } : kp
+      kp.label === "Digitación"
+        ? { ...kp, value: String(digGrp.length) }
+        : kp.label === "Plantas Totales"
+        ? { ...kp, value: String(ptFaGrp.length) }
+        : kp
     );
     renderKpis(kpisAdj);
     STATE.lastUmbrales = f2.umbrales_dispersion || [];
@@ -977,7 +1017,7 @@ async function renderAuditoriaDetallada() {
     if (esFlores && (STATE.valSubF2 === "plantas_totales" || STATE.valSubF2 === "cosechables")) {
       STATE.valSubF2 = "digitacion";
     }
-    const plantasList = f2.plantas_totales || [];
+    const plantasList = esFlores ? [] : ptFaGrp;
     const concList = f2.concurrencia || [];
     const cosechList = f2.cosechables_no_prog || [];
     const cosechCfgN = f2.cosechables_config_count || 0;
@@ -1141,17 +1181,21 @@ async function renderAuditoriaDetallada() {
     } else if (STATE.valSubF2 === "plantas_totales") {
       renderGenericTable(slot, {
         exportName: "f2_fases_plantas_totales",
-        headers: ["Semana", "Fecha", "Mód", "Tur", "Válv", "Variedad", "Pto", "DNI", "Evaluador", "Pl. Prod.", "Pl. No Prod.", "Total Pl.", "Rango Censo", "Dif.", "Severidad", "Detalle"],
+        headers: ["Semana", "Fecha", "Mód", "Tur", "Válv", "Variedad", "Ptos", "DNI", "Evaluador", "Total Pl. (Ptos)", "Rango Censo", "Máx. Dif.", "Severidad", "Detalle"],
         rows: plantasList.map((r) => [
-          r.semana, r.fecha, r.modulo, r.turno, r.valvula, r.variedad, `P${r.punto}`, r.dni, r.nombres,
-          r.plantas_productivas, r.plantas_no_productivas, r.suma_plantas,
+          r.semana, r.fecha, r.modulo, r.turno, r.valvula, r.variedad, r._ptos_txt || `P${r.punto}`, r.dni, r.nombres,
+          r._totales_txt || r.suma_plantas,
           `${r.min_censo} – ${r.max_censo}`, `${r.desviacion > 0 ? "+" : ""}${r.desviacion}`,
           { __html: sevPill(r.severidad) }, r.detalle,
         ]),
         rawItems: plantasList,
         onRowClick: (r) => openTendenciaModal(r.modulo, r.turno, r.valvula, false, r.row_id, "Plantas Totales", "fase2", r),
         bulkValidate: {
-          getEntries: (picked) => picked.map((r) => ({ tipo: "Plantas Totales", rowIds: [r.row_id] })),
+          getEntries: (picked) =>
+            picked.map((r) => ({
+              tipo: "Plantas Totales",
+              rowIds: r._all_row_ids?.length ? r._all_row_ids : [r.row_id],
+            })),
         },
       });
     } else if (STATE.valSubF2 === "cosechables") {
@@ -1375,7 +1419,7 @@ async function renderAuditoriaDetallada() {
           origRow: r,
         })
       );
-      (f2.plantas_totales || []).forEach((r) =>
+      agruparPlantasPorValvula(f2.plantas_totales || []).forEach((r) =>
         allRows.push({
           lab,
           cat: "Plantas Totales",
@@ -1383,7 +1427,7 @@ async function renderAuditoriaDetallada() {
           modulo: r.modulo,
           turno: r.turno,
           valvula: r.valvula,
-          punto: `P${r.punto}`,
+          punto: r._ptos_txt || `P${r.punto}`,
           dni: r.dni,
           nombres: r.nombres,
           sev: r.severidad,
@@ -1487,7 +1531,7 @@ async function renderAuditoriaDetallada() {
             .map((r) => {
               const o = r.origRow || {};
               const rowIds =
-                r.cat === "Digitación"
+                r.cat === "Digitación" || r.cat === "Plantas Totales"
                   ? o._all_row_ids?.length ? o._all_row_ids : [r.row_id]
                   : r.cat === "Mala Evaluación" || r.cat === "Concurrencia de Datos"
                   ? o.row_ids?.length ? o.row_ids : [r.row_id]
@@ -3238,9 +3282,15 @@ async function openTendenciaModal(modulo, turno, valvula, esFlores, focusRowId, 
       const f2PointsRows = payload.filas_actuales
         .map((pt, idx) => {
           const isSel = pt.row_id === row.row_id;
+          const isPlantasOut = (ptObj) => {
+            if (!isPlantasModal || !ctxRow) return false;
+            const s = Number(ptObj["Plantas Productivas"] ?? 0) + Number(ptObj["Plantas No Productivas"] ?? 0);
+            return s < ctxRow.min_censo || s > ctxRow.max_censo;
+          };
           const isObsRow =
             (isDigModal && ctxRow && (isTurnoPlantasPre ? pt.row_id === ctxRow.row_id : (pt.row_id === ctxRow.row_id || pt.Punto === ctxRow.punto))) ||
-            ((isPlantasModal || isCosechModal) && ctxRow && pt.row_id === ctxRow.row_id) ||
+            isPlantasOut(pt) ||
+            (isCosechModal && ctxRow && pt.row_id === ctxRow.row_id) ||
             isConcModal ||
             (isMalaModal && ctxRow && (ctxRow.row_ids || []).includes(pt.row_id));
           const rowBgStyle = isObsRow
@@ -3289,7 +3339,8 @@ async function openTendenciaModal(modulo, turno, valvula, esFlores, focusRowId, 
       const numFieldHi = (id, lbl, val, stageName) => {
         const isRowObs =
           (isDigModal && ctxRow && (row.row_id === ctxRow.row_id || row.Punto === ctxRow.punto)) ||
-          ((isPlantasModal || isCosechModal) && ctxRow && row.row_id === ctxRow.row_id) ||
+          (isPlantasModal && ctxRow && ((Number(row["Plantas Productivas"] ?? 0) + Number(row["Plantas No Productivas"] ?? 0)) < ctxRow.min_censo || (Number(row["Plantas Productivas"] ?? 0) + Number(row["Plantas No Productivas"] ?? 0)) > ctxRow.max_censo)) ||
+          (isCosechModal && ctxRow && row.row_id === ctxRow.row_id) ||
           (isMalaModal && ctxRow && (ctxRow.row_ids || []).includes(row.row_id));
         const hi = isRowObs && flaggedStages.has(stageName);
         return `<div class="rust-field"><label style="${hi ? "color:#B91C1C;font-weight:700;" : ""}">${lbl}${hi ? " ●" : ""}</label><input id="ed_${id}" type="number" step="1" value="${val ?? 0}" style="${hi ? "border-color:#EF4444;background:#FEF2F2;color:#991B1B;font-weight:700;" : ""}" /></div>`;
@@ -4944,7 +4995,7 @@ function bindEvents() {
       if (!STATE.editingRow) return;
       const tipo = STATE.editingRow.categoria_error || "Digitación";
       const ids =
-        tipo === "Plantas Totales" || tipo === "Bayas Cosechables No Programadas"
+        tipo === "Bayas Cosechables No Programadas"
           ? [STATE.editingRow.row_id]
           : STATE.editingRow.all_row_ids?.length
           ? STATE.editingRow.all_row_ids
