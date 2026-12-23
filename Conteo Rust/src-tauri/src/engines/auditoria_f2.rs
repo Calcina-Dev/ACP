@@ -407,11 +407,11 @@ fn calcular_baseline_dispersion_estratificado(
         );
     }
 
-    // Baseline empírico adicional a nivel de TURNO para Plantas Productivas y Plantas No Productivas (solo Fases)
+    // Baseline empírico adicional a nivel de MISMA VÁLVULA para Plantas Productivas y Plantas No Productivas (solo Fases)
     if !es_flores {
-        type TurnoGrpKey = (i32, i32, String, i32, String, &'static str);
-        let mut turno_groups: HashMap<TurnoGrpKey, Vec<f64>> = HashMap::new();
-        let mut seen_t_ptos: HashSet<(i32, i32, String, i32, i32, String, i32)> = HashSet::new();
+        type PlValvGrpKey = (i32, i32, String, i32, i32, String, &'static str);
+        let mut pl_groups: HashMap<PlValvGrpKey, Vec<f64>> = HashMap::new();
+        let mut seen_pl_ptos: HashSet<(i32, i32, String, i32, i32, String, i32)> = HashSet::new();
         for r in df_hist {
             if r.es_flores() {
                 continue;
@@ -423,23 +423,23 @@ fn calcular_baseline_dispersion_estratificado(
                 continue;
             };
             let var_k = normalizar_variedad_clave(r.variedad.as_deref().unwrap_or(""));
-            if pto < 1 || !seen_t_ptos.insert((anio, sem, mod_s.clone(), tur, val, var_k.clone(), pto)) {
+            if pto < 1 || !seen_pl_ptos.insert((anio, sem, mod_s.clone(), tur, val, var_k.clone(), pto)) {
                 continue;
             }
             let pp = r.plantas_productivas.unwrap_or(0.0);
             let pnp = r.plantas_no_productivas.unwrap_or(0.0);
-            turno_groups
-                .entry((anio, sem, mod_s.clone(), tur, var_k.clone(), "Plantas Productivas (Turno)"))
+            pl_groups
+                .entry((anio, sem, mod_s.clone(), tur, val, var_k.clone(), "Plantas Productivas"))
                 .or_default()
                 .push(pp);
-            turno_groups
-                .entry((anio, sem, mod_s, tur, var_k, "Plantas No Productivas (Turno)"))
+            pl_groups
+                .entry((anio, sem, mod_s, tur, val, var_k, "Plantas No Productivas"))
                 .or_default()
                 .push(pnp);
         }
         let mut by_pl_est: HashMap<&'static str, (Vec<f64>, Vec<f64>)> = HashMap::new();
-        for ((_, _, _, _, _, est), vals) in turno_groups {
-            if vals.len() < 3 {
+        for ((_, _, _, _, _, _, est), vals) in pl_groups {
+            if vals.len() < 2 {
                 continue;
             }
             let (media, sd) = mean_sd(&vals);
@@ -709,14 +709,12 @@ pub fn identificar_errores_digitacion(
         }
     }
 
-    // Dispersión a nivel de TURNO para Plantas Productivas y Plantas No Productivas (solo Conteo de Fases)
+    // Dispersión dentro de la MISMA VÁLVULA para Plantas Productivas y Plantas No Productivas (solo Conteo de Fases)
     if !es_flores {
-        type TurnoKey = (i32, i32, String, i32, String);
-        let mut seen_t_pool: HashSet<PtoKey> = HashSet::new();
-        // (TurnoKey, est_key) -> Vec<(valvula, punto, valor)>
-        let mut turno_est: HashMap<(TurnoKey, &'static str), Vec<(i32, i32, f64)>> = HashMap::new();
+        let mut seen_pl_pool: HashSet<PtoKey> = HashSet::new();
+        let mut valv_pl: HashMap<(ValvKey, &'static str), Vec<(i32, f64)>> = HashMap::new();
 
-        let mut push_turno_row = |r: &ConteoBdRow| {
+        let mut push_pl_row = |r: &ConteoBdRow| {
             let Some(sem) = r.semana_num() else { return };
             let anio = r.anio.unwrap_or(anio_fallback);
             if !sems_activas.contains(&(anio, sem)) {
@@ -730,35 +728,35 @@ pub fn identificar_errores_digitacion(
             }
             let mod_s = r.modulo_norm();
             let var_k = normalizar_variedad_clave(r.variedad.as_deref().unwrap_or(""));
-            if !seen_t_pool.insert((anio, sem, mod_s.clone(), tur, val, var_k.clone(), pto)) {
+            if !seen_pl_pool.insert((anio, sem, mod_s.clone(), tur, val, var_k.clone(), pto)) {
                 return;
             }
-            let tk = (anio, sem, mod_s, tur, var_k);
-            turno_est
-                .entry((tk.clone(), "Plantas Productivas (Turno)"))
+            let vk = (anio, sem, mod_s, tur, val, var_k);
+            valv_pl
+                .entry((vk.clone(), "Plantas Productivas"))
                 .or_default()
-                .push((val, pto, r.plantas_productivas.unwrap_or(0.0)));
-            turno_est
-                .entry((tk, "Plantas No Productivas (Turno)"))
+                .push((pto, r.plantas_productivas.unwrap_or(0.0)));
+            valv_pl
+                .entry((vk, "Plantas No Productivas"))
                 .or_default()
-                .push((val, pto, r.plantas_no_productivas.unwrap_or(0.0)));
+                .push((pto, r.plantas_no_productivas.unwrap_or(0.0)));
         };
 
         for r in &sub {
-            push_turno_row(r);
+            push_pl_row(r);
         }
         for r in df_hist {
             if !r.es_flores() {
-                push_turno_row(r);
+                push_pl_row(r);
             }
         }
 
-        for ((tk, est_key), mut pts) in turno_est {
-            if pts.len() < 3 {
+        for ((vk, est_lbl), mut pts) in valv_pl {
+            if pts.len() < 2 {
                 continue;
             }
-            pts.sort_by_key(|x| (x.0, x.1));
-            let vals: Vec<f64> = pts.iter().map(|x| x.2).collect();
+            pts.sort_by_key(|x| x.0);
+            let vals: Vec<f64> = pts.iter().map(|x| x.1).collect();
             let (media, sd) = mean_sd(&vals);
             if !media.is_finite() || !sd.is_finite() || media < 5.0 {
                 continue;
@@ -766,11 +764,11 @@ pub fn identificar_errores_digitacion(
             let min_v = vals.iter().copied().fold(f64::INFINITY, f64::min);
             let max_v = vals.iter().copied().fold(f64::NEG_INFINITY, f64::max);
             let rango = max_v - min_v;
-            if rango < 15.0 {
+            if rango < 10.0 {
                 continue;
             }
             let cv = if media > 0.0 { 100.0 * sd / media } else { 0.0 };
-            let Some(lg) = ref_est.get(est_key) else {
+            let Some(lg) = ref_est.get(est_lbl) else {
                 continue;
             };
 
@@ -781,7 +779,7 @@ pub fn identificar_errores_digitacion(
                 2
             } else if cv > lg.cv_p85 && sd > lg.sd_p85 {
                 1
-            } else if cv > lg.cv_p95 && (min_v == 0.0 || (cv >= 80.0 && rango >= 30.0)) {
+            } else if cv > lg.cv_p95 && (min_v == 0.0 || (cv >= 75.0 && rango >= 20.0)) {
                 es_cv_extremo = true;
                 1
             } else {
@@ -791,31 +789,33 @@ pub fn identificar_errores_digitacion(
                 continue;
             }
 
-            // Aislar SOLO los puntos atípicos dentro del turno (MAD robusto / distancia a mediana)
-            let med = median_slice(&vals);
-            let abs_devs: Vec<f64> = vals.iter().map(|v| (v - med).abs()).collect();
-            let mad = median_slice(&abs_devs);
-            let scale = (mad * 1.4826).max(sd * 0.5).max(10.0);
-
-            let mut flagged_idx: Vec<usize> = (0..vals.len())
-                .filter(|&j| ((vals[j] - med).abs() / scale) >= 2.0)
-                .collect();
-            if flagged_idx.is_empty() {
-                let mut dists: Vec<(usize, f64)> = abs_devs.iter().copied().enumerate().collect();
+            // Aislamiento de punto atípico si n >= 3 (misma lógica exacta que los estadios)
+            let n_i = pts.len();
+            let mut ptos_flag: Vec<i32> = pts.iter().map(|x| x.0).collect();
+            let mut tag_atip = String::new();
+            if n_i >= 3 {
+                let mut dists: Vec<(usize, f64)> = (0..n_i)
+                    .map(|j| {
+                        let others: Vec<f64> = vals
+                            .iter()
+                            .enumerate()
+                            .filter(|&(idx, _)| idx != j)
+                            .map(|(_, &v)| v)
+                            .collect();
+                        (j, (vals[j] - median_slice(&others)).abs())
+                    })
+                    .collect();
                 dists.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
-                if dists.len() >= 2 && dists[0].1 >= sd && (dists[1].1 == 0.0 || dists[0].1 / dists[1].1 >= 1.5) {
-                    flagged_idx.push(dists[0].0);
+                if dists.len() >= 2
+                    && dists[0].1 > 0.0
+                    && (dists[1].1 == 0.0 || (dists[0].1 / dists[1].1) >= 1.6)
+                {
+                    let culprit_pto = pts[dists[0].0].0;
+                    ptos_flag = vec![culprit_pto];
+                    tag_atip = format!(" · Atípico: P{}", culprit_pto);
                 }
             }
-            if flagged_idx.is_empty() {
-                continue;
-            }
 
-            let est_lbl = if est_key.contains("No Productivas") {
-                "Plantas No Productivas"
-            } else {
-                "Plantas Productivas"
-            };
             let (p_lbl, lim_c, lim_s) = if es_cv_extremo {
                 ("P95", lg.cv_p95, lg.sd_p85)
             } else {
@@ -825,25 +825,28 @@ pub fn identificar_errores_digitacion(
                     _ => ("P85", lg.cv_p85, lg.sd_p85),
                 }
             };
+            let det_ptos = pts
+                .iter()
+                .map(|(p, v)| format!("P{}: {:.0}", p, v))
+                .collect::<Vec<_>>()
+                .join(" | ");
+            let msg = if es_cv_extremo {
+                format!(
+                    "{} ({} · CV {:.0}% > {} {:.0}%, Rango {:.0}{})",
+                    est_lbl, det_ptos, cv, p_lbl, lim_c, rango, tag_atip
+                )
+            } else {
+                format!(
+                    "{} ({} · CV {:.0}% > {} {:.0}%, SD {:.1} > {:.1}{})",
+                    est_lbl, det_ptos, cv, p_lbl, lim_c, sd, lim_s, tag_atip
+                )
+            };
 
-            for idx in flagged_idx {
-                let (val_i, pto_i, v_i) = pts[idx];
-                let msg = if es_cv_extremo {
-                    format!(
-                        "{} [Turno M{}-T{}] (V{}-P{}: {:.0} vs med. turno {:.0} · CV {:.0}% > {} {:.0}%, Rango {:.0})",
-                        est_lbl, tk.2, tk.3, val_i, pto_i, v_i, med, cv, p_lbl, lim_c, rango
-                    )
-                } else {
-                    format!(
-                        "{} [Turno M{}-T{}] (V{}-P{}: {:.0} vs med. turno {:.0} · CV {:.0}% > {} {:.0}%, SD {:.1} > {:.1})",
-                        est_lbl, tk.2, tk.3, val_i, pto_i, v_i, med, cv, p_lbl, lim_c, sd, lim_s
-                    )
-                };
-                let vk_pto: ValvKey = (tk.0, tk.1, tk.2.clone(), tk.3, val_i, tk.4.clone());
+            for p_f in ptos_flag {
                 alertas_pto
-                    .entry((vk_pto, pto_i))
+                    .entry((vk.clone(), p_f))
                     .or_default()
-                    .push((sev_rank, msg));
+                    .push((sev_rank, msg.clone()));
             }
         }
     }
