@@ -507,15 +507,16 @@ async function renderDatosTab() {
 
   const headers = [
     "Semana", "Fecha", "DNI", "Nombres", "Mód", "Tur", "Válv", "Variedad", "Pto",
-    "Evaluación", "Bot.", "Flor", "B.Peq", "B.Gde", "F1", "F2", "Crem", "Mad",
-    "Muestra", "Tot.Órg", "Observación",
+    "Evaluación", "Bot.", "Flor", "Yem", "B.Peq", "B.Gde", "F1", "F2", "Crem", "Mad",
+    "Cos", "P.Prod", "P.NoPr", "Muestra", "Tot.Órg", "Observación",
   ];
   const rows = data.rows.map((r) => [
     r.Semana || "", r.Fecha || "", r.DNI || "", r.Nombres || "", r.Modulo || "",
     r.Turno ?? "", r.Valvula ?? "", r.VARIEDAD || "", r.Punto ?? "",
     r["Tipo de Evaluación"] || "", r["Botones Florales"] ?? 0, r.Flores ?? 0,
-    r["Bayas Pequeñas"] ?? 0, r["Bayas Grandes Verdes"] ?? 0, r["Fase 1"] ?? 0,
+    r["Yemas Hinchadas"] ?? 0, r["Bayas Pequeñas"] ?? 0, r["Bayas Grandes Verdes"] ?? 0, r["Fase 1"] ?? 0,
     r["Fase 2"] ?? 0, r["Bayas Cremas"] ?? 0, r["Bayas Maduras"] ?? 0,
+    r["Bayas Cosechables"] ?? 0, r["Plantas Productivas"] ?? 0, r["Plantas No Productivas"] ?? 0,
     r.Muestra ?? 0, r["TOTAL ORGANOS"] ?? 0, r["Observación"] || "",
   ]);
   STATE.lastExport = { name: "conteo_datos", headers, rows };
@@ -901,12 +902,26 @@ async function renderAuditoriaDetallada() {
       const data = await invoke("get_datos_tab", { filters: fLab, page: 1, pageSize: 200, search: null });
       renderGenericTable(slot, {
         exportName: esFlores ? "f2_flores_datos_bd" : "f2_fases_datos_bd",
-        headers: ["Semana", "Fecha", "DNI", "Evaluador", "Mód", "Tur", "Válv", "Variedad", "Pto", "Mues.", "Tot.Órg", "Observación"],
-        rows: data.rows.map((r) => [
-          r.Semana || "", r.Fecha || "", r.DNI || "", r.Nombres || "", r.Modulo || "",
-          r.Turno ?? "", r.Valvula ?? "", r.VARIEDAD || "", r.Punto ?? "", r.Muestra ?? "",
-          r["TOTAL ORGANOS"] ?? "", r["Observación"] || "",
-        ]),
+        headers: esFlores
+          ? ["Semana", "Fecha", "DNI", "Evaluador", "Mód", "Tur", "Válv", "Variedad", "Pto", "Bot.", "Flor", "Yem.", "Mues.", "Tot.Órg", "Observación"]
+          : ["Semana", "Fecha", "DNI", "Evaluador", "Mód", "Tur", "Válv", "Variedad", "Pto", "B.Peq", "B.Ver", "F1", "F2", "Cre.", "Mad.", "Cos.", "P.Prod", "P.NoPr", "Mues.", "Tot.Órg", "Observación"],
+        rows: data.rows.map((r) =>
+          esFlores
+            ? [
+                r.Semana || "", r.Fecha || "", r.DNI || "", r.Nombres || "", r.Modulo || "",
+                r.Turno ?? "", r.Valvula ?? "", r.VARIEDAD || "", r.Punto ?? "",
+                r["Botones Florales"] ?? 0, r.Flores ?? 0, r["Yemas Hinchadas"] ?? 0,
+                r.Muestra ?? "", r["TOTAL ORGANOS"] ?? "", r["Observación"] || "",
+              ]
+            : [
+                r.Semana || "", r.Fecha || "", r.DNI || "", r.Nombres || "", r.Modulo || "",
+                r.Turno ?? "", r.Valvula ?? "", r.VARIEDAD || "", r.Punto ?? "",
+                r["Bayas Pequeñas"] ?? 0, r["Bayas Grandes Verdes"] ?? 0, r["Fase 1"] ?? 0,
+                r["Fase 2"] ?? 0, r["Bayas Cremas"] ?? 0, r["Bayas Maduras"] ?? 0,
+                r["Bayas Cosechables"] ?? 0, r["Plantas Productivas"] ?? 0, r["Plantas No Productivas"] ?? 0,
+                r.Muestra ?? "", r["TOTAL ORGANOS"] ?? "", r["Observación"] || "",
+              ]
+        ),
         rawItems: data.rows,
         onRowClick: (r) => openTendenciaModal(r.Modulo || "", Number(r.Turno || 0), Number(r.Valvula || 0), esFlores, r.row_id, "Edición Fase 2"),
       });
@@ -2354,6 +2369,9 @@ async function openTendenciaModal(modulo, turno, valvula, esFlores, focusRowId, 
             { lbl: "Fase 2", val: row["Fase 2"] ?? 0 },
             { lbl: "Cremas", val: row["Bayas Cremas"] ?? 0 },
             { lbl: "Maduras", val: row["Bayas Maduras"] ?? 0 },
+            { lbl: "Cosech.", val: row["Bayas Cosechables"] ?? 0 },
+            { lbl: "Pl. Prod.", val: row["Plantas Productivas"] ?? 0 },
+            { lbl: "Pl. No Prod.", val: row["Plantas No Productivas"] ?? 0 },
           ];
 
       const pillsHtml =
@@ -2483,7 +2501,7 @@ async function openTendenciaModal(modulo, turno, valvula, esFlores, focusRowId, 
 
       const organHeaders = esFlores
         ? `<th style="text-align:right;">Bot.</th><th style="text-align:right;">Flo.</th><th style="text-align:right;">Yem.</th>`
-        : `<th style="text-align:right;">B.Peq</th><th style="text-align:right;">B.Ver</th><th style="text-align:right;">F1</th><th style="text-align:right;">F2</th><th style="text-align:right;">Cre.</th><th style="text-align:right;">Mad.</th>`;
+        : `<th style="text-align:right;">B.Peq</th><th style="text-align:right;">B.Ver</th><th style="text-align:right;">F1</th><th style="text-align:right;">F2</th><th style="text-align:right;">Cre.</th><th style="text-align:right;">Mad.</th><th style="text-align:right;">Cos.</th><th style="text-align:right;">P.Prod</th><th style="text-align:right;">P.NoPr</th>`;
 
       const varEsperada = (payload.variedad || "").trim().toUpperCase();
       const extractTime = (s) => {
@@ -2516,7 +2534,10 @@ async function openTendenciaModal(modulo, turno, valvula, esFlores, focusRowId, 
                <td style="text-align:right;">${pt["Fase 1"] ?? 0}</td>
                <td style="text-align:right;">${pt["Fase 2"] ?? 0}</td>
                <td style="text-align:right;">${pt["Bayas Cremas"] ?? 0}</td>
-               <td style="text-align:right;">${pt["Bayas Maduras"] ?? 0}</td>`;
+               <td style="text-align:right;">${pt["Bayas Maduras"] ?? 0}</td>
+               <td style="text-align:right;">${pt["Bayas Cosechables"] ?? 0}</td>
+               <td style="text-align:right;">${pt["Plantas Productivas"] ?? 0}</td>
+               <td style="text-align:right;">${pt["Plantas No Productivas"] ?? 0}</td>`;
           return `<tr class="${isSel ? "is-selected" : ""}" data-switch-row="${pt.row_id}">
             <td style="color:#64748b;font-weight:600;">#${idx + 1}</td>
             <td><b>P${pt.Punto ?? "-"}</b></td>
@@ -2968,7 +2989,7 @@ async function openTendenciaModal(modulo, turno, valvula, esFlores, focusRowId, 
 
       const organHeadersF2 = esFlores
         ? `<th style="text-align:right;">Bot.</th><th style="text-align:right;">Flo.</th><th style="text-align:right;">Yem.</th>`
-        : `<th style="text-align:right;">B.Peq</th><th style="text-align:right;">B.Ver</th><th style="text-align:right;">F1</th><th style="text-align:right;">F2</th><th style="text-align:right;">Cre.</th><th style="text-align:right;">Mad.</th>`;
+        : `<th style="text-align:right;">B.Peq</th><th style="text-align:right;">B.Ver</th><th style="text-align:right;">F1</th><th style="text-align:right;">F2</th><th style="text-align:right;">Cre.</th><th style="text-align:right;">Mad.</th><th style="text-align:right;">Cos.</th><th style="text-align:right;">P.Prod</th><th style="text-align:right;">P.NoPr</th>`;
       const f2PointsRows = payload.filas_actuales
         .map((pt, idx) => {
           const isSel = pt.row_id === row.row_id;
@@ -2991,7 +3012,10 @@ async function openTendenciaModal(modulo, turno, valvula, esFlores, focusRowId, 
               cellHi(isObsRow, "Fase 1", pt["Fase 1"] ?? 0) +
               cellHi(isObsRow, "Fase 2", pt["Fase 2"] ?? 0) +
               cellHi(isObsRow, "Bayas Cremas", pt["Bayas Cremas"] ?? 0) +
-              cellHi(isObsRow, "Bayas Maduras", pt["Bayas Maduras"] ?? 0);
+              cellHi(isObsRow, "Bayas Maduras", pt["Bayas Maduras"] ?? 0) +
+              cellHi(isObsRow, "Bayas Cosechables", pt["Bayas Cosechables"] ?? 0) +
+              cellHi(isObsRow, "Plantas Productivas", pt["Plantas Productivas"] ?? 0) +
+              cellHi(isObsRow, "Plantas No Productivas", pt["Plantas No Productivas"] ?? 0);
           return `
             <tr class="${isSel ? "is-selected" : ""}" style="${rowBgStyle}" data-switch-row="${pt.row_id}">
               <td style="font-weight:700;color:${isObsRow ? "#DC2626" : "#64748b"};">#${idx + 1}</td>
