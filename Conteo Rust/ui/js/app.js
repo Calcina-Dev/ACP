@@ -2906,6 +2906,8 @@ async function openTendenciaModal(modulo, turno, valvula, esFlores, focusRowId, 
         if (detLow.includes("bayas cremas")) flaggedStages.add("Bayas Cremas");
         if (detLow.includes("bayas maduras")) flaggedStages.add("Bayas Maduras");
         if (detLow.includes("cosechable")) flaggedStages.add("Bayas Cosechables");
+        if (detLow.includes("plantas no productivas")) flaggedStages.add("Plantas No Productivas");
+        if (detLow.includes("plantas productivas")) flaggedStages.add("Plantas Productivas");
         if (detLow.includes("total órganos") || detLow.includes("total organos") || flaggedStages.size === 0) {
           flaggedStages.add("Total Órganos");
         }
