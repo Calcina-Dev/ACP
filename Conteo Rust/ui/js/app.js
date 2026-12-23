@@ -947,7 +947,7 @@ async function renderAuditoriaDetallada() {
     });
   };
 
-  // Agrupar Plantas Totales por (Semana, Módulo, Turno, Válvula, Variedad)
+  // Agrupar Plantas (Rango Censo + Dispersión Plantas Prod./No Prod.) por (Semana, Módulo, Turno, Válvula, Variedad)
   const agruparPlantasPorValvula = (list) => {
     const map = new Map();
     const sevRank = (s) => (s === "Alta (Error)" || s === "Crítica" ? 0 : s === "Media" ? 1 : 2);
@@ -964,22 +964,54 @@ async function renderAuditoriaDetallada() {
     return [...map.values()]
       .map((g) => {
         const sorted = [...g._rows].sort((a, b) => (a.punto || 0) - (b.punto || 0));
-        const worst = [...sorted].sort((a, b) => Math.abs(b.desviacion || 0) - Math.abs(a.desviacion || 0))[0] || sorted[0];
+        const worst = [...sorted].sort((a, b) => {
+          const sa = sevRank(a.severidad), sb = sevRank(b.severidad);
+          if (sa !== sb) return sa - sb;
+          return Math.abs(b.desviacion || 0) - Math.abs(a.desviacion || 0);
+        })[0] || sorted[0];
         const ptosTxt = sorted.map((x) => `P${x.punto}`).join(", ");
         const totalsTxt = sorted.map((x) => `${x.suma_plantas}`).join(" | ");
-        const detParts = sorted
+        const tiposSet = new Set();
+        sorted.forEach((x) => {
+          const ta = String(x.tipo_alerta || "");
+          if (ta.includes("Rango Censo")) tiposSet.add("Rango Censo");
+          if (ta.includes("Plantas Productivas")) tiposSet.add("Plantas Productivas");
+          if (ta.includes("Plantas No Productivas")) tiposSet.add("Plantas No Productivas");
+        });
+        const tiposArr = [...tiposSet];
+        const hasCenso = tiposSet.has("Rango Censo");
+        const censoParts = sorted
+          .filter((x) => String(x.tipo_alerta || "").includes("Rango Censo"))
           .map((x) => `P${x.punto}: ${x.suma_plantas} (${x.desviacion > 0 ? "+" : ""}${x.desviacion})`)
           .join(" | ");
+        const dispSample = sorted.find((x) => String(x.detalle || "").includes("Dispersión"))?.detalle || "";
+        const dispOnly = dispSample.includes("Dispersión")
+          ? dispSample.slice(dispSample.indexOf("Dispersión"))
+          : "";
+        let detFinal = worst.detalle;
+        if (hasCenso && dispOnly) {
+          detFinal = `Censo [${worst.min_censo}–${worst.max_censo}]: ${censoParts} ; ${dispOnly}`;
+        } else if (hasCenso) {
+          detFinal = `${censoParts} · Censo [${worst.min_censo} – ${worst.max_censo}]`;
+        } else if (dispOnly) {
+          detFinal = dispOnly;
+        }
         return {
           ...worst,
           severidad: g.severidad,
+          tipo_alerta: tiposArr.join(", ") || worst.tipo_alerta || "Plantas",
+          _tipos_arr: tiposArr.length ? tiposArr : ["Plantas"],
           _ptos_txt: ptosTxt,
           _totales_txt: totalsTxt,
           _all_row_ids: sorted.map((x) => x.row_id).filter(Boolean),
-          detalle: `${detParts} · Censo [${worst.min_censo} – ${worst.max_censo}]`,
+          detalle: detFinal,
         };
       })
-      .sort((a, b) => Math.abs(b.desviacion || 0) - Math.abs(a.desviacion || 0));
+      .sort((a, b) => {
+        const sa = sevRank(a.severidad), sb = sevRank(b.severidad);
+        if (sa !== sb) return sa - sb;
+        return Math.abs(b.desviacion || 0) - Math.abs(a.desviacion || 0);
+      });
   };
 
   // Actualizar contadores de errores en Conteo (Flores), Fase (Fases) y Resumen de Errores (agrupados por válvula)
@@ -1007,7 +1039,7 @@ async function renderAuditoriaDetallada() {
     const kpisAdj = (f2.kpis || []).map((kp) =>
       kp.label === "Digitación"
         ? { ...kp, value: String(digGrp.length) }
-        : kp.label === "Plantas Totales"
+        : kp.label === "Plantas"
         ? { ...kp, value: String(ptFaGrp.length) }
         : kp
     );
@@ -1026,7 +1058,7 @@ async function renderAuditoriaDetallada() {
       <button class="rust-subtab-btn ${STATE.valSubF2 === "digitacion" ? "is-active" : ""}" data-f2="digitacion">Error de Digitación <span class="rust-subtab-count">${digGrp.length}</span></button>
       <button class="rust-subtab-btn ${STATE.valSubF2 === "mala_eval" ? "is-active" : ""}" data-f2="mala_eval">Mala Evaluación <span class="rust-subtab-count">${f2.mala_eval.length}</span></button>
       <button class="rust-subtab-btn ${STATE.valSubF2 === "duplicidad" ? "is-active" : ""}" data-f2="duplicidad">Duplicidad <span class="rust-subtab-count">${f2.duplicidad.length}</span></button>
-      ${!esFlores ? `<button class="rust-subtab-btn ${STATE.valSubF2 === "plantas_totales" ? "is-active" : ""}" data-f2="plantas_totales">Plantas Totales <span class="rust-subtab-count">${plantasList.length}</span></button>` : ""}
+      ${!esFlores ? `<button class="rust-subtab-btn ${STATE.valSubF2 === "plantas_totales" ? "is-active" : ""}" data-f2="plantas_totales">Plantas <span class="rust-subtab-count">${plantasList.length}</span></button>` : ""}
       <button class="rust-subtab-btn ${STATE.valSubF2 === "concurrencia" ? "is-active" : ""}" data-f2="concurrencia">Concurrencia <span class="rust-subtab-count">${concList.length}</span></button>
       ${!esFlores ? `<button class="rust-subtab-btn ${STATE.valSubF2 === "cosechables" ? "is-active" : ""}" data-f2="cosechables">Cosechables <span class="rust-subtab-count">${cosechList.length}</span></button>` : ""}
       <div style="margin-left:auto;display:flex;gap:6px;flex-wrap:wrap;">
@@ -1179,21 +1211,61 @@ async function renderAuditoriaDetallada() {
         },
       });
     } else if (STATE.valSubF2 === "plantas_totales") {
-      renderGenericTable(slot, {
-        exportName: "f2_fases_plantas_totales",
-        headers: ["Semana", "Fecha", "Mód", "Tur", "Válv", "Variedad", "Ptos", "DNI", "Evaluador", "Total Pl. (Ptos)", "Rango Censo", "Máx. Dif.", "Severidad", "Detalle"],
-        rows: plantasList.map((r) => [
+      const ptCounts = new Map();
+      plantasList.forEach((r) => {
+        (r._tipos_arr || ["Plantas"]).forEach((t) => ptCounts.set(t, (ptCounts.get(t) || 0) + 1));
+      });
+      const ptKeys = ["Rango Censo", "Plantas Productivas", "Plantas No Productivas"].filter((k) => ptCounts.has(k));
+      if (STATE.plantasTipoFilter && !ptCounts.has(STATE.plantasTipoFilter)) {
+        STATE.plantasTipoFilter = "";
+      }
+      const ptFiltered = STATE.plantasTipoFilter
+        ? plantasList.filter((r) => (r._tipos_arr || []).includes(STATE.plantasTipoFilter))
+        : plantasList;
+
+      const ptFilterHtml =
+        ptKeys.length > 0
+          ? `<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:10px 18px;background:#f8fafc;border-top:1px solid #eef2f6;border-bottom:1px solid #e2e8f0;">
+              <span style="font-size:11px;font-weight:600;color:#64748b;letter-spacing:0.01em;margin-right:4px;">Filtrar tipo de alerta:</span>
+              <button type="button" data-pt-tipo="" style="display:inline-flex;align-items:center;gap:6px;padding:4px 11px;border-radius:999px;font-size:11.5px;font-weight:600;cursor:pointer;border:1px solid ${!STATE.plantasTipoFilter ? "#1e293b" : "#cbd5e1"};background:${!STATE.plantasTipoFilter ? "#1e293b" : "#ffffff"};color:${!STATE.plantasTipoFilter ? "#ffffff" : "#334155"};transition:all .15s;">
+                <span>Todos</span>
+                <span style="font-size:10.5px;padding:0 6px;border-radius:999px;background:${!STATE.plantasTipoFilter ? "rgba(255,255,255,.2)" : "#f1f5f9"};color:${!STATE.plantasTipoFilter ? "#fff" : "#475569"};">${plantasList.length}</span>
+              </button>
+              ${ptKeys
+                .map((tk) => {
+                  const act = STATE.plantasTipoFilter === tk;
+                  return `<button type="button" data-pt-tipo="${esc(tk)}" style="display:inline-flex;align-items:center;gap:6px;padding:4px 11px;border-radius:999px;font-size:11.5px;font-weight:600;cursor:pointer;border:1px solid ${act ? "#2563eb" : "#cbd5e1"};background:${act ? "#eff6ff" : "#ffffff"};color:${act ? "#1d4ed8" : "#334155"};transition:all .15s;">
+                    <span>${esc(tk)}</span>
+                    <span style="font-size:10.5px;padding:0 6px;border-radius:999px;background:${act ? "#dbeafe" : "#f1f5f9"};color:${act ? "#1d4ed8" : "#475569"};">${ptCounts.get(tk)}</span>
+                  </button>`;
+                })
+                .join("")}
+            </div>`
+          : "";
+
+      slot.innerHTML = `${ptFilterHtml}<div id="pt_tbl_inner"></div>`;
+      slot.querySelectorAll("[data-pt-tipo]").forEach((btn) => {
+        btn.onclick = () => {
+          STATE.plantasTipoFilter = btn.getAttribute("data-pt-tipo") || "";
+          renderAuditoriaDetallada();
+        };
+      });
+      const ptInner = document.getElementById("pt_tbl_inner") || slot;
+      renderGenericTable(ptInner, {
+        exportName: "f2_fases_plantas",
+        headers: ["Semana", "Fecha", "Mód", "Tur", "Válv", "Variedad", "Ptos", "DNI", "Evaluador", "Tipo Alerta", "Total Pl. (Ptos)", "Rango Censo", "Severidad", "Detalle"],
+        rows: ptFiltered.map((r) => [
           r.semana, r.fecha, r.modulo, r.turno, r.valvula, r.variedad, r._ptos_txt || `P${r.punto}`, r.dni, r.nombres,
-          r._totales_txt || r.suma_plantas,
-          `${r.min_censo} – ${r.max_censo}`, `${r.desviacion > 0 ? "+" : ""}${r.desviacion}`,
+          r.tipo_alerta || "Plantas", r._totales_txt || r.suma_plantas,
+          r.max_censo > 0 ? `${r.min_censo} – ${r.max_censo}` : "—",
           { __html: sevPill(r.severidad) }, r.detalle,
         ]),
-        rawItems: plantasList,
-        onRowClick: (r) => openTendenciaModal(r.modulo, r.turno, r.valvula, false, r.row_id, "Plantas Totales", "fase2", r),
+        rawItems: ptFiltered,
+        onRowClick: (r) => openTendenciaModal(r.modulo, r.turno, r.valvula, false, r.row_id, "Plantas", "fase2", r),
         bulkValidate: {
           getEntries: (picked) =>
             picked.map((r) => ({
-              tipo: "Plantas Totales",
+              tipo: "Plantas",
               rowIds: r._all_row_ids?.length ? r._all_row_ids : [r.row_id],
             })),
         },
@@ -1289,7 +1361,7 @@ async function renderAuditoriaDetallada() {
     if (STATE.valSubEv === "resumen") {
       renderGenericTable(slot, {
         exportName: "evaluadores_consolidado",
-        headers: ["DNI", "Evaluador", "Módulos", "Ptos Eval.", "Tot. Órganos", "Dig.", "Mala Eval.", "Dup.", "Pl. Tot.", "Conc.", "Cosech.", "Fuera Fecha", "Ubic./Envío", "Total Err.", "Tasa%", "Estado"],
+        headers: ["DNI", "Evaluador", "Módulos", "Ptos Eval.", "Tot. Órganos", "Dig.", "Mala Eval.", "Dup.", "Plantas", "Conc.", "Cosech.", "Fuera Fecha", "Ubic./Envío", "Total Err.", "Tasa%", "Estado"],
         rows: ev.resumen.map((r) => [
           r.dni, r.evaluador, r.modulos, r.puntos_evaluados, r.total_organos, r.err_digitacion,
           r.err_mala_eval, r.err_duplicidad, r.err_plantas_totales ?? 0, r.err_concurrencia ?? 0, r.err_cosechables ?? 0, r.err_fuera_fecha, r.err_ubicacion ?? 0,
@@ -1422,7 +1494,7 @@ async function renderAuditoriaDetallada() {
       agruparPlantasPorValvula(f2.plantas_totales || []).forEach((r) =>
         allRows.push({
           lab,
-          cat: "Plantas Totales",
+          cat: "Plantas",
           fecha: r.fecha,
           modulo: r.modulo,
           turno: r.turno,
@@ -1480,7 +1552,7 @@ async function renderAuditoriaDetallada() {
     const nDig = allRows.filter((x) => x.cat === "Digitación").length;
     const nMala = allRows.filter((x) => x.cat === "Mala Evaluación").length;
     const nDup = allRows.filter((x) => x.cat === "Duplicidad").length;
-    const nPt = allRows.filter((x) => x.cat === "Plantas Totales").length;
+    const nPt = allRows.filter((x) => x.cat === "Plantas").length;
     const nConc = allRows.filter((x) => x.cat === "Concurrencia de Datos").length;
     const nCos = allRows.filter((x) => x.cat === "Bayas Cosechables No Programadas").length;
     renderKpis([
@@ -1488,7 +1560,7 @@ async function renderAuditoriaDetallada() {
       { label: "Digitación", value: String(nDig), sub: "Dispersión / formato", tone: nDig ? "danger" : "success" },
       { label: "Mala Evaluación", value: String(nMala), sub: "Exceso vs pares", tone: nMala ? "warn" : "success" },
       { label: "Duplicidad", value: String(nDup), sub: "Matriz 4 reglas ACP", tone: nDup ? "warn" : "success" },
-      { label: "Plantas Totales", value: String(nPt), sub: "Fuera de rango Censo 2026", tone: nPt ? "danger" : "success" },
+      { label: "Plantas", value: String(nPt), sub: "Censo 2026 / Dispersión Pl.", tone: nPt ? "danger" : "success" },
       { label: "Concurrencia", value: String(nConc), sub: "Mismo valor en >3 válvulas", tone: nConc ? "warn" : "success" },
       { label: "Cosech. No Prog.", value: String(nCos), sub: "Bayas cosechables sin prog.", tone: nCos ? "danger" : "success" },
     ]);
@@ -1531,7 +1603,7 @@ async function renderAuditoriaDetallada() {
             .map((r) => {
               const o = r.origRow || {};
               const rowIds =
-                r.cat === "Digitación" || r.cat === "Plantas Totales"
+                r.cat === "Digitación" || r.cat === "Plantas" || r.cat === "Plantas Totales"
                   ? o._all_row_ids?.length ? o._all_row_ids : [r.row_id]
                   : r.cat === "Mala Evaluación" || r.cat === "Concurrencia de Datos"
                   ? o.row_ids?.length ? o.row_ids : [r.row_id]
@@ -2249,7 +2321,7 @@ async function openTendenciaModal(modulo, turno, valvula, esFlores, focusRowId, 
   const isDigModal = !isFase1Modal && categoriaError === "Digitación";
   const isMalaModal = !isFase1Modal && categoriaError === "Mala Evaluación";
   const isDupModal = !isFase1Modal && categoriaError === "Duplicidad";
-  const isPlantasModal = !isFase1Modal && categoriaError === "Plantas Totales";
+  const isPlantasModal = !isFase1Modal && (categoriaError === "Plantas" || categoriaError === "Plantas Totales");
   const isConcModal = !isFase1Modal && categoriaError === "Concurrencia de Datos";
   const isCosechModal = !isFase1Modal && categoriaError === "Bayas Cosechables No Programadas";
 
@@ -2274,7 +2346,7 @@ async function openTendenciaModal(modulo, turno, valvula, esFlores, focusRowId, 
       : isDupModal
       ? "Duplicidad"
       : isPlantasModal
-      ? "Plantas Totales (Censo)"
+      ? "Plantas (Censo / Dispersión)"
       : isConcModal
       ? "Concurrencia de Datos"
       : isCosechModal
@@ -2313,13 +2385,14 @@ async function openTendenciaModal(modulo, turno, valvula, esFlores, focusRowId, 
         ["plantas_noprod", "Plantas No Productivas"],
       ];
   let activeStageKey = "org_por_planta";
-  if (!esFlores && isDigModal && ctxRow?.detalle) {
+  if (!esFlores && (isDigModal || isPlantasModal) && ctxRow?.detalle) {
     const dl0 = String(ctxRow.detalle).toLowerCase();
     if (dl0.includes("plantas productivas")) activeStageKey = "plantas_prod";
     else if (dl0.includes("plantas no productivas")) activeStageKey = "plantas_noprod";
+    else if (isPlantasModal) activeStageKey = "plantas_prod";
   }
   const hasSeriePorPunto = !!(payload.serie_por_punto && payload.serie_por_punto.length > 0);
-  let chartMode = isDigModal && hasSeriePorPunto ? "punto" : "agrupado";
+  let chartMode = (isDigModal || isPlantasModal) && hasSeriePorPunto ? "punto" : "agrupado";
 
   const drawF2Plot = () => {
     if (!window.Plotly) return;
@@ -3285,7 +3358,9 @@ async function openTendenciaModal(modulo, turno, valvula, esFlores, focusRowId, 
           const isPlantasOut = (ptObj) => {
             if (!isPlantasModal || !ctxRow) return false;
             const s = Number(ptObj["Plantas Productivas"] ?? 0) + Number(ptObj["Plantas No Productivas"] ?? 0);
-            return s < ctxRow.min_censo || s > ctxRow.max_censo;
+            const censoBad = ctxRow.max_censo > 0 && (s < ctxRow.min_censo || s > ctxRow.max_censo);
+            const inIds = (ctxRow._all_row_ids || []).includes(ptObj.row_id) || ptObj.row_id === ctxRow.row_id;
+            return censoBad || inIds;
           };
           const isObsRow =
             (isDigModal && ctxRow && (isTurnoPlantasPre ? pt.row_id === ctxRow.row_id : (pt.row_id === ctxRow.row_id || pt.Punto === ctxRow.punto))) ||
@@ -3353,7 +3428,7 @@ async function openTendenciaModal(modulo, turno, valvula, esFlores, focusRowId, 
           </div>`
         : "";
 
-      const chartCardHtml = !isDupModal && !isPlantasModal && !isConcModal && !isCosechModal
+      const chartCardHtml = !isDupModal && !isConcModal && !isCosechModal
         ? `<div class="dig-modal-chart-card">
             <div class="dig-modal-chart-toolbar">
               <div class="dig-modal-chart-title" style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
@@ -3490,7 +3565,7 @@ async function openTendenciaModal(modulo, turno, valvula, esFlores, focusRowId, 
           </div>
         </div>`;
 
-      if (!isDupModal && !isPlantasModal && !isConcModal && !isCosechModal) {
+      if (!isDupModal && !isConcModal && !isCosechModal) {
         drawF2Plot();
         const stSel = document.getElementById("f2_stage_select");
         if (stSel) {
@@ -3617,7 +3692,7 @@ function openExportErroresPngModal({ fase, semana, f1, f2Rows, evData }) {
           <thead>
             <tr>
               <th>DNI</th><th>Evaluador</th><th>Mód.</th><th class="is-num">Ptos</th>
-              <th class="is-num">Dig.</th><th class="is-num">Mala</th><th class="is-num">Dup.</th><th class="is-num">Pl.Tot</th><th class="is-num">Conc.</th><th class="is-num">Cos.</th>
+              <th class="is-num">Dig.</th><th class="is-num">Mala</th><th class="is-num">Dup.</th><th class="is-num">Plantas</th><th class="is-num">Conc.</th><th class="is-num">Cos.</th>
               <th class="is-num">F. Fecha</th><th class="is-num">Ubic.</th><th class="is-num">Total</th>
               <th class="is-num">Tasa%</th><th>Estado</th>
             </tr>
@@ -4129,7 +4204,7 @@ function openExportErroresPngModal({ fase, semana, f1, f2Rows, evData }) {
         }
         return "Registro duplicado en el mismo punto — verificar cuál corresponde";
       }
-      if (cat === "Plantas Totales" || cat === "Concurrencia de Datos" || cat === "Bayas Cosechables No Programadas") {
+      if (cat === "Plantas" || cat === "Plantas Totales" || cat === "Concurrencia de Datos" || cat === "Bayas Cosechables No Programadas") {
         return s;
       }
       return s;
@@ -4172,7 +4247,7 @@ function openExportErroresPngModal({ fase, semana, f1, f2Rows, evData }) {
     const nDig = allGrouped.filter((x) => x.cat === "Digitación").length;
     const nMala = allGrouped.filter((x) => x.cat === "Mala Evaluación").length;
     const nDup = allGrouped.filter((x) => x.cat === "Duplicidad").length;
-    const nPt = allGrouped.filter((x) => x.cat === "Plantas Totales").length;
+    const nPt = allGrouped.filter((x) => x.cat === "Plantas" || x.cat === "Plantas Totales").length;
     const nConc = allGrouped.filter((x) => x.cat === "Concurrencia de Datos").length;
     const nCos = allGrouped.filter((x) => x.cat === "Bayas Cosechables No Programadas").length;
     const totValvsF2 = allGrouped.length;
@@ -4223,7 +4298,7 @@ function openExportErroresPngModal({ fase, semana, f1, f2Rows, evData }) {
           ${kpiMini("Error de Digitación", nDig, "#ef4444")}
           ${kpiMini("Mala Evaluación", nMala, "#f97316")}
           ${kpiMini("Duplicidad", nDup, "#8b5cf6")}
-          ${kpiMini("Plantas Totales", nPt, "#dc2626")}
+          ${kpiMini("Plantas", nPt, "#dc2626")}
           ${kpiMini("Concurrencia", nConc, "#0284c7")}
           ${kpiMini("Cosechables", nCos, "#059669")}
         </div>

@@ -110,6 +110,7 @@ pub struct PlantasTotalesRow {
     pub max_censo: f64,
     pub n_lineas: usize,
     pub desviacion: f64,
+    pub tipo_alerta: String,
     pub severidad: String,
     pub detalle: String,
     pub observacion: String,
@@ -710,148 +711,6 @@ pub fn identificar_errores_digitacion(
                 .entry((vk.clone(), p_f))
                 .or_default()
                 .push((sev_rank, msg_est.clone()));
-        }
-    }
-
-    // Dispersión dentro de la MISMA VÁLVULA para Plantas Productivas y Plantas No Productivas (solo Conteo de Fases)
-    if !es_flores {
-        let mut seen_pl_pool: HashSet<PtoKey> = HashSet::new();
-        let mut valv_pl: HashMap<(ValvKey, &'static str), Vec<(i32, f64)>> = HashMap::new();
-
-        let mut push_pl_row = |r: &ConteoBdRow| {
-            let Some(sem) = r.semana_num() else { return };
-            let anio = r.anio.unwrap_or(anio_fallback);
-            if !sems_activas.contains(&(anio, sem)) {
-                return;
-            }
-            let (Some(tur), Some(val), Some(pto)) = (r.turno, r.valvula, r.punto) else {
-                return;
-            };
-            if pto < 1 {
-                return;
-            }
-            let mod_s = r.modulo_norm();
-            let var_k = normalizar_variedad_clave(r.variedad.as_deref().unwrap_or(""));
-            if !seen_pl_pool.insert((anio, sem, mod_s.clone(), tur, val, var_k.clone(), pto)) {
-                return;
-            }
-            let vk = (anio, sem, mod_s, tur, val, var_k);
-            valv_pl
-                .entry((vk.clone(), "Plantas Productivas"))
-                .or_default()
-                .push((pto, r.plantas_productivas.unwrap_or(0.0)));
-            valv_pl
-                .entry((vk, "Plantas No Productivas"))
-                .or_default()
-                .push((pto, r.plantas_no_productivas.unwrap_or(0.0)));
-        };
-
-        for r in &sub {
-            push_pl_row(r);
-        }
-        for r in df_hist {
-            if !r.es_flores() {
-                push_pl_row(r);
-            }
-        }
-
-        for ((vk, est_lbl), mut pts) in valv_pl {
-            if pts.len() < 2 {
-                continue;
-            }
-            pts.sort_by_key(|x| x.0);
-            let vals: Vec<f64> = pts.iter().map(|x| x.1).collect();
-            let (media, sd) = mean_sd(&vals);
-            if !media.is_finite() || !sd.is_finite() || media < 5.0 {
-                continue;
-            }
-            let min_v = vals.iter().copied().fold(f64::INFINITY, f64::min);
-            let max_v = vals.iter().copied().fold(f64::NEG_INFINITY, f64::max);
-            let rango = max_v - min_v;
-            if rango < 10.0 {
-                continue;
-            }
-            let cv = if media > 0.0 { 100.0 * sd / media } else { 0.0 };
-            let Some(lg) = ref_est.get(est_lbl) else {
-                continue;
-            };
-
-            let mut es_cv_extremo = false;
-            let sev_rank: u8 = if cv > lg.cv_p95 && sd > lg.sd_p95 {
-                3
-            } else if cv > lg.cv_p90 && sd > lg.sd_p90 {
-                2
-            } else if cv > lg.cv_p85 && sd > lg.sd_p85 {
-                1
-            } else if cv > lg.cv_p95 && (min_v == 0.0 || (cv >= 75.0 && rango >= 20.0)) {
-                es_cv_extremo = true;
-                1
-            } else {
-                0
-            };
-            if sev_rank == 0 {
-                continue;
-            }
-
-            // Aislamiento de punto atípico si n >= 3 (misma lógica exacta que los estadios)
-            let n_i = pts.len();
-            let mut ptos_flag: Vec<i32> = pts.iter().map(|x| x.0).collect();
-            let mut tag_atip = String::new();
-            if n_i >= 3 {
-                let mut dists: Vec<(usize, f64)> = (0..n_i)
-                    .map(|j| {
-                        let others: Vec<f64> = vals
-                            .iter()
-                            .enumerate()
-                            .filter(|&(idx, _)| idx != j)
-                            .map(|(_, &v)| v)
-                            .collect();
-                        (j, (vals[j] - median_slice(&others)).abs())
-                    })
-                    .collect();
-                dists.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
-                if dists.len() >= 2
-                    && dists[0].1 > 0.0
-                    && (dists[1].1 == 0.0 || (dists[0].1 / dists[1].1) >= 1.6)
-                {
-                    let culprit_pto = pts[dists[0].0].0;
-                    ptos_flag = vec![culprit_pto];
-                    tag_atip = format!(" · Atípico: P{}", culprit_pto);
-                }
-            }
-
-            let (p_lbl, lim_c, lim_s) = if es_cv_extremo {
-                ("P95", lg.cv_p95, lg.sd_p85)
-            } else {
-                match sev_rank {
-                    3 => ("P95", lg.cv_p95, lg.sd_p95),
-                    2 => ("P90", lg.cv_p90, lg.sd_p90),
-                    _ => ("P85", lg.cv_p85, lg.sd_p85),
-                }
-            };
-            let det_ptos = pts
-                .iter()
-                .map(|(p, v)| format!("P{}: {:.0}", p, v))
-                .collect::<Vec<_>>()
-                .join(" | ");
-            let msg = if es_cv_extremo {
-                format!(
-                    "{} ({} · CV {:.0}% > {} {:.0}%, Rango {:.0}{})",
-                    est_lbl, det_ptos, cv, p_lbl, lim_c, rango, tag_atip
-                )
-            } else {
-                format!(
-                    "{} ({} · CV {:.0}% > {} {:.0}%, SD {:.1} > {:.1}{})",
-                    est_lbl, det_ptos, cv, p_lbl, lim_c, sd, lim_s, tag_atip
-                )
-            };
-
-            for p_f in ptos_flag {
-                alertas_pto
-                    .entry((vk.clone(), p_f))
-                    .or_default()
-                    .push((sev_rank, msg.clone()));
-            }
         }
     }
 
@@ -1513,92 +1372,313 @@ pub fn identificar_duplicidad(datos: &[ConteoBdRow], es_flores: bool) -> Vec<Dup
     out
 }
 
-/// 4. Plantas Totales — valida por (Módulo, Turno, Válvula, Variedad) en Conteo de Fases que
-/// `Plantas Productivas + Plantas No Productivas` esté dentro del rango `[min_censo, max_censo]`
-/// del Censo Final 2026 (excluyendo Hoyos).
+/// 4. Plantas — combina en Conteo de Fases:
+/// (A) Rango Censo Final 2026: `Plantas Productivas + Plantas No Productivas` dentro de `[min_censo, max_censo]`.
+/// (B) Dispersión dentro de la misma válvula-variedad para `Plantas Productivas` y `Plantas No Productivas`.
 pub fn identificar_plantas_totales(
     datos: &[ConteoBdRow],
+    df_hist: &[ConteoBdRow],
     censo: &HashMap<(String, i32, i32, String), CensoPlantaRango>,
+    baseline: &HashMap<String, UmbralEmpiricoRow>,
     es_flores: bool,
 ) -> Vec<PlantasTotalesRow> {
-    if es_flores || censo.is_empty() {
+    if es_flores {
         return Vec::new();
     }
-    let mut out = Vec::new();
-    for r in datos {
-        if r.es_flores() {
+
+    let sub: Vec<&ConteoBdRow> = datos
+        .iter()
+        .filter(|r| {
+            if r.es_flores() {
+                return false;
+            }
+            if let Some(ref obs) = r.observacion {
+                let lo = obs.to_lowercase();
+                if lo.contains("validado correcto (plantas") || lo.trim() == "validado correcto" {
+                    return false;
+                }
+            }
+            true
+        })
+        .collect();
+    if sub.is_empty() {
+        return Vec::new();
+    }
+
+    let anio_fallback = now_lima().date().year();
+    type PtoKey = (i32, i32, String, i32, i32, String, i32);
+    type ValvKey = (i32, i32, String, i32, i32, String);
+    let mut sems_activas: HashSet<(i32, i32)> = HashSet::new();
+    let mut seen_pl_pool: HashSet<PtoKey> = HashSet::new();
+    let mut valv_pl: HashMap<(ValvKey, &'static str), Vec<(i32, f64)>> = HashMap::new();
+
+    for r in &sub {
+        if let Some(sem) = r.semana_num() {
+            sems_activas.insert((r.anio.unwrap_or(anio_fallback), sem));
+        }
+    }
+
+    let mut push_pl_row = |r: &ConteoBdRow| {
+        let Some(sem) = r.semana_num() else { return };
+        let anio = r.anio.unwrap_or(anio_fallback);
+        if !sems_activas.contains(&(anio, sem)) {
+            return;
+        }
+        let (Some(tur), Some(val), Some(pto)) = (r.turno, r.valvula, r.punto) else {
+            return;
+        };
+        if pto < 1 {
+            return;
+        }
+        let mod_s = r.modulo_norm();
+        let var_k = normalizar_variedad_clave(r.variedad.as_deref().unwrap_or(""));
+        if !seen_pl_pool.insert((anio, sem, mod_s.clone(), tur, val, var_k.clone(), pto)) {
+            return;
+        }
+        let vk = (anio, sem, mod_s, tur, val, var_k);
+        valv_pl
+            .entry((vk.clone(), "Plantas Productivas"))
+            .or_default()
+            .push((pto, r.plantas_productivas.unwrap_or(0.0)));
+        valv_pl
+            .entry((vk, "Plantas No Productivas"))
+            .or_default()
+            .push((pto, r.plantas_no_productivas.unwrap_or(0.0)));
+    };
+
+    for r in &sub {
+        push_pl_row(r);
+    }
+    for r in df_hist {
+        if !r.es_flores() {
+            push_pl_row(r);
+        }
+    }
+
+    let mut disp_alertas: HashMap<(ValvKey, i32), Vec<(u8, &'static str, String)>> = HashMap::new();
+    for ((vk, est_lbl), mut pts) in valv_pl {
+        if pts.len() < 2 {
             continue;
         }
-        if let Some(ref obs) = r.observacion {
-            let lo = obs.to_lowercase();
-            if lo.contains("validado correcto (plantas") || lo.trim() == "validado correcto" {
-                continue;
+        pts.sort_by_key(|x| x.0);
+        let vals: Vec<f64> = pts.iter().map(|x| x.1).collect();
+        let (media, sd) = mean_sd(&vals);
+        if !media.is_finite() || !sd.is_finite() || media < 5.0 {
+            continue;
+        }
+        let min_v = vals.iter().copied().fold(f64::INFINITY, f64::min);
+        let max_v = vals.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+        let rango = max_v - min_v;
+        if rango < 10.0 {
+            continue;
+        }
+        let cv = if media > 0.0 { 100.0 * sd / media } else { 0.0 };
+        let Some(lg) = baseline.get(est_lbl) else {
+            continue;
+        };
+
+        let mut es_cv_extremo = false;
+        let sev_rank: u8 = if cv > lg.cv_p95 && sd > lg.sd_p95 {
+            3
+        } else if cv > lg.cv_p90 && sd > lg.sd_p90 {
+            2
+        } else if cv > lg.cv_p85 && sd > lg.sd_p85 {
+            1
+        } else if cv > lg.cv_p95 && (min_v == 0.0 || (cv >= 75.0 && rango >= 20.0)) {
+            es_cv_extremo = true;
+            1
+        } else {
+            0
+        };
+        if sev_rank == 0 {
+            continue;
+        }
+
+        let n_i = pts.len();
+        let mut ptos_flag: Vec<i32> = pts.iter().map(|x| x.0).collect();
+        let mut tag_atip = String::new();
+        if n_i >= 3 {
+            let mut dists: Vec<(usize, f64)> = (0..n_i)
+                .map(|j| {
+                    let others: Vec<f64> = vals
+                        .iter()
+                        .enumerate()
+                        .filter(|&(idx, _)| idx != j)
+                        .map(|(_, &v)| v)
+                        .collect();
+                    (j, (vals[j] - median_slice(&others)).abs())
+                })
+                .collect();
+            dists.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+            if dists.len() >= 2
+                && dists[0].1 > 0.0
+                && (dists[1].1 == 0.0 || (dists[0].1 / dists[1].1) >= 1.6)
+            {
+                let culprit_pto = pts[dists[0].0].0;
+                ptos_flag = vec![culprit_pto];
+                tag_atip = format!(" · Atípico: P{}", culprit_pto);
             }
         }
+
+        let (p_lbl, lim_c, lim_s) = if es_cv_extremo {
+            ("P95", lg.cv_p95, lg.sd_p85)
+        } else {
+            match sev_rank {
+                3 => ("P95", lg.cv_p95, lg.sd_p95),
+                2 => ("P90", lg.cv_p90, lg.sd_p90),
+                _ => ("P85", lg.cv_p85, lg.sd_p85),
+            }
+        };
+        let det_ptos = pts
+            .iter()
+            .map(|(p, v)| format!("P{}: {:.0}", p, v))
+            .collect::<Vec<_>>()
+            .join(" | ");
+        let msg = if es_cv_extremo {
+            format!(
+                "{} ({} · CV {:.0}% > {} {:.0}%, Rango {:.0}{})",
+                est_lbl, det_ptos, cv, p_lbl, lim_c, rango, tag_atip
+            )
+        } else {
+            format!(
+                "{} ({} · CV {:.0}% > {} {:.0}%, SD {:.1} > {:.1}{})",
+                est_lbl, det_ptos, cv, p_lbl, lim_c, sd, lim_s, tag_atip
+            )
+        };
+
+        for p_f in ptos_flag {
+            disp_alertas
+                .entry((vk.clone(), p_f))
+                .or_default()
+                .push((sev_rank, est_lbl, msg.clone()));
+        }
+    }
+
+    let mut out = Vec::new();
+    for r in sub {
         let (Some(tur), Some(val)) = (r.turno, r.valvula) else {
             continue;
         };
         let mod_s = r.modulo_norm();
         let var_raw = r.variedad.as_deref().unwrap_or("").trim().to_uppercase();
         let var_k = normalizar_variedad_clave(&var_raw);
-        let Some(rng) = censo.get(&(mod_s.clone(), tur, val, var_k)) else {
-            continue;
-        };
+        let rng_opt = censo.get(&(mod_s.clone(), tur, val, var_k.clone()));
 
         let pp = r.plantas_productivas.unwrap_or(0.0);
         let pnp = r.plantas_no_productivas.unwrap_or(0.0);
         let suma = pp + pnp;
 
-        if suma < rng.min_plantas || suma > rng.max_plantas {
-            let desv = if suma > rng.max_plantas {
-                suma - rng.max_plantas
+        let (censo_err, desv, censo_sev, censo_msg) = if let Some(rng) = rng_opt {
+            if suma < rng.min_plantas || suma > rng.max_plantas {
+                let d = if suma > rng.max_plantas {
+                    suma - rng.max_plantas
+                } else {
+                    suma - rng.min_plantas
+                };
+                let sv: u8 = if d.abs() >= 15.0 || suma <= 0.0 { 3 } else { 2 };
+                let dir_txt = if d > 0.0 {
+                    format!("+{:.0} sobre máx.", d)
+                } else {
+                    format!("{:.0} bajo mín.", d)
+                };
+                let msg = format!(
+                    "Total {:.0} pl. (Prod: {:.0} + No Prod: {:.0}) fuera de Censo [{:.0} – {:.0}] ({})",
+                    suma, pp, pnp, rng.min_plantas, rng.max_plantas, dir_txt
+                );
+                (true, d, sv, msg)
             } else {
-                suma - rng.min_plantas
-            };
-            let sev = if desv.abs() >= 15.0 || suma <= 0.0 {
-                "Alta (Error)"
-            } else {
-                "Media"
-            };
-            let dir_txt = if desv > 0.0 {
-                format!("+{:.0} sobre máx.", desv)
-            } else {
-                format!("{:.0} bajo mín.", desv)
-            };
-            let detalle = format!(
-                "Total {:.0} pl. (Prod: {:.0} + No Prod: {:.0}) fuera de Censo [{:.0} – {:.0}] ({})",
-                suma, pp, pnp, rng.min_plantas, rng.max_plantas, dir_txt
-            );
-            out.push(PlantasTotalesRow {
-                row_id: r.row_id.unwrap_or(0),
-                semana: r.semana.clone().unwrap_or_default(),
-                fecha: r.fecha.clone().unwrap_or_default(),
-                dni: r.dni.clone().unwrap_or_default(),
-                nombres: r.nombres.clone().unwrap_or_default(),
-                modulo: mod_s,
-                turno: tur,
-                valvula: val,
-                variedad: if var_raw.is_empty() { rng.variedad.clone() } else { var_raw },
-                punto: r.punto.unwrap_or(0),
-                labor: r.labor_norm().to_string(),
-                plantas_productivas: pp,
-                plantas_no_productivas: pnp,
-                suma_plantas: suma,
-                min_censo: rng.min_plantas,
-                max_censo: rng.max_plantas,
-                n_lineas: rng.n_lineas,
-                desviacion: desv,
-                severidad: sev.to_string(),
-                detalle,
-                observacion: r.observacion.clone().unwrap_or_default(),
-            });
+                (false, 0.0, 0, String::new())
+            }
+        } else {
+            (false, 0.0, 0, String::new())
+        };
+
+        let mut disp_sev: u8 = 0;
+        let mut disp_msgs: Vec<String> = Vec::new();
+        let mut disp_tags: Vec<&'static str> = Vec::new();
+        if let (Some(sem), Some(pto)) = (r.semana_num(), r.punto) {
+            let vk = (r.anio.unwrap_or(anio_fallback), sem, mod_s.clone(), tur, val, var_k);
+            if let Some(list) = disp_alertas.get(&(vk, pto)) {
+                let mut sorted = list.clone();
+                sorted.sort_by(|a, b| b.0.cmp(&a.0));
+                disp_sev = sorted[0].0;
+                for (_, tag, m) in sorted {
+                    if !disp_tags.contains(&tag) {
+                        disp_tags.push(tag);
+                    }
+                    disp_msgs.push(m);
+                }
+            }
         }
+        let disp_err = disp_sev > 0;
+        if !censo_err && !disp_err {
+            continue;
+        }
+
+        let max_sev = censo_sev.max(disp_sev);
+        let sev_str = match max_sev {
+            3 => "Alta (Error)",
+            2 => "Media",
+            _ => "Observación",
+        };
+        let tipo_alerta = match (censo_err, disp_err) {
+            (true, true) => format!("Rango Censo + {}", disp_tags.join(", ")),
+            (true, false) => "Rango Censo".to_string(),
+            (false, true) => disp_tags.join(", "),
+            (false, false) => String::new(),
+        };
+        let detalle = match (censo_err, disp_err) {
+            (true, true) => format!("{} ; Dispersión: {}", censo_msg, disp_msgs.join(" ; ")),
+            (true, false) => censo_msg,
+            (false, true) => format!("Dispersión 2026: {}", disp_msgs.join(" ; ")),
+            (false, false) => String::new(),
+        };
+
+        out.push(PlantasTotalesRow {
+            row_id: r.row_id.unwrap_or(0),
+            semana: r.semana.clone().unwrap_or_default(),
+            fecha: r.fecha.clone().unwrap_or_default(),
+            dni: r.dni.clone().unwrap_or_default(),
+            nombres: r.nombres.clone().unwrap_or_default(),
+            modulo: mod_s,
+            turno: tur,
+            valvula: val,
+            variedad: if var_raw.is_empty() {
+                rng_opt.map(|x| x.variedad.clone()).unwrap_or_default()
+            } else {
+                var_raw
+            },
+            punto: r.punto.unwrap_or(0),
+            labor: r.labor_norm().to_string(),
+            plantas_productivas: pp,
+            plantas_no_productivas: pnp,
+            suma_plantas: suma,
+            min_censo: rng_opt.map(|x| x.min_plantas).unwrap_or(0.0),
+            max_censo: rng_opt.map(|x| x.max_plantas).unwrap_or(0.0),
+            n_lineas: rng_opt.map(|x| x.n_lineas).unwrap_or(0),
+            desviacion: desv,
+            tipo_alerta,
+            severidad: sev_str.to_string(),
+            detalle,
+            observacion: r.observacion.clone().unwrap_or_default(),
+        });
     }
+
     out.sort_by(|a, b| {
-        b.desviacion
-            .abs()
-            .partial_cmp(&a.desviacion.abs())
-            .unwrap_or(std::cmp::Ordering::Equal)
+        let ord = |s: &str| match s {
+            "Alta (Error)" => 0,
+            "Media" => 1,
+            "Observación" => 2,
+            _ => 3,
+        };
+        ord(&a.severidad)
+            .cmp(&ord(&b.severidad))
+            .then_with(|| {
+                b.desviacion
+                    .abs()
+                    .partial_cmp(&a.desviacion.abs())
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            })
             .then_with(|| a.modulo.cmp(&b.modulo))
             .then_with(|| a.turno.cmp(&b.turno))
             .then_with(|| a.valvula.cmp(&b.valvula))
@@ -1902,7 +1982,7 @@ pub fn calcular_auditoria_f2_con_baseline(
     let digitacion = identificar_errores_digitacion(datos, df_hist, es_flores, baseline);
     let mala_eval = identificar_mala_evaluacion(datos, df_hist, es_flores, umbral_mala_eval);
     let duplicidad = identificar_duplicidad(datos, es_flores);
-    let plantas_totales = identificar_plantas_totales(datos, censo, es_flores);
+    let plantas_totales = identificar_plantas_totales(datos, df_hist, censo, baseline, es_flores);
     let concurrencia = identificar_concurrencia_datos(datos, es_flores);
     let cosechables_no_prog = identificar_cosechables_no_prog(datos, cosechables_set, es_flores);
     let sems_en_vista: HashSet<i32> = datos.iter().filter_map(|r| r.semana_num()).collect();
@@ -1953,9 +2033,9 @@ pub fn calcular_auditoria_f2_con_baseline(
     ];
     if !es_flores {
         kpis.push(KpiCard {
-            label: "Plantas Totales".into(),
+            label: "Plantas".into(),
             value: plantas_totales.len().to_string(),
-            sub: "Fuera de rango Censo 2026".into(),
+            sub: "Censo 2026 / Dispersión Pl.".into(),
             tone: if plantas_totales.is_empty() { "success" } else { "danger" }.into(),
         });
         kpis.push(KpiCard {

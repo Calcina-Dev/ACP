@@ -243,7 +243,7 @@ pub fn editar_fila_bd(state: &mut AppState, patch: RowPatch) -> Result<ConteoBdR
         row_new.dni.as_deref().unwrap_or(""),
         &cat,
     );
-    let es_plantas_cat = cat.to_lowercase().contains("plantas total");
+    let es_plantas_cat = cat.to_lowercase().contains("plantas");
     let es_cosech_cat = cat.to_lowercase().contains("cosechable");
     let fmt_plantas = |r: &ConteoBdRow| -> String {
         let pp = r.plantas_productivas.unwrap_or(0.0);
@@ -888,7 +888,7 @@ pub fn consolidar_lote(
                 variedad: pt.variedad,
                 punto: Some(pt.punto),
                 labor: lab_str.to_string(),
-                categoria_error: "Plantas Totales".to_string(),
+                categoria_error: "Plantas".to_string(),
                 severidad: pt.severidad,
                 detalle_error_original: pt.detalle,
                 valores_originales: format!("Prod: {:.0} | No Prod: {:.0} | Total: {:.0} (Censo {:.0}–{:.0})", pt.plantas_productivas, pt.plantas_no_productivas, pt.suma_plantas, pt.min_censo, pt.max_censo),

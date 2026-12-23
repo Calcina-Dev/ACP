@@ -1366,7 +1366,7 @@ fn exportar_reporte_evaluadores_xlsx(
 
     let h_cons: Vec<String> = vec![
         "DNI", "Evaluador", "Módulos", "Ptos Evaluados", "Total Órganos",
-        "Error Digitación", "Mala Evaluación", "Duplicidad", "Plantas Totales", "Concurrencia",
+        "Error Digitación", "Mala Evaluación", "Duplicidad", "Plantas", "Concurrencia",
         "Cosech. No Prog.", "Fuera de Fecha", "Ubicación / Envío", "Total Errores", "Tasa Error %", "Estado",
     ]
     .into_iter()
@@ -1453,7 +1453,7 @@ fn exportar_reporte_evaluadores_xlsx(
             "MALA"
         } else if low.contains("duplic") {
             "DUP"
-        } else if low.contains("plantas total") || low.contains("censo") {
+        } else if low.contains("plantas") || low.contains("censo") {
             "PT"
         } else if low.contains("concurrencia") {
             "CONC"
@@ -1608,7 +1608,7 @@ fn exportar_reporte_evaluadores_xlsx(
                 variedad: pt.variedad.clone(),
                 punto: Some(pt.punto),
                 labor: pt.labor.clone(),
-                categoria_error: "Plantas Totales".to_string(),
+                categoria_error: "Plantas".to_string(),
                 severidad: pt.severidad.clone(),
                 detalle_error_original: pt.detalle.clone(),
                 valores_originales: format!("Prod: {:.0} | No Prod: {:.0} | Total: {:.0} (Censo {:.0}–{:.0})", pt.plantas_productivas, pt.plantas_no_productivas, pt.suma_plantas, pt.min_censo, pt.max_censo),

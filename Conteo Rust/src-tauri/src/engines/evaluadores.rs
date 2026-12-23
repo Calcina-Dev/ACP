@@ -227,7 +227,7 @@ pub fn calcular_evaluadores(
             "MALA"
         } else if low.contains("duplic") {
             "DUP"
-        } else if low.contains("plantas total") || low.contains("censo") {
+        } else if low.contains("plantas") || low.contains("censo") {
             "PT"
         } else if low.contains("concurrencia") {
             "CONC"
@@ -280,7 +280,7 @@ pub fn calcular_evaluadores(
             ));
         } else if cat_low.contains("fuera") {
             e.ff_keys.insert(format!("{}|{}|{}|{}", re.modulo, t, v, lk));
-        } else if cat_low.contains("plantas total") || cat_low.contains("censo") {
+        } else if cat_low.contains("plantas") || cat_low.contains("censo") {
             e.pt_keys.insert(format!(
                 "{}|{}|{}|{}|{}",
                 re.modulo,
@@ -411,7 +411,7 @@ pub fn calcular_evaluadores(
                 variedad: pt.variedad.clone(),
                 punto: Some(pt.punto),
                 labor: pt.labor.clone(),
-                categoria_error: "Plantas Totales".to_string(),
+                categoria_error: "Plantas".to_string(),
                 severidad: pt.severidad.clone(),
                 detalle_error_original: pt.detalle.clone(),
                 valores_originales: format!("Prod: {:.0} | No Prod: {:.0} | Total: {:.0} (Censo {:.0}–{:.0})", pt.plantas_productivas, pt.plantas_no_productivas, pt.suma_plantas, pt.min_censo, pt.max_censo),
