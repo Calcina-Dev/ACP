@@ -930,14 +930,81 @@ async function renderAuditoriaDetallada() {
         onRowClick: (r) => openTendenciaModal(r.Modulo || "", Number(r.Turno || 0), Number(r.Valvula || 0), esFlores, r.row_id, "Edición Fase 2"),
       });
     } else if (STATE.valSubF2 === "digitacion") {
-      renderGenericTable(slot, {
+      const extraerFasesDig = (det) => {
+        const s = String(det || "");
+        const low = s.toLowerCase();
+        const hits = [];
+        const checks = [
+          ["Plantas Productivas", /plantas productivas/i],
+          ["Plantas No Productivas", /plantas no productivas/i],
+          ["Botones Florales", /botones florales/i],
+          ["Flores", /\bflores\b/i],
+          ["Yemas Hinchadas", /yemas hinchadas/i],
+          ["Bayas Pequeñas", /bayas peque[ñn]as/i],
+          ["Bayas Grandes Verdes", /bayas grandes/i],
+          ["Fase 1", /fase 1/i],
+          ["Fase 2", /fase 2/i],
+          ["Bayas Cremas", /bayas cremas/i],
+          ["Bayas Maduras", /bayas maduras/i],
+          ["Bayas Cosechables", /cosechable/i],
+        ];
+        checks.forEach(([lbl, re]) => { if (re.test(s)) hits.push(lbl); });
+        if (hits.length) return hits;
+        if (low.includes("dato vacío")) return ["Dato Vacío"];
+        if (low.includes("dni")) return ["DNI Inválido"];
+        if (low.includes("total de plantas en 0")) return ["Total Plantas = 0"];
+        if (low.includes("total órganos = 0") || low.includes("sin órganos")) return ["Total Órganos = 0"];
+        if (low.includes("atípico extremo")) return ["Valor Atípico Extremo"];
+        return ["Otro"];
+      };
+
+      const digEnriched = digGrp.map((r) => {
+        const fasesArr = extraerFasesDig(r.detalle);
+        return { ...r, _fases_err: fasesArr, _fase_err_txt: fasesArr.join(", ") };
+      });
+
+      const faseCounts = new Map();
+      digEnriched.forEach((r) => {
+        r._fases_err.forEach((f) => faseCounts.set(f, (faseCounts.get(f) || 0) + 1));
+      });
+      const faseKeys = [...faseCounts.keys()].sort((a, b) => (faseCounts.get(b) || 0) - (faseCounts.get(a) || 0));
+      if (STATE.digFaseFilter && !faseCounts.has(STATE.digFaseFilter)) {
+        STATE.digFaseFilter = "";
+      }
+      const digFiltered = STATE.digFaseFilter
+        ? digEnriched.filter((r) => r._fases_err.includes(STATE.digFaseFilter))
+        : digEnriched;
+
+      const filterBarHtml =
+        faseKeys.length > 0
+          ? `<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:10px;">
+              <span style="font-size:11.5px;font-weight:600;color:#64748b;">Filtrar fase / planta:</span>
+              <button type="button" data-dig-fase="" class="rust-subtab-btn ${!STATE.digFaseFilter ? "is-active" : ""}" style="padding:4px 10px;font-size:11.5px;">Todos <span class="rust-subtab-count">${digEnriched.length}</span></button>
+              ${faseKeys
+                .map(
+                  (fk) =>
+                    `<button type="button" data-dig-fase="${esc(fk)}" class="rust-subtab-btn ${STATE.digFaseFilter === fk ? "is-active" : ""}" style="padding:4px 10px;font-size:11.5px;">${esc(fk)} <span class="rust-subtab-count">${faseCounts.get(fk)}</span></button>`
+                )
+                .join("")}
+            </div>`
+          : "";
+
+      slot.innerHTML = `${filterBarHtml}<div id="dig_tbl_inner"></div>`;
+      slot.querySelectorAll("[data-dig-fase]").forEach((btn) => {
+        btn.onclick = () => {
+          STATE.digFaseFilter = btn.getAttribute("data-dig-fase") || "";
+          renderAuditoriaDetallada();
+        };
+      });
+      const innerSlot = document.getElementById("dig_tbl_inner") || slot;
+      renderGenericTable(innerSlot, {
         exportName: esFlores ? "f2_flores_digitacion" : "f2_fases_digitacion",
-        headers: ["Semana", "Fecha", "Mód", "Tur", "Válv", "Ptos", "Variedad", "DNI", "Evaluador", "Órg/Pl", "Severidad", "Detalle"],
-        rows: digGrp.map((r) => [
+        headers: ["Semana", "Fecha", "Mód", "Tur", "Válv", "Ptos", "Variedad", "DNI", "Evaluador", "Fase / Planta", "Severidad", "Detalle"],
+        rows: digFiltered.map((r) => [
           r.semana, r.fecha, r.modulo, r.turno, r.valvula, r._ptos_txt || `P${r.punto}`, r.variedad,
-          r.dni, r.nombres, r.org_por_planta, { __html: sevPill(r.severidad) }, r.detalle,
+          r.dni, r.nombres, r._fase_err_txt, { __html: sevPill(r.severidad) }, r.detalle,
         ]),
-        rawItems: digGrp,
+        rawItems: digFiltered,
         onRowClick: (r) => openTendenciaModal(r.modulo, r.turno, r.valvula, esFlores, r.row_id, "Digitación", "fase2", r),
       });
     } else if (STATE.valSubF2 === "mala_eval") {
