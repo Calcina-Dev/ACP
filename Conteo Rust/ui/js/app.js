@@ -2703,7 +2703,155 @@ async function openTendenciaModal(modulo, turno, valvula, esFlores, focusRowId, 
     return "is-baja";
   };
 
+  const origRowsById = new Map(payload.filas_actuales.map((r) => [r.row_id, { ...r }]));
+  const modalDrafts = new Map();
+  let activeModalRow = null;
+
+  const syncSaveBtnLabel = () => {
+    const b = document.getElementById("btn_modal_save");
+    if (!b) return;
+    b.textContent = modalDrafts.size > 1 ? `Guardar cambios (${modalDrafts.size} filas)` : "Guardar cambios";
+  };
+
+  const captureCurrentFormIntoDraft = () => {
+    if (!activeModalRow) return;
+    const fEl = document.getElementById("ed_fecha");
+    const mEl = document.getElementById("ed_modulo");
+    if (!fEl && !mEl) return;
+
+    const valNum = (id) => {
+      const el = document.getElementById("ed_" + id);
+      if (!el || el.value === "") return null;
+      const n = parseFloat(el.value);
+      return Number.isFinite(n) ? n : null;
+    };
+    const r = activeModalRow;
+    const fecha = fEl ? fEl.value : r.Fecha || null;
+    const modulo = mEl ? mEl.value : r.Modulo || null;
+    const turno = valNum("turno") != null ? Math.round(valNum("turno")) : r.Turno ?? null;
+    const valvula = valNum("valvula") != null ? Math.round(valNum("valvula")) : r.Valvula ?? null;
+    const varEl = document.getElementById("ed_variedad");
+    const variedad = varEl ? varEl.value : null;
+    const dniEl = document.getElementById("ed_dni");
+    const dni = dniEl ? dniEl.value : null;
+    const punto = valNum("punto") != null ? Math.round(valNum("punto")) : r.Punto ?? null;
+    const muestra = valNum("muestra") ?? r.Muestra ?? null;
+    const obsEl = document.getElementById("ed_obs");
+    const observacion = obsEl ? obsEl.value : r["Observación"] ?? null;
+
+    const botones_florales = esFlores ? valNum("botones") : null;
+    const flores = esFlores ? valNum("flores") : null;
+    const yemas_hinchadas = esFlores ? valNum("yemas") : null;
+    const bayas_pequenas = !esFlores ? valNum("bpeq") : null;
+    const bayas_grandes_verdes = !esFlores ? valNum("bgra") : null;
+    const fase_1 = !esFlores ? valNum("f1") : null;
+    const fase_2 = !esFlores ? valNum("f2") : null;
+    const bayas_cremas = !esFlores ? valNum("crem") : null;
+    const bayas_maduras = !esFlores ? valNum("mad") : null;
+    const bayas_cosechables = !esFlores ? valNum("bcos") : null;
+    const plantas_productivas = !esFlores ? valNum("pprod") : null;
+    const plantas_no_productivas = !esFlores ? valNum("pnoprod") : null;
+
+    // Actualizar objeto en memoria para que la tabla superior refleje los valores editados al cambiar de fila
+    if (fecha != null) r.Fecha = fecha;
+    if (modulo != null) r.Modulo = modulo;
+    if (turno != null) r.Turno = turno;
+    if (valvula != null) r.Valvula = valvula;
+    if (variedad != null) r.VARIEDAD = variedad;
+    if (dni != null) r.DNI = dni;
+    if (punto != null) r.Punto = punto;
+    if (muestra != null) r.Muestra = muestra;
+    if (observacion != null) r["Observación"] = observacion;
+
+    if (esFlores) {
+      if (botones_florales != null) r["Botones Florales"] = botones_florales;
+      if (flores != null) r.Flores = flores;
+      if (yemas_hinchadas != null) r["Yemas Hinchadas"] = yemas_hinchadas;
+      r["TOTAL ORGANOS"] = Number(r["Botones Florales"] ?? 0) + Number(r.Flores ?? 0);
+    } else {
+      if (bayas_pequenas != null) r["Bayas Pequeñas"] = bayas_pequenas;
+      if (bayas_grandes_verdes != null) r["Bayas Grandes Verdes"] = bayas_grandes_verdes;
+      if (fase_1 != null) r["Fase 1"] = fase_1;
+      if (fase_2 != null) r["Fase 2"] = fase_2;
+      if (bayas_cremas != null) r["Bayas Cremas"] = bayas_cremas;
+      if (bayas_maduras != null) r["Bayas Maduras"] = bayas_maduras;
+      if (bayas_cosechables != null) r["Bayas Cosechables"] = bayas_cosechables;
+      if (plantas_productivas != null) r["Plantas Productivas"] = plantas_productivas;
+      if (plantas_no_productivas != null) r["Plantas No Productivas"] = plantas_no_productivas;
+      r["TOTAL ORGANOS"] =
+        Number(r["Bayas Pequeñas"] ?? 0) +
+        Number(r["Bayas Grandes Verdes"] ?? 0) +
+        Number(r["Fase 1"] ?? 0) +
+        Number(r["Fase 2"] ?? 0) +
+        Number(r["Bayas Cremas"] ?? 0) +
+        Number(r["Bayas Maduras"] ?? 0);
+    }
+
+    const orig = origRowsById.get(r.row_id) || {};
+    const numEq = (a, b) => Number(a ?? 0) === Number(b ?? 0);
+    const strEq = (a, b) => String(a ?? "").trim() === String(b ?? "").trim();
+    const isDirty =
+      !strEq(r.Fecha, orig.Fecha) ||
+      !strEq(r.Modulo, orig.Modulo) ||
+      !numEq(r.Turno, orig.Turno) ||
+      !numEq(r.Valvula, orig.Valvula) ||
+      (varEl && !strEq(r.VARIEDAD, orig.VARIEDAD)) ||
+      (dniEl && !strEq(r.DNI, orig.DNI)) ||
+      !numEq(r.Punto, orig.Punto) ||
+      !numEq(r.Muestra, orig.Muestra) ||
+      !strEq(r["Observación"], orig["Observación"]) ||
+      (esFlores
+        ? !numEq(r["Botones Florales"], orig["Botones Florales"]) ||
+          !numEq(r.Flores, orig.Flores) ||
+          !numEq(r["Yemas Hinchadas"], orig["Yemas Hinchadas"])
+        : !numEq(r["Bayas Pequeñas"], orig["Bayas Pequeñas"]) ||
+          !numEq(r["Bayas Grandes Verdes"], orig["Bayas Grandes Verdes"]) ||
+          !numEq(r["Fase 1"], orig["Fase 1"]) ||
+          !numEq(r["Fase 2"], orig["Fase 2"]) ||
+          !numEq(r["Bayas Cremas"], orig["Bayas Cremas"]) ||
+          !numEq(r["Bayas Maduras"], orig["Bayas Maduras"]) ||
+          !numEq(r["Bayas Cosechables"], orig["Bayas Cosechables"]) ||
+          !numEq(r["Plantas Productivas"], orig["Plantas Productivas"]) ||
+          !numEq(r["Plantas No Productivas"], orig["Plantas No Productivas"]));
+
+    if (isDirty) {
+      modalDrafts.set(r.row_id, {
+        row_id: r.row_id,
+        fecha: fecha || null,
+        modulo: modulo || null,
+        turno,
+        valvula,
+        variedad: varEl ? variedad || null : null,
+        dni: dniEl ? dni || null : null,
+        punto,
+        muestra,
+        botones_florales,
+        flores,
+        yemas_hinchadas,
+        bayas_pequenas,
+        bayas_grandes_verdes,
+        fase_1,
+        fase_2,
+        bayas_cremas,
+        bayas_maduras,
+        bayas_cosechables,
+        plantas_productivas,
+        plantas_no_productivas,
+        observacion,
+        categoria_error: categoriaError,
+      });
+    } else {
+      modalDrafts.delete(r.row_id);
+    }
+    syncSaveBtnLabel();
+  };
+
+  STATE.modalDrafts = modalDrafts;
+  STATE.captureCurrentModalDraft = captureCurrentFormIntoDraft;
+
   const renderPointEditor = (row) => {
+    activeModalRow = row || null;
+    syncSaveBtnLabel();
     STATE.editingRow = row
       ? {
           row_id: row.row_id,
@@ -2958,9 +3106,12 @@ async function openTendenciaModal(modulo, turno, valvula, esFlores, focusRowId, 
                <td style="text-align:right;">${pt["Bayas Cremas"] ?? 0}</td>
                <td style="text-align:right;">${pt["Bayas Maduras"] ?? 0}</td>
                <td style="text-align:right;">${pt["Bayas Cosechables"] ?? 0}</td>`;
+          const editedPillF1 = modalDrafts.has(pt.row_id)
+            ? ` <span class="rust-pill" style="font-size:9.5px;padding:1px 6px;margin-left:3px;background:#DBEAFE;color:#1D4ED8;border:1px solid #93C5FD;">Editado</span>`
+            : "";
           return `<tr class="${isSel ? "is-selected" : ""}" data-switch-row="${pt.row_id}">
             <td style="color:#64748b;font-weight:600;">#${idx + 1}</td>
-            <td><b>P${pt.Punto ?? "-"}</b></td>
+            <td><b>P${pt.Punto ?? "-"}</b>${editedPillF1}</td>
             <td>${varHtml}</td>
             <td>${esc(pt.Fecha || "—")}</td>
             <td style="color:#475569;">${esc(horaEval)}</td>
@@ -3443,6 +3594,9 @@ async function openTendenciaModal(modulo, turno, valvula, esFlores, focusRowId, 
           const obsPill = isObsRow && !isConcModal
             ? ` <span class="rust-pill sev-critica" style="font-size:9.5px;padding:1px 6px;margin-left:4px;">${isDigModal ? "Observado" : isMalaModal ? "Anómalo" : "Error"}</span>`
             : "";
+          const editedPillF2 = modalDrafts.has(pt.row_id)
+            ? ` <span class="rust-pill" style="font-size:9.5px;padding:1px 6px;margin-left:4px;background:#DBEAFE;color:#1D4ED8;border:1px solid #93C5FD;">Editado</span>`
+            : "";
           const valvCell = showValvColF2
             ? `<td style="font-weight:700;white-space:nowrap;">M${esc(pt.Modulo ?? payload.modulo)}-T${pt.Turno ?? payload.turno}-V${pt.Valvula ?? "-"}</td>`
             : "";
@@ -3468,7 +3622,7 @@ async function openTendenciaModal(modulo, turno, valvula, esFlores, focusRowId, 
             <tr class="${isSel ? "is-selected" : ""}" style="${rowBgStyle}" data-switch-row="${pt.row_id}">
               <td style="font-weight:700;color:${isObsRow ? "#DC2626" : "#64748b"};">#${idx + 1}</td>
               ${valvCell}
-              <td><b style="${isObsRow ? "color:#B91C1C;" : ""}">P${pt.Punto ?? "-"}</b>${obsPill}</td>
+              <td><b style="${isObsRow ? "color:#B91C1C;" : ""}">P${pt.Punto ?? "-"}</b>${obsPill}${editedPillF2}</td>
               <td>${esc(pt.Fecha || "-")}</td>
               <td><div style="font-weight:600;">${esc(pt.Nombres || "-")}</div><div style="font-size:10.5px;color:#64748b;">${esc(pt.DNI || "")}</div></td>
               <td style="text-align:right;font-weight:600;">${pt.Muestra ?? 0}</td>
@@ -3602,7 +3756,7 @@ async function openTendenciaModal(modulo, turno, valvula, esFlores, focusRowId, 
           <div class="ek-f1-editor-card">
             <div class="ek-f1-editor-head">
               <span>Editando Punto ${row.Punto ?? "-"} · ${esc(row.Nombres)} (DNI ${esc(row.DNI)})</span>
-              <span style="font-size:11px;color:#64748b;font-weight:400;">Haz clic en otra fila arriba para cambiar de punto</span>
+              <span style="font-size:11px;color:#64748b;font-weight:400;">Puedes editar varias filas arriba y guardar todo junto</span>
             </div>
             <div class="rust-edit-grid">
               <div class="rust-field"><label>Fecha</label><input id="ed_fecha" type="text" value="${esc(row.Fecha || "")}" /></div>
@@ -3694,8 +3848,14 @@ async function openTendenciaModal(modulo, turno, valvula, esFlores, focusRowId, 
       });
     }
 
+    ed.querySelectorAll("input[id^='ed_']").forEach((inp) => {
+      inp.addEventListener("input", () => captureCurrentFormIntoDraft());
+      inp.addEventListener("change", () => captureCurrentFormIntoDraft());
+    });
+
     ed.querySelectorAll("[data-switch-row]").forEach((btn) => {
       btn.onclick = () => {
+        captureCurrentFormIntoDraft();
         const rid = Number(btn.dataset.switchRow);
         const found = payload.filas_actuales.find((x) => x.row_id === rid);
         if (found) renderPointEditor(found);
@@ -5198,46 +5358,72 @@ function bindEvents() {
     }
   };
 
-  // Guardar / Eliminar en modal edición
+  // Guardar / Eliminar en modal edición (soporta múltiples filas editadas en el mismo modal)
   document.getElementById("btn_modal_save").onclick = async () => {
     if (!STATE.editingRow) return;
+    if (typeof STATE.captureCurrentModalDraft === "function") {
+      STATE.captureCurrentModalDraft();
+    }
     const { row_id, categoria_error, esFlores } = STATE.editingRow;
     const valNum = (id) => {
       const el = document.getElementById("ed_" + id);
       return el ? parseFloat(el.value) : null;
     };
-    const patch = {
-      row_id,
-      fecha: document.getElementById("ed_fecha")?.value || null,
-      modulo: document.getElementById("ed_modulo")?.value || null,
-      turno: valNum("turno") != null ? Math.round(valNum("turno")) : null,
-      valvula: valNum("valvula") != null ? Math.round(valNum("valvula")) : null,
-      variedad: document.getElementById("ed_variedad")?.value || null,
-      dni: document.getElementById("ed_dni")?.value || null,
-      punto: valNum("punto") != null ? Math.round(valNum("punto")) : null,
-      muestra: valNum("muestra"),
-      botones_florales: esFlores ? valNum("botones") : null,
-      flores: esFlores ? valNum("flores") : null,
-      yemas_hinchadas: esFlores ? valNum("yemas") : null,
-      bayas_pequenas: !esFlores ? valNum("bpeq") : null,
-      bayas_grandes_verdes: !esFlores ? valNum("bgra") : null,
-      fase_1: !esFlores ? valNum("f1") : null,
-      fase_2: !esFlores ? valNum("f2") : null,
-      bayas_cremas: !esFlores ? valNum("crem") : null,
-      bayas_maduras: !esFlores ? valNum("mad") : null,
-      bayas_cosechables: !esFlores ? valNum("bcos") : null,
-      plantas_productivas: !esFlores ? valNum("pprod") : null,
-      plantas_no_productivas: !esFlores ? valNum("pnoprod") : null,
-      observacion: document.getElementById("ed_obs")?.value ?? null,
-      categoria_error,
-    };
+    const patches =
+      STATE.modalDrafts && STATE.modalDrafts.size > 0
+        ? [...STATE.modalDrafts.values()]
+        : [
+            {
+              row_id,
+              fecha: document.getElementById("ed_fecha")?.value || null,
+              modulo: document.getElementById("ed_modulo")?.value || null,
+              turno: valNum("turno") != null ? Math.round(valNum("turno")) : null,
+              valvula: valNum("valvula") != null ? Math.round(valNum("valvula")) : null,
+              variedad: document.getElementById("ed_variedad")?.value || null,
+              dni: document.getElementById("ed_dni")?.value || null,
+              punto: valNum("punto") != null ? Math.round(valNum("punto")) : null,
+              muestra: valNum("muestra"),
+              botones_florales: esFlores ? valNum("botones") : null,
+              flores: esFlores ? valNum("flores") : null,
+              yemas_hinchadas: esFlores ? valNum("yemas") : null,
+              bayas_pequenas: !esFlores ? valNum("bpeq") : null,
+              bayas_grandes_verdes: !esFlores ? valNum("bgra") : null,
+              fase_1: !esFlores ? valNum("f1") : null,
+              fase_2: !esFlores ? valNum("f2") : null,
+              bayas_cremas: !esFlores ? valNum("crem") : null,
+              bayas_maduras: !esFlores ? valNum("mad") : null,
+              bayas_cosechables: !esFlores ? valNum("bcos") : null,
+              plantas_productivas: !esFlores ? valNum("pprod") : null,
+              plantas_no_productivas: !esFlores ? valNum("pnoprod") : null,
+              observacion: document.getElementById("ed_obs")?.value ?? null,
+              categoria_error,
+            },
+          ];
+    const saveBtn = document.getElementById("btn_modal_save");
+    if (saveBtn) {
+      saveBtn.disabled = true;
+      saveBtn.textContent = patches.length > 1 ? `Guardando (${patches.length})...` : "Guardando...";
+    }
     try {
-      await invoke("editar_fila", { patch });
+      for (const patch of patches) {
+        await invoke("editar_fila", { patch });
+      }
+      if (STATE.modalDrafts) STATE.modalDrafts.clear();
       closeModal("modal_tendencia", true);
-      toast("Registro actualizado y auditado.", "success");
+      toast(
+        patches.length > 1
+          ? `${patches.length} registros actualizados y auditados.`
+          : "Registro actualizado y auditado.",
+        "success"
+      );
       await renderActiveTab();
     } catch (err) {
       toast("Error guardando: " + err, "error");
+    } finally {
+      if (saveBtn) {
+        saveBtn.disabled = false;
+        saveBtn.textContent = "Guardar cambios";
+      }
     }
   };
 
