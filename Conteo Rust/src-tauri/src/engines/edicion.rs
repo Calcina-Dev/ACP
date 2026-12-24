@@ -980,6 +980,49 @@ pub fn consolidar_lote(
     if !state.registro_errores.is_empty() {
         state.persist_errores()?;
     }
+    // Preservar etiquetas "Validado correcto (...)" ya existentes en bd_hist
+    // al reemplazar registros duplicados durante la consolidación.
+    let mut prev_val_tags: std::collections::HashMap<String, Vec<String>> =
+        std::collections::HashMap::new();
+    for old_r in &state.bd_hist {
+        if let Some(ref obs) = old_r.observacion {
+            let tags: Vec<String> = obs
+                .split('|')
+                .map(|p| p.trim())
+                .filter(|p| p.to_lowercase().contains("validado correcto"))
+                .map(|p| p.to_string())
+                .collect();
+            if !tags.is_empty() {
+                prev_val_tags
+                    .entry(generar_clave_conteo_bd(old_r))
+                    .or_default()
+                    .extend(tags);
+            }
+        }
+    }
+    if !prev_val_tags.is_empty() {
+        for r in &mut lote {
+            let k = generar_clave_conteo_bd(r);
+            if let Some(tags) = prev_val_tags.get(&k) {
+                let mut cur = r.observacion.clone().unwrap_or_default();
+                let mut changed = false;
+                for t in tags {
+                    if !cur.to_lowercase().contains(&t.to_lowercase()) {
+                        if cur.trim().is_empty() {
+                            cur = t.clone();
+                        } else {
+                            cur = format!("{} | {}", cur.trim(), t);
+                        }
+                        changed = true;
+                    }
+                }
+                if changed {
+                    r.observacion = Some(cur);
+                }
+            }
+        }
+    }
+
     let mut existing_keys: HashSet<String> = state
         .bd_hist
         .iter()

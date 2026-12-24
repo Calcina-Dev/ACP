@@ -939,6 +939,49 @@ async fn sincronizar_onedrive_y_red(
     st.persist_prog().map_err(|e| e.to_string())?;
 
     if let Some(mut new_bd) = nuevo_bd_opt {
+        // Preservar etiquetas "Validado correcto (...)" que existan localmente en bd_hist
+        // y que aún no se hayan reflejado en el Excel remoto (evita pérdida al sincronizar).
+        let mut local_val_tags: std::collections::HashMap<String, Vec<String>> =
+            std::collections::HashMap::new();
+        for old_r in &st.bd_hist {
+            if let Some(ref obs) = old_r.observacion {
+                let tags: Vec<String> = obs
+                    .split('|')
+                    .map(|p| p.trim())
+                    .filter(|p| p.to_lowercase().contains("validado correcto"))
+                    .map(|p| p.to_string())
+                    .collect();
+                if !tags.is_empty() {
+                    local_val_tags
+                        .entry(generar_clave_conteo_bd(old_r))
+                        .or_default()
+                        .extend(tags);
+                }
+            }
+        }
+        if !local_val_tags.is_empty() {
+            for r in &mut new_bd {
+                let k = generar_clave_conteo_bd(r);
+                if let Some(tags) = local_val_tags.get(&k) {
+                    let mut cur = r.observacion.clone().unwrap_or_default();
+                    let mut changed = false;
+                    for t in tags {
+                        if !cur.to_lowercase().contains(&t.to_lowercase()) {
+                            if cur.trim().is_empty() {
+                                cur = t.clone();
+                            } else {
+                                cur = format!("{} | {}", cur.trim(), t);
+                            }
+                            changed = true;
+                        }
+                    }
+                    if changed {
+                        r.observacion = Some(cur);
+                    }
+                }
+            }
+        }
+
         // Excluir filas que estén en `papelera_borrados` pendientes de sincronizar borrado en Excel
         let del_pend: HashSet<String> = st
             .papelera_borrados
@@ -1205,9 +1248,15 @@ async fn volcar_cambios_excel(
     state: State<'_, SharedState>,
     filters: MasterFilters,
 ) -> Result<String, String> {
+    // Volcar siempre la SEMANA COMPLETA (todos los días, módulos, turnos y evaluadores)
+    // para evitar que un sub-filtro activo (p. ej. Día = Martes) omita validaciones o ediciones de otros días (p. ej. Miércoles).
+    let week_filters = MasterFilters {
+        semana: filters.semana,
+        ..Default::default()
+    };
     let (filas, ruta_xl_opt, claves_pendientes) = {
         let st = state.read().map_err(|e| e.to_string())?;
-        let filas = st.filtrar_bd(&filters);
+        let filas = st.filtrar_bd(&week_filters);
         let ruta_xl = crate::io::sync::ruta_excel_activo_cfg(&st.config, st.es_prod);
         let claves: HashSet<String> = st
             .papelera_borrados
@@ -1224,10 +1273,11 @@ async fn volcar_cambios_excel(
 
     if let Some(ruta_xl) = ruta_xl_opt {
         let claves_for_io = claves_pendientes.clone();
+        let filas_for_io = filas.clone();
         let msg = tauri::async_runtime::spawn_blocking(move || {
             let res = crate::io::xlsx_writer::volcar_lote_a_excel_bd_con_borrados(
                 &ruta_xl,
-                &filas,
+                &filas_for_io,
                 true,
                 &claves_for_io,
             )
@@ -1244,7 +1294,36 @@ async fn volcar_cambios_excel(
         .map_err(|e| e.to_string())??;
 
         let mut st = state.write().map_err(|e| e.to_string())?;
+        // Asegurar que cualquier fila volcada desde lote_subido también quede reflejada en bd_hist y disco (.json.gz)
+        if !st.lote_subido.is_empty() {
+            let mut lote_map: std::collections::HashMap<String, ConteoBdRow> =
+                std::collections::HashMap::new();
+            for lr in &filas {
+                lote_map.insert(generar_clave_conteo_bd(lr), lr.clone());
+            }
+            let mut seen_hist: HashSet<String> = HashSet::new();
+            for hr in &mut st.bd_hist {
+                let k = generar_clave_conteo_bd(hr);
+                if let Some(updated) = lote_map.get(&k) {
+                    let keep_id = hr.row_id;
+                    *hr = updated.clone();
+                    hr.row_id = keep_id;
+                    hr.origen_lote = Some(false);
+                }
+                seen_hist.insert(k);
+            }
+            for (k, mut lr) in lote_map {
+                if !seen_hist.contains(&k) {
+                    lr.row_id = Some(st.next_row_id);
+                    st.next_row_id += 1;
+                    lr.origen_lote = Some(false);
+                    st.bd_hist.push(lr);
+                }
+            }
+            st.invalidate_baselines();
+        }
         st.cambios_sin_volcar = 0;
+        let _ = st.persist_bd();
         if !claves_pendientes.is_empty() {
             for b in &mut st.papelera_borrados {
                 if claves_pendientes.contains(&b.clave_bd) {
@@ -1257,7 +1336,61 @@ async fn volcar_cambios_excel(
     }
 
     let mut st = state.write().map_err(|e| e.to_string())?;
-    volcar_cambios_bd_a_excel(&mut st, &filas).map_err(|e| e.to_string())
+    let res = volcar_cambios_bd_a_excel(&mut st, &filas).map_err(|e| e.to_string())?;
+    let _ = st.persist_bd();
+    Ok(res)
+}
+
+#[tauri::command]
+async fn copiar_imagen_portapapeles(png_base64: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let raw_b64 = png_base64
+            .strip_prefix("data:image/png;base64,")
+            .unwrap_or(&png_base64)
+            .trim();
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(raw_b64)
+            .map_err(|e| format!("Error decodificando PNG: {}", e))?;
+
+        let tmp_png = std::env::temp_dir().join(format!(
+            "acp_clip_{}.png",
+            chrono::Utc::now().timestamp_millis()
+        ));
+        fs::write(&tmp_png, &bytes).map_err(|e| format!("Error escribiendo PNG temporal: {}", e))?;
+
+        #[cfg(target_os = "windows")]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x08000000;
+            let path_esc = tmp_png.to_string_lossy().replace('\'', "''");
+            let ps_script = format!(
+                "Add-Type -AssemblyName System.Windows.Forms; \
+                 Add-Type -AssemblyName System.Drawing; \
+                 $img = [System.Drawing.Image]::FromFile('{}'); \
+                 [System.Windows.Forms.Clipboard]::SetImage($img); \
+                 $img.Dispose()",
+                path_esc
+            );
+            let out = std::process::Command::new("powershell.exe")
+                .args(["-NoProfile", "-NonInteractive", "-STA", "-Command", &ps_script])
+                .creation_flags(CREATE_NO_WINDOW)
+                .output()
+                .map_err(|e| format!("Error ejecutando portapapeles Windows: {}", e))?;
+            let _ = fs::remove_file(&tmp_png);
+            if !out.status.success() {
+                let stderr = String::from_utf8_lossy(&out.stderr);
+                return Err(format!("No se pudo copiar al portapapeles: {}", stderr.trim()));
+            }
+            Ok(())
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            let _ = fs::remove_file(&tmp_png);
+            Err("Copiado nativo solo disponible en Windows.".to_string())
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -1958,6 +2091,7 @@ pub fn run() {
             restaurar_borrado,
             validar_como_correcto,
             volcar_cambios_excel,
+            copiar_imagen_portapapeles,
             consolidar_lote_activo,
             exportar_tabla,
             exportar_vista_completa,

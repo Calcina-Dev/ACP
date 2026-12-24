@@ -4489,6 +4489,7 @@ function openExportErroresPngModal({ fase, semana, f1, f2Rows, evData }) {
     ${bHtml}
   `;
 
+  const btnCopyPng = document.getElementById("btn_copy_err_png");
   const renderActiveSlide = () => {
     if (slides && slides.length > 1) {
       const s = slides[activeSlideIdx] || slides[0];
@@ -4512,9 +4513,13 @@ function openExportErroresPngModal({ fase, semana, f1, f2Rows, evData }) {
         btnBoth.style.display = "";
         btnBoth.textContent = `Descargar todas (${slides.length} PNG)`;
       }
+      if (btnCopyPng) {
+        btnCopyPng.textContent = `Copiar Parte ${activeSlideIdx + 1} / ${slides.length}`;
+      }
     } else {
       if (tabsBar) tabsBar.style.display = "none";
       if (btnBoth) btnBoth.style.display = "none";
+      if (btnCopyPng) btnCopyPng.textContent = "Copiar imagen";
       host.innerHTML = renderCardHtml(tituloRep, headerDotCol, headerBadgeTxt, blocksHtml);
     }
   };
@@ -4565,18 +4570,39 @@ function openExportErroresPngModal({ fase, semana, f1, f2Rows, evData }) {
   }
 
   document.getElementById("btn_copy_err_png").onclick = async () => {
+    const btn = document.getElementById("btn_copy_err_png");
+    const prevTxt = btn ? btn.textContent : "Copiar imagen";
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = "Copiando...";
+    }
     try {
       const canvas = await captureCanvas();
-      canvas.toBlob(async (blob) => {
-        try {
-          await navigator.clipboard.write([new ClipboardItem({ "image/png": blob })]);
-          toast("Imagen copiada al portapapeles (lista para pegar en WhatsApp/Teams).", "success");
-        } catch (e) {
-          toast("No se pudo copiar al portapapeles; usa Descargar PNG.", "error");
-        }
-      }, "image/png");
+      const dataUrl = canvas.toDataURL("image/png");
+      const slideTag = slides && slides.length > 1 ? `Parte ${activeSlideIdx + 1} / ${slides.length}` : "Imagen";
+      try {
+        await invoke("copiar_imagen_portapapeles", { pngBase64: dataUrl });
+        toast(`${slideTag} copiada al portapapeles (Ctrl+V en WhatsApp / Teams).`, "success");
+      } catch (_nativeErr) {
+        await new Promise((resolve, reject) => {
+          canvas.toBlob(async (blob) => {
+            try {
+              await navigator.clipboard.write([new ClipboardItem({ "image/png": blob })]);
+              resolve();
+            } catch (e) {
+              reject(e);
+            }
+          }, "image/png");
+        });
+        toast(`${slideTag} copiada al portapapeles (Ctrl+V en WhatsApp / Teams).`, "success");
+      }
     } catch (err) {
-      toast("Error generando imagen: " + err, "error");
+      toast("No se pudo copiar al portapapeles; usa Descargar PNG. (" + err + ")", "error");
+    } finally {
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = prevTxt;
+      }
     }
   };
 }
@@ -5287,7 +5313,7 @@ function bindEvents() {
   const btnVolcarF2 = document.getElementById("btn_volcar_excel_f2");
   if (btnVolcarF2) {
     btnVolcarF2.onclick = async () => {
-      if (!confirm("¿Volcar los registros del filtro actual al Excel maestro BD (Local / SharePoint)?")) return;
+      if (!confirm("¿Guardar todos los cambios y validaciones de la semana completa en el Excel maestro BD (Local / SharePoint)?")) return;
       btnVolcarF2.disabled = true;
       btnVolcarF2.textContent = "Guardando...";
       try {
