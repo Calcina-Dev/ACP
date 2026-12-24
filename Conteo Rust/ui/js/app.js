@@ -3749,63 +3749,95 @@ function openExportErroresPngModal({ fase, semana, f1, f2Rows, evData }) {
     headerDotCol = sumErr > 0 ? "#ef4444" : "#10b981";
 
     const sumC = (fn) => rows.reduce((a, r) => a + fn(r), 0);
-    blocksHtml = `
-      <div style="margin-top:16px;border:1px solid ${sumErr > 0 ? "#fecaca" : "#e4e4e7"};border-radius:14px;padding:16px 18px;background:#ffffff;">
-        <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin-bottom:14px;">
-          ${kpiMini("Evaluadores Activos", nEvals, "#0f172a")}
-          ${kpiMini("Sin Incidencias", nSinErr, "#10b981")}
-          ${kpiMini("Total Errores", sumErr, "#ef4444")}
-          ${kpiMini("Tasa Global Error", `${tasaGlobal}%`, "#f59e0b")}
-        </div>
-        <table class="ek-f1-table" style="border:1px solid #e4e4e7;border-radius:10px;overflow:hidden;">
-          <thead>
-            <tr>
-              <th>DNI</th><th>Evaluador</th><th>Mód.</th><th class="is-num">Ptos</th>
-              <th class="is-num">Dig.</th><th class="is-num">Mala</th><th class="is-num">Dup.</th><th class="is-num">Plantas</th><th class="is-num">Conc.</th><th class="is-num">Cos.</th>
-              <th class="is-num">F. Fecha</th><th class="is-num">Ubic.</th><th class="is-num">Total</th>
-              <th class="is-num">Tasa%</th><th>Estado</th>
-            </tr>
-          </thead>
-          <tbody>
-            ${rows
-              .map(
-                (r) => `<tr>
-                  <td class="is-code" style="color:#71717a;">${esc(r.dni)}</td>
-                  <td style="font-weight:700;">${esc(r.evaluador)}</td>
-                  <td class="is-code">${esc(r.modulos || "—")}</td>
-                  <td class="is-num">${r.puntos_evaluados}</td>
-                  <td class="is-num">${r.err_digitacion || "·"}</td>
-                  <td class="is-num">${r.err_mala_eval || "·"}</td>
-                  <td class="is-num">${r.err_duplicidad || "·"}</td>
-                  <td class="is-num">${r.err_plantas_totales || "·"}</td>
-                  <td class="is-num">${r.err_concurrencia || "·"}</td>
-                  <td class="is-num">${r.err_cosechables || "·"}</td>
-                  <td class="is-num">${r.err_fuera_fecha || "·"}</td>
-                  <td class="is-num">${r.err_ubicacion || "·"}</td>
-                  <td class="is-num"><span style="background:#f4f4f5;border-radius:99px;padding:2px 8px;font-weight:700;">${r.total_errores}</span></td>
-                  <td class="is-num" style="font-weight:600;">${r.tasa_error_pct}%</td>
-                  <td>${sevPill(r.estado)}</td>
+    const renderEvTableHtml = (subset, includeTotal) => `
+      <table class="ek-f1-table" style="border:1px solid #e4e4e7;border-radius:10px;overflow:hidden;">
+        <thead>
+          <tr>
+            <th>DNI</th><th>Evaluador</th><th>Mód.</th><th class="is-num">Ptos</th>
+            <th class="is-num">Dig.</th><th class="is-num">Mala</th><th class="is-num">Dup.</th><th class="is-num">Plantas</th><th class="is-num">Conc.</th><th class="is-num">Cos.</th>
+            <th class="is-num">F. Fecha</th><th class="is-num">Ubic.</th><th class="is-num">Total</th>
+            <th class="is-num">Tasa%</th><th>Estado</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${subset
+            .map(
+              (r) => `<tr>
+                <td class="is-code" style="color:#71717a;">${esc(r.dni)}</td>
+                <td style="font-weight:700;">${esc(r.evaluador)}</td>
+                <td class="is-code">${esc(r.modulos || "—")}</td>
+                <td class="is-num">${r.puntos_evaluados}</td>
+                <td class="is-num">${r.err_digitacion || "·"}</td>
+                <td class="is-num">${r.err_mala_eval || "·"}</td>
+                <td class="is-num">${r.err_duplicidad || "·"}</td>
+                <td class="is-num">${r.err_plantas_totales || "·"}</td>
+                <td class="is-num">${r.err_concurrencia || "·"}</td>
+                <td class="is-num">${r.err_cosechables || "·"}</td>
+                <td class="is-num">${r.err_fuera_fecha || "·"}</td>
+                <td class="is-num">${r.err_ubicacion || "·"}</td>
+                <td class="is-num"><span style="background:#f4f4f5;border-radius:99px;padding:2px 8px;font-weight:700;">${r.total_errores}</span></td>
+                <td class="is-num" style="font-weight:600;">${r.tasa_error_pct}%</td>
+                <td>${sevPill(r.estado)}</td>
+              </tr>`
+            )
+            .join("")}
+          ${
+            includeTotal
+              ? `<tr style="background:#fafafa;font-weight:700;border-top:1px solid #e4e4e7;">
+                  <td>—</td><td>Total</td><td>—</td>
+                  <td class="is-num">${sumPts}</td>
+                  <td class="is-num">${sumC((r) => r.err_digitacion)}</td>
+                  <td class="is-num">${sumC((r) => r.err_mala_eval)}</td>
+                  <td class="is-num">${sumC((r) => r.err_duplicidad)}</td>
+                  <td class="is-num">${sumC((r) => r.err_plantas_totales || 0)}</td>
+                  <td class="is-num">${sumC((r) => r.err_concurrencia || 0)}</td>
+                  <td class="is-num">${sumC((r) => r.err_cosechables || 0)}</td>
+                  <td class="is-num">${sumC((r) => r.err_fuera_fecha)}</td>
+                  <td class="is-num">${sumC((r) => r.err_ubicacion || 0)}</td>
+                  <td class="is-num">${sumErr}</td>
+                  <td class="is-num">${tasaGlobal}%</td>
+                  <td>—</td>
                 </tr>`
-              )
-              .join("")}
-            <tr style="background:#fafafa;font-weight:700;border-top:1px solid #e4e4e7;">
-              <td>—</td><td>Total</td><td>—</td>
-              <td class="is-num">${sumPts}</td>
-              <td class="is-num">${sumC((r) => r.err_digitacion)}</td>
-              <td class="is-num">${sumC((r) => r.err_mala_eval)}</td>
-              <td class="is-num">${sumC((r) => r.err_duplicidad)}</td>
-              <td class="is-num">${sumC((r) => r.err_plantas_totales || 0)}</td>
-              <td class="is-num">${sumC((r) => r.err_concurrencia || 0)}</td>
-              <td class="is-num">${sumC((r) => r.err_cosechables || 0)}</td>
-              <td class="is-num">${sumC((r) => r.err_fuera_fecha)}</td>
-              <td class="is-num">${sumC((r) => r.err_ubicacion || 0)}</td>
-              <td class="is-num">${sumErr}</td>
-              <td class="is-num">${tasaGlobal}%</td>
-              <td>—</td>
-            </tr>
-          </tbody>
-        </table>
+              : ""
+          }
+        </tbody>
+      </table>`;
+
+    const kpiEvGrid = `
+      <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin-bottom:14px;">
+        ${kpiMini("Evaluadores Activos", nEvals, "#0f172a")}
+        ${kpiMini("Sin Incidencias", nSinErr, "#10b981")}
+        ${kpiMini("Total Errores", sumErr, "#ef4444")}
+        ${kpiMini("Tasa Global Error", `${tasaGlobal}%`, "#f59e0b")}
       </div>`;
+
+    if (rows.length > 18) {
+      const nParts = Math.max(2, Math.ceil(rows.length / 18));
+      const chunkSz = Math.ceil(rows.length / nParts);
+      const evSlides = [];
+      for (let p = 0; p < nParts; p++) {
+        const slice = rows.slice(p * chunkSz, (p + 1) * chunkSz);
+        if (!slice.length) continue;
+        evSlides.push({
+          label: `Parte ${p + 1} de ${nParts}`,
+          suffix: `parte${p + 1}`,
+          titulo: `${tituloRep} · Parte ${p + 1}/${nParts}`,
+          dot: headerDotCol,
+          badge: headerBadgeTxt,
+          bodyHtml: `<div style="margin-top:16px;border:1px solid ${sumErr > 0 ? "#fecaca" : "#e4e4e7"};border-radius:14px;padding:16px 18px;background:#ffffff;">
+            ${p === 0 ? kpiEvGrid : ""}
+            ${renderEvTableHtml(slice, p === nParts - 1)}
+          </div>`,
+        });
+      }
+      window.__ekErrPngSlides = evSlides;
+    } else {
+      blocksHtml = `
+        <div style="margin-top:16px;border:1px solid ${sumErr > 0 ? "#fecaca" : "#e4e4e7"};border-radius:14px;padding:16px 18px;background:#ffffff;">
+          ${kpiEvGrid}
+          ${renderEvTableHtml(rows, true)}
+        </div>`;
+    }
   } else if (!esF2 && f1) {
     const totFalt = f1.faltante.length;
     const totSobr = f1.sobrante.length;
@@ -4323,56 +4355,116 @@ function openExportErroresPngModal({ fase, semana, f1, f2Rows, evData }) {
     headerBadgeTxt = `${totValvsF2} ${totValvsF2 === 1 ? "válvula por revisar" : "válvulas por revisar"}`;
     headerDotCol = totValvsF2 > 0 ? "#ef4444" : "#10b981";
 
-    const cardsHtml =
-      byEv.size > 0
-        ? [...byEv.values()]
-            .map((g) => {
-              const items = [...g.byValv.values()];
-              return `
-              <div style="border:1px solid #e4e4e7;border-radius:10px;overflow:hidden;background:#fff;margin-bottom:10px;">
-                <div style="display:flex;align-items:center;justify-content:space-between;padding:8px 14px;background:#fafafa;border-bottom:1px solid #e4e4e7;">
-                  <div>
-                    <div style="font-size:13px;font-weight:600;color:#09090b;">${esc(g.nom || g.dni)}</div>
-                    <div style="font-size:11px;color:#71717a;">DNI ${esc(g.dni || "-")}</div>
-                  </div>
-                  <span style="background:#fffbeb;color:#b45309;border:1px solid #fde68a;border-radius:999px;padding:2px 9px;font-size:11px;font-weight:600;">${items.length} ${items.length === 1 ? "válvula por revisar" : "válvulas por revisar"}</span>
-                </div>
-                ${items
-                  .slice(0, 15)
-                  .map((it, idx) => {
-                    const ptsList = [...it.puntos].sort().map((p) => (String(p).startsWith("P") ? p : `P${p}`)).join(", ");
-                    return `
-                    <div style="display:grid;grid-template-columns:205px 1fr auto;gap:12px;align-items:center;padding:8px 14px;${idx < items.length - 1 ? "border-bottom:1px solid #f4f4f5;" : ""}">
-                      <div>
-                        <div style="font-size:12.5px;font-weight:600;color:#09090b;">${it.isConc ? esc(it.concTitle) : `Módulo ${esc(it.modulo)} · T${it.turno} · V${it.valvula}`}</div>
-                        <div style="font-size:11px;color:#71717a;margin-top:2px;">${it.isConc ? esc(it.concSub) : `${esc(it.lab)}${ptsList ? ` · ${esc(ptsList)}` : ""}`}</div>
-                      </div>
-                      <div style="font-size:12px;color:#3f3f46;"><b>${esc(it.cat)}:</b> ${esc(it.msg)}</div>
-                      <span style="background:#fffbeb;color:#b45309;border:1px solid #fde68a;border-radius:999px;padding:2px 8px;font-size:10.5px;font-weight:600;">${esc(it.sev)}</span>
-                    </div>`;
-                  })
-                  .join("")}
-              </div>`;
-            })
-            .join("")
-        : `<div style="padding:18px;text-align:center;color:#047857;font-size:13px;background:#ecfdf5;border-radius:8px;">✓ Sin errores de conteo o fases en este corte.</div>`;
-
-    blocksHtml = `
-      <div style="margin-top:16px;">
-        <div style="display:flex;align-items:center;gap:8px;margin-bottom:10px;">
-          <span style="font-size:11px;font-weight:700;background:#18181b;color:#fff;padding:2px 7px;border-radius:6px;">01</span>
-          <span style="font-size:13.5px;font-weight:650;color:#09090b;">Qué debe revisar cada evaluador</span>
+    const renderEvCardF2 = (g, itemsSlice, contLabel = "") => `
+      <div style="border:1px solid #e4e4e7;border-radius:10px;overflow:hidden;background:#fff;margin-bottom:10px;">
+        <div style="display:flex;align-items:center;justify-content:space-between;padding:8px 14px;background:#fafafa;border-bottom:1px solid #e4e4e7;">
+          <div>
+            <div style="font-size:13px;font-weight:600;color:#09090b;">${esc(g.nom || g.dni)}${contLabel ? ` <span style="font-weight:400;color:#64748b;font-size:11.5px;">${esc(contLabel)}</span>` : ""}</div>
+            <div style="font-size:11px;color:#71717a;">DNI ${esc(g.dni || "-")}</div>
+          </div>
+          <span style="background:#fffbeb;color:#b45309;border:1px solid #fde68a;border-radius:999px;padding:2px 9px;font-size:11px;font-weight:600;">${itemsSlice.length} ${itemsSlice.length === 1 ? "incidencia" : "incidencias"}</span>
         </div>
-        <div style="display:grid;grid-template-columns:repeat(6,1fr);gap:8px;margin-bottom:12px;">
-          ${kpiMini("Error de Digitación", nDig, "#ef4444")}
-          ${kpiMini("Mala Evaluación", nMala, "#f97316")}
-          ${kpiMini("Duplicidad", nDup, "#8b5cf6")}
-          ${kpiMini("Plantas", nPt, "#dc2626")}
-          ${kpiMini("Concurrencia", nConc, "#0284c7")}
-          ${kpiMini("Cosechables", nCos, "#059669")}
-        </div>
-        ${cardsHtml}
+        ${itemsSlice
+          .map((it, idx) => {
+            const ptsList = [...it.puntos].sort().map((p) => (String(p).startsWith("P") ? p : `P${p}`)).join(", ");
+            return `
+            <div style="display:grid;grid-template-columns:205px 1fr auto;gap:12px;align-items:center;padding:8px 14px;${idx < itemsSlice.length - 1 ? "border-bottom:1px solid #f4f4f5;" : ""}">
+              <div>
+                <div style="font-size:12.5px;font-weight:600;color:#09090b;">${it.isConc ? esc(it.concTitle) : `Módulo ${esc(it.modulo)} · T${it.turno} · V${it.valvula}`}</div>
+                <div style="font-size:11px;color:#71717a;margin-top:2px;">${it.isConc ? esc(it.concSub) : `${esc(it.lab)}${ptsList ? ` · ${esc(ptsList)}` : ""}`}</div>
+              </div>
+              <div style="font-size:12px;color:#3f3f46;"><b>${esc(it.cat)}:</b> ${esc(it.msg)}</div>
+              <span style="background:#fffbeb;color:#b45309;border:1px solid #fde68a;border-radius:999px;padding:2px 8px;font-size:10.5px;font-weight:600;">${esc(it.sev)}</span>
+            </div>`;
+          })
+          .join("")}
       </div>`;
+
+    const f2KpiStrip = `
+      <div style="display:grid;grid-template-columns:repeat(6,1fr);gap:8px;margin-bottom:12px;">
+        ${kpiMini("Error de Digitación", nDig, "#ef4444")}
+        ${kpiMini("Mala Evaluación", nMala, "#f97316")}
+        ${kpiMini("Duplicidad", nDup, "#8b5cf6")}
+        ${kpiMini("Plantas", nPt, "#dc2626")}
+        ${kpiMini("Concurrencia", nConc, "#0284c7")}
+        ${kpiMini("Cosechables", nCos, "#059669")}
+      </div>`;
+
+    // Preparar unidades de tarjetas (si un evaluador tiene >14 incidencias se divide en sub-tarjetas)
+    const cardChunks = [];
+    [...byEv.values()].forEach((g) => {
+      const items = [...g.byValv.values()];
+      const maxPerCard = 14;
+      if (items.length <= maxPerCard) {
+        cardChunks.push({ html: renderEvCardF2(g, items), weight: items.length + 1.5 });
+      } else {
+        const subParts = Math.ceil(items.length / maxPerCard);
+        for (let sp = 0; sp < subParts; sp++) {
+          const sl = items.slice(sp * maxPerCard, (sp + 1) * maxPerCard);
+          cardChunks.push({
+            html: renderEvCardF2(g, sl, `(parte ${sp + 1}/${subParts})`),
+            weight: sl.length + 1.5,
+          });
+        }
+      }
+    });
+
+    const totalWeight = cardChunks.reduce((a, c) => a + c.weight, 0);
+    const maxWeightPerSlide = 16;
+
+    if (cardChunks.length > 1 && totalWeight > maxWeightPerSlide) {
+      // Dividir de forma balanceada en 2 (o N) imágenes PNG legibles
+      const targetSlides = Math.max(2, Math.ceil(totalWeight / maxWeightPerSlide));
+      const targetPerSlide = totalWeight / targetSlides;
+      const buckets = [[]];
+      let curW = 0;
+      cardChunks.forEach((ch, idx) => {
+        const remaining = cardChunks.length - idx;
+        if (
+          buckets[buckets.length - 1].length > 0 &&
+          curW + ch.weight > targetPerSlide * 1.15 &&
+          buckets.length < targetSlides &&
+          remaining >= targetSlides - buckets.length
+        ) {
+          buckets.push([]);
+          curW = 0;
+        }
+        buckets[buckets.length - 1].push(ch.html);
+        curW += ch.weight;
+      });
+      const nSl = buckets.length;
+      window.__ekErrPngSlides = buckets.map((bCards, idx) => ({
+        label: `Imagen ${idx + 1} de ${nSl}`,
+        suffix: `parte${idx + 1}`,
+        titulo: `${tituloRep} · Parte ${idx + 1}/${nSl}`,
+        dot: headerDotCol,
+        badge: headerBadgeTxt,
+        bodyHtml: `
+          <div style="margin-top:16px;">
+            <div style="display:flex;align-items:center;gap:8px;margin-bottom:10px;">
+              <span style="font-size:11px;font-weight:700;background:#18181b;color:#fff;padding:2px 7px;border-radius:6px;">0${idx + 1}</span>
+              <span style="font-size:13.5px;font-weight:650;color:#09090b;">Qué debe revisar cada evaluador ${idx > 0 ? `(continuación · Parte ${idx + 1}/${nSl})` : `(Parte 1/${nSl})`}</span>
+            </div>
+            ${idx === 0 ? f2KpiStrip : ""}
+            ${bCards.join("")}
+          </div>`,
+      }));
+    } else {
+      window.__ekErrPngSlides = null;
+      const cardsHtml =
+        cardChunks.length > 0
+          ? cardChunks.map((c) => c.html).join("")
+          : `<div style="padding:18px;text-align:center;color:#047857;font-size:13px;background:#ecfdf5;border-radius:8px;">✓ Sin errores de conteo o fases en este corte.</div>`;
+      blocksHtml = `
+        <div style="margin-top:16px;">
+          <div style="display:flex;align-items:center;gap:8px;margin-bottom:10px;">
+            <span style="font-size:11px;font-weight:700;background:#18181b;color:#fff;padding:2px 7px;border-radius:6px;">01</span>
+            <span style="font-size:13.5px;font-weight:650;color:#09090b;">Qué debe revisar cada evaluador</span>
+          </div>
+          ${f2KpiStrip}
+          ${cardsHtml}
+        </div>`;
+    }
   }
 
   const slides = window.__ekErrPngSlides;
@@ -4416,7 +4508,10 @@ function openExportErroresPngModal({ fase, semana, f1, f2Rows, evData }) {
           };
         });
       }
-      if (btnBoth) btnBoth.style.display = "";
+      if (btnBoth) {
+        btnBoth.style.display = "";
+        btnBoth.textContent = `Descargar todas (${slides.length} PNG)`;
+      }
     } else {
       if (tabsBar) tabsBar.style.display = "none";
       if (btnBoth) btnBoth.style.display = "none";
