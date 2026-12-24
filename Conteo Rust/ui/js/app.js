@@ -416,6 +416,11 @@ function renderGenericTable(container, { headers, rows, rawItems = [], onRowClic
   const selectedIdx = new Set();
 
   const draw = () => {
+    const prevWrap = container.querySelector(".rust-table-wrap");
+    const prevScrollTop = prevWrap ? prevWrap.scrollTop : 0;
+    const prevScrollLeft = prevWrap ? prevWrap.scrollLeft : 0;
+    const prevWinY = window.scrollY;
+
     const items = rows.map((r, i) => ({ r, raw: rawItems[i], i }));
     if (sortCol !== null) {
       const mul = sortDir === "asc" ? 1 : -1;
@@ -476,16 +481,15 @@ function renderGenericTable(container, { headers, rows, rawItems = [], onRowClic
         })
         .join("");
 
-    const bulkBarHtml =
-      hasBulk && selectedIdx.size > 0
-        ? `<div style="display:flex;align-items:center;justify-content:space-between;gap:10px;padding:9px 18px;background:#ecfdf5;border-bottom:1px solid #a7f3d0;flex-wrap:wrap;">
-            <span style="font-size:12.5px;font-weight:600;color:#065f46;">✓ ${selectedIdx.size} ${selectedIdx.size === 1 ? "registro seleccionado" : "registros seleccionados"}</span>
-            <div style="display:flex;gap:8px;align-items:center;">
-              <button type="button" id="btn_bulk_clear" class="rust-btn-sm" style="background:#fff;border-color:#cbd5e1;color:#334155;">Deseleccionar</button>
-              <button type="button" id="btn_bulk_validar_ok" class="rust-btn-sm" style="background:#059669;border-color:#059669;color:#ffffff;font-weight:600;">✓ Marcar como correcto (${selectedIdx.size})</button>
-            </div>
-          </div>`
-        : "";
+    const bulkBarHtml = hasBulk
+      ? `<div id="rust_bulk_bar" style="display:${selectedIdx.size > 0 ? "flex" : "none"};align-items:center;justify-content:space-between;gap:10px;padding:9px 18px;background:#ecfdf5;border-bottom:1px solid #a7f3d0;flex-wrap:wrap;position:sticky;top:0;z-index:20;">
+          <span id="rust_bulk_count_lbl" style="font-size:12.5px;font-weight:600;color:#065f46;">✓ ${selectedIdx.size} ${selectedIdx.size === 1 ? "registro seleccionado" : "registros seleccionados"}</span>
+          <div style="display:flex;gap:8px;align-items:center;">
+            <button type="button" id="btn_bulk_clear" class="rust-btn-sm" style="background:#fff;border-color:#cbd5e1;color:#334155;">Deseleccionar</button>
+            <button type="button" id="btn_bulk_validar_ok" class="rust-btn-sm" style="background:#059669;border-color:#059669;color:#ffffff;font-weight:600;">✓ Marcar como correcto (${selectedIdx.size})</button>
+          </div>
+        </div>`
+      : "";
 
     container.innerHTML = `
       ${extraLeft ? `<div class="rust-table-toolbar">${extraLeft}<span style="font-size:12px;color:#64748b;">${rows.length.toLocaleString()} filas</span></div>` : ""}
@@ -497,7 +501,28 @@ function renderGenericTable(container, { headers, rows, rawItems = [], onRowClic
         </table>
       </div>`;
 
+    const newWrap = container.querySelector(".rust-table-wrap");
+    if (newWrap) {
+      newWrap.scrollTop = prevScrollTop;
+      newWrap.scrollLeft = prevScrollLeft;
+    }
+    if (prevWinY) window.scrollTo(0, prevWinY);
+
     if (hasBulk) {
+      const syncBulkUiInPlace = () => {
+        const bar = container.querySelector("#rust_bulk_bar");
+        const lbl = container.querySelector("#rust_bulk_count_lbl");
+        const btnV = container.querySelector("#btn_bulk_validar_ok");
+        const cAll = container.querySelector("#rust_bulk_all");
+        const n = selectedIdx.size;
+        if (bar) bar.style.display = n > 0 ? "flex" : "none";
+        if (lbl) lbl.textContent = `✓ ${n} ${n === 1 ? "registro seleccionado" : "registros seleccionados"}`;
+        if (btnV) btnV.textContent = `✓ Marcar como correcto (${n})`;
+        if (cAll) {
+          cAll.checked = selectableItems.length > 0 && selectableItems.every((it) => selectedIdx.has(it.i));
+        }
+      };
+
       const chkAll = container.querySelector("#rust_bulk_all");
       if (chkAll) {
         chkAll.addEventListener("change", (ev) => {
@@ -507,7 +532,14 @@ function renderGenericTable(container, { headers, rows, rawItems = [], onRowClic
           } else {
             selectedIdx.clear();
           }
-          draw();
+          container.querySelectorAll(".rust-bulk-chk").forEach((c) => {
+            const idx = parseInt(c.getAttribute("data-bulk-idx"), 10);
+            const on = selectedIdx.has(idx);
+            c.checked = on;
+            const tr = c.closest("tr");
+            if (tr) tr.style.background = on ? "#ecfdf5" : "";
+          });
+          syncBulkUiInPlace();
         });
       }
       container.querySelectorAll(".rust-chk-cell").forEach((td) => {
@@ -519,14 +551,21 @@ function renderGenericTable(container, { headers, rows, rawItems = [], onRowClic
           const idx = parseInt(chk.getAttribute("data-bulk-idx"), 10);
           if (chk.checked) selectedIdx.add(idx);
           else selectedIdx.delete(idx);
-          draw();
+          const tr = chk.closest("tr");
+          if (tr) tr.style.background = chk.checked ? "#ecfdf5" : "";
+          syncBulkUiInPlace();
         });
       });
       const btnClr = container.querySelector("#btn_bulk_clear");
       if (btnClr) {
         btnClr.addEventListener("click", () => {
           selectedIdx.clear();
-          draw();
+          container.querySelectorAll(".rust-bulk-chk").forEach((c) => {
+            c.checked = false;
+            const tr = c.closest("tr");
+            if (tr) tr.style.background = "";
+          });
+          syncBulkUiInPlace();
         });
       }
       const btnVal = container.querySelector("#btn_bulk_validar_ok");
