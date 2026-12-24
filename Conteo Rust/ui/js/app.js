@@ -984,8 +984,15 @@ async function renderAuditoriaDetallada() {
           .filter((x) => String(x.tipo_alerta || "").includes("Rango Censo"))
           .map((x) => `P${x.punto}: ${x.suma_plantas} (${x.desviacion > 0 ? "+" : ""}${x.desviacion})`)
           .join(" | ");
-        const dispSample = sorted.find((x) => String(x.detalle || "").includes("Dispersión"))?.detalle || "";
-        const dispOnly = dispSample.includes("Dispersión")
+        const dispSample = sorted.find((x) => {
+          const dl = String(x.detalle || "");
+          return dl.includes("Mucha diferencia entre puntos") || dl.includes("Diferencia entre puntos") || dl.includes("Dispersión");
+        })?.detalle || "";
+        const dispOnly = dispSample.includes("Diferencia entre puntos")
+          ? dispSample.slice(dispSample.indexOf("Diferencia entre puntos"))
+          : dispSample.includes("Mucha diferencia entre puntos")
+          ? dispSample.slice(dispSample.indexOf("Mucha diferencia entre puntos"))
+          : dispSample.includes("Dispersión")
           ? dispSample.slice(dispSample.indexOf("Dispersión"))
           : "";
         let detFinal = worst.detalle;
@@ -3162,14 +3169,18 @@ async function openTendenciaModal(modulo, turno, valvula, esFlores, focusRowId, 
         const ppCur = Number(row["Plantas Productivas"] ?? ctxRow.plantas_productivas ?? 0);
         const pnpCur = Number(row["Plantas No Productivas"] ?? ctxRow.plantas_no_productivas ?? 0);
         const sumaCur = ppCur + pnpCur;
-        const fueraCur = sumaCur < ctxRow.min_censo || sumaCur > ctxRow.max_censo;
+        const fueraCur = ctxRow.max_censo > 0 && (sumaCur < ctxRow.min_censo || sumaCur > ctxRow.max_censo);
+        const esSoloDispPl = !String(ctxRow.tipo_alerta || "").includes("Rango Censo");
+        const subTxtPl = esSoloDispPl
+          ? `Los puntos de esta válvula tienen valores muy distintos entre sí. Revisa <b>Plantas Prod.</b> y <b>Plantas No Prod.</b> o valida como correcto si el campo está así.`
+          : `La suma de <b>Plantas Prod.</b> + <b>Plantas No Prod.</b> está fuera del rango del Censo 2026 (${ctxRow.n_lineas || "—"} líneas censadas). Corrige los valores o valida como correcto.`;
         bannerHtml = `
           <div class="dig-modal-banner ${sc}">
             <div class="dig-modal-banner-left">
               <span class="dig-modal-banner-dot ${sc}"></span>
               <div>
                 <div class="dig-modal-banner-title">${esc(ctxRow.detalle)}</div>
-                <div class="dig-modal-banner-sub">Edita <b>Plantas Prod.</b> y <b>Plantas No Prod.</b> para que su suma quede dentro del rango del Censo 2026 (${ctxRow.n_lineas || "—"} líneas censadas)</div>
+                <div class="dig-modal-banner-sub">${subTxtPl}</div>
               </div>
             </div>
             <span class="dig-modal-sev-badge ${sc}">${esc(ctxRow.severidad)}</span>

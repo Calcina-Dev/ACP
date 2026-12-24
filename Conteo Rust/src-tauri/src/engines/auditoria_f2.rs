@@ -680,31 +680,18 @@ pub fn identificar_errores_digitacion(
             }
         }
 
-        let (p_lbl, lim_c, lim_s) = if es_regla_cv_extremo {
-            ("P95", lim.cv_p95, lim.sd_p85)
-        } else {
-            match sev_rank {
-                3 => ("P95", lim.cv_p95, lim.sd_p95),
-                2 => ("P90", lim.cv_p90, lim.sd_p90),
-                _ => ("P85", lim.cv_p85, lim.sd_p85),
-            }
-        };
+        let _ = (es_regla_cv_extremo, lim, cv, sd, rango);
         let det_ptos = pts
             .iter()
             .map(|(p, _, v)| format!("P{}: {:.1}", p, v))
             .collect::<Vec<_>>()
             .join(" | ");
-        let msg_est = if es_regla_cv_extremo {
-            format!(
-                "{} ({} · CV {:.0}% > {} {:.0}%, Rango {:.1}{})",
-                est, det_ptos, cv, p_lbl, lim_c, rango, tag_atip
-            )
+        let accion_pto = if tag_atip.is_empty() {
+            "Verificar conteo".to_string()
         } else {
-            format!(
-                "{} ({} · CV {:.0}% > {} {:.0}%, SD {:.1} > {:.1}{})",
-                est, det_ptos, cv, p_lbl, lim_c, sd, lim_s, tag_atip
-            )
+            tag_atip.replace(" · Atípico: ", "Revisar ")
         };
+        let msg_est = format!("{} ({} /pl.) · {}", est, det_ptos, accion_pto);
 
         for p_f in ptos_flag {
             alertas_pto
@@ -789,7 +776,7 @@ pub fn identificar_errores_digitacion(
                 } else {
                     String::new()
                 };
-                disp_msg = format!("Dispersión 2026: {}{}", head2.join(" ; "), extra);
+                disp_msg = format!("Mucha diferencia entre puntos en {}{}", head2.join(" ; "), extra);
             }
         }
 
@@ -1520,31 +1507,18 @@ pub fn identificar_plantas_totales(
             }
         }
 
-        let (p_lbl, lim_c, lim_s) = if es_cv_extremo {
-            ("P95", lg.cv_p95, lg.sd_p85)
-        } else {
-            match sev_rank {
-                3 => ("P95", lg.cv_p95, lg.sd_p95),
-                2 => ("P90", lg.cv_p90, lg.sd_p90),
-                _ => ("P85", lg.cv_p85, lg.sd_p85),
-            }
-        };
+        let _ = (es_cv_extremo, lg, cv, sd, rango);
         let det_ptos = pts
             .iter()
             .map(|(p, v)| format!("P{}: {:.0}", p, v))
             .collect::<Vec<_>>()
             .join(" | ");
-        let msg = if es_cv_extremo {
-            format!(
-                "{} ({} · CV {:.0}% > {} {:.0}%, Rango {:.0}{})",
-                est_lbl, det_ptos, cv, p_lbl, lim_c, rango, tag_atip
-            )
+        let accion_pto = if tag_atip.is_empty() {
+            "Verificar conteo".to_string()
         } else {
-            format!(
-                "{} ({} · CV {:.0}% > {} {:.0}%, SD {:.1} > {:.1}{})",
-                est_lbl, det_ptos, cv, p_lbl, lim_c, sd, lim_s, tag_atip
-            )
+            tag_atip.replace(" · Atípico: ", "Revisar ")
         };
+        let msg = format!("{} ({} pl.) · {}", est_lbl, det_ptos, accion_pto);
 
         for p_f in ptos_flag {
             disp_alertas
@@ -1628,9 +1602,9 @@ pub fn identificar_plantas_totales(
             (false, false) => String::new(),
         };
         let detalle = match (censo_err, disp_err) {
-            (true, true) => format!("{} ; Dispersión: {}", censo_msg, disp_msgs.join(" ; ")),
+            (true, true) => format!("{} ; Diferencia entre puntos en {}", censo_msg, disp_msgs.join(" ; ")),
             (true, false) => censo_msg,
-            (false, true) => format!("Dispersión 2026: {}", disp_msgs.join(" ; ")),
+            (false, true) => format!("Mucha diferencia entre puntos en {}", disp_msgs.join(" ; ")),
             (false, false) => String::new(),
         };
 
