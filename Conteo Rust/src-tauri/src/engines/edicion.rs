@@ -339,16 +339,23 @@ pub fn validar_como_correcto_bd(
     tipo_validacion: &str,
 ) -> Result<usize> {
     let target: HashSet<usize> = row_ids.iter().copied().collect();
-    let es_mala = tipo_validacion.to_lowercase().contains("mala");
-    let tag = if es_mala {
-        "Validado correcto (Mala Evaluación)"
+    let tl = tipo_validacion.to_lowercase();
+    let (tag, cat_match) = if tl.contains("mala") {
+        ("Validado correcto (Mala Evaluación)", "mala")
+    } else if tl.contains("concurrencia") {
+        ("Validado correcto (Concurrencia de Datos)", "concurrencia")
+    } else if tl.contains("plantas") || tl.contains("censo") {
+        ("Validado correcto (Plantas)", "plantas")
+    } else if tl.contains("cosechable") {
+        ("Validado correcto (Bayas Cosechables)", "cosechable")
     } else {
-        "Validado correcto (Digitación)"
+        ("Validado correcto (Digitación)", "digitaci")
     };
     let mut updated = 0usize;
     let mut touched_hist = false;
     let mut valv_keys_to_prune: HashSet<(Option<i32>, String, Option<i32>, Option<i32>, bool)> =
         HashSet::new();
+    let mut conc_keys_to_prune: HashSet<(Option<i32>, String, String, bool)> = HashSet::new();
 
     for r in state.lote_subido.iter_mut() {
         if r.row_id.map(|id| target.contains(&id)).unwrap_or(false) {
@@ -361,6 +368,12 @@ pub fn validar_como_correcto_bd(
                 });
             }
             valv_keys_to_prune.insert((r.semana_num(), r.modulo_norm(), r.turno, r.valvula, r.es_flores()));
+            conc_keys_to_prune.insert((
+                r.semana_num(),
+                r.fecha.as_deref().unwrap_or("").trim().to_string(),
+                r.dni.as_deref().unwrap_or("").trim().to_string(),
+                r.es_flores(),
+            ));
             updated += 1;
         }
     }
@@ -375,6 +388,12 @@ pub fn validar_como_correcto_bd(
                 });
             }
             valv_keys_to_prune.insert((r.semana_num(), r.modulo_norm(), r.turno, r.valvula, r.es_flores()));
+            conc_keys_to_prune.insert((
+                r.semana_num(),
+                r.fecha.as_deref().unwrap_or("").trim().to_string(),
+                r.dni.as_deref().unwrap_or("").trim().to_string(),
+                r.es_flores(),
+            ));
             updated += 1;
             touched_hist = true;
         }
@@ -382,7 +401,6 @@ pub fn validar_como_correcto_bd(
 
     // Retirar del log de errores los registros NO corregidos de esta válvula/categoría
     let before_reg = state.registro_errores.len();
-    let cat_match = if es_mala { "mala" } else { "digitaci" };
     state.registro_errores.retain(|re| {
         let es_correg = re.estado_error.to_lowercase().contains("corregido");
         if es_correg {
@@ -393,6 +411,10 @@ pub fn validar_como_correcto_bd(
             return true;
         }
         let re_fl = re.labor.to_lowercase().contains("flor");
+        if cat_match == "concurrencia" {
+            let ck = (re.semana_num, re.fecha.trim().to_string(), re.dni.trim().to_string(), re_fl);
+            return !conc_keys_to_prune.contains(&ck);
+        }
         let k = (re.semana_num, re.modulo.trim().to_string(), re.turno, re.valvula, re_fl);
         !valv_keys_to_prune.contains(&k)
     });
