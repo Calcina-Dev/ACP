@@ -658,25 +658,32 @@ pub fn identificar_errores_digitacion(
         let mut ptos_flag: Vec<i32> = pts.iter().map(|x| x.0).collect();
         let mut tag_atip = String::new();
         if n_i >= 3 {
-            let mut dists: Vec<(usize, f64)> = (0..n_i)
-                .map(|j| {
-                    let others: Vec<f64> = vals
-                        .iter()
-                        .enumerate()
-                        .filter(|&(idx, _)| idx != j)
-                        .map(|(_, &v)| v)
-                        .collect();
-                    (j, (vals[j] - median_slice(&others)).abs())
-                })
-                .collect();
-            dists.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
-            if dists.len() >= 2
-                && dists[0].1 > 0.0
-                && (dists[1].1 == 0.0 || (dists[0].1 / dists[1].1) >= 1.6)
-            {
-                let culprit_pto = pts[dists[0].0].0;
+            let zero_idxs: Vec<usize> = (0..n_i).filter(|&j| vals[j] == 0.0).collect();
+            if zero_idxs.len() == 1 {
+                let culprit_pto = pts[zero_idxs[0]].0;
                 ptos_flag = vec![culprit_pto];
                 tag_atip = format!(" · Atípico: P{}", culprit_pto);
+            } else {
+                let mut dists: Vec<(usize, f64)> = (0..n_i)
+                    .map(|j| {
+                        let others: Vec<f64> = vals
+                            .iter()
+                            .enumerate()
+                            .filter(|&(idx, _)| idx != j)
+                            .map(|(_, &v)| v)
+                            .collect();
+                        (j, (vals[j] - median_slice(&others)).abs())
+                    })
+                    .collect();
+                dists.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+                if dists.len() >= 2
+                    && dists[0].1 > 0.0
+                    && (dists[1].1 == 0.0 || (dists[0].1 / dists[1].1) >= 1.6)
+                {
+                    let culprit_pto = pts[dists[0].0].0;
+                    ptos_flag = vec![culprit_pto];
+                    tag_atip = format!(" · Atípico: P{}", culprit_pto);
+                }
             }
         }
 
@@ -1485,25 +1492,32 @@ pub fn identificar_plantas_totales(
         let mut ptos_flag: Vec<i32> = pts.iter().map(|x| x.0).collect();
         let mut tag_atip = String::new();
         if n_i >= 3 {
-            let mut dists: Vec<(usize, f64)> = (0..n_i)
-                .map(|j| {
-                    let others: Vec<f64> = vals
-                        .iter()
-                        .enumerate()
-                        .filter(|&(idx, _)| idx != j)
-                        .map(|(_, &v)| v)
-                        .collect();
-                    (j, (vals[j] - median_slice(&others)).abs())
-                })
-                .collect();
-            dists.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
-            if dists.len() >= 2
-                && dists[0].1 > 0.0
-                && (dists[1].1 == 0.0 || (dists[0].1 / dists[1].1) >= 1.6)
-            {
-                let culprit_pto = pts[dists[0].0].0;
+            let zero_idxs: Vec<usize> = (0..n_i).filter(|&j| vals[j] == 0.0).collect();
+            if zero_idxs.len() == 1 {
+                let culprit_pto = pts[zero_idxs[0]].0;
                 ptos_flag = vec![culprit_pto];
                 tag_atip = format!(" · Atípico: P{}", culprit_pto);
+            } else {
+                let mut dists: Vec<(usize, f64)> = (0..n_i)
+                    .map(|j| {
+                        let others: Vec<f64> = vals
+                            .iter()
+                            .enumerate()
+                            .filter(|&(idx, _)| idx != j)
+                            .map(|(_, &v)| v)
+                            .collect();
+                        (j, (vals[j] - median_slice(&others)).abs())
+                    })
+                    .collect();
+                dists.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+                if dists.len() >= 2
+                    && dists[0].1 > 0.0
+                    && (dists[1].1 == 0.0 || (dists[0].1 / dists[1].1) >= 1.6)
+                {
+                    let culprit_pto = pts[dists[0].0].0;
+                    ptos_flag = vec![culprit_pto];
+                    tag_atip = format!(" · Atípico: P{}", culprit_pto);
+                }
             }
         }
 

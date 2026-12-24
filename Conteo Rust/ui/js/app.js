@@ -2392,11 +2392,24 @@ async function openTendenciaModal(modulo, turno, valvula, esFlores, focusRowId, 
         ["plantas_noprod", "Plantas No Productivas"],
       ];
   let activeStageKey = "org_por_planta";
-  if (!esFlores && (isDigModal || isPlantasModal) && ctxRow?.detalle) {
+  if ((isDigModal || isPlantasModal) && ctxRow?.detalle) {
     const dl0 = String(ctxRow.detalle).toLowerCase();
-    if (dl0.includes("plantas productivas")) activeStageKey = "plantas_prod";
-    else if (dl0.includes("plantas no productivas")) activeStageKey = "plantas_noprod";
-    else if (isPlantasModal) activeStageKey = "plantas_prod";
+    if (esFlores) {
+      if (dl0.includes("yemas")) activeStageKey = "yemas";
+      else if (dl0.includes("botones florales")) activeStageKey = "botones";
+      else if (/\bflores\b/.test(dl0)) activeStageKey = "flores";
+    } else {
+      if (dl0.includes("plantas productivas")) activeStageKey = "plantas_prod";
+      else if (dl0.includes("plantas no productivas")) activeStageKey = "plantas_noprod";
+      else if (dl0.includes("bayas pequeñas") || dl0.includes("bayas pequenas")) activeStageKey = "bayas_peq";
+      else if (dl0.includes("bayas grandes")) activeStageKey = "bayas_verdes";
+      else if (dl0.includes("fase 1")) activeStageKey = "fase_1";
+      else if (dl0.includes("fase 2")) activeStageKey = "fase_2";
+      else if (dl0.includes("bayas cremas")) activeStageKey = "bayas_cremas";
+      else if (dl0.includes("bayas maduras")) activeStageKey = "bayas_maduras";
+      else if (dl0.includes("cosechable")) activeStageKey = "bayas_cosechables";
+      else if (isPlantasModal) activeStageKey = "plantas_prod";
+    }
   }
   const hasSeriePorPunto = !!(payload.serie_por_punto && payload.serie_por_punto.length > 0);
   let chartMode = (isDigModal || isPlantasModal) && hasSeriePorPunto ? "punto" : "agrupado";
@@ -3373,8 +3386,14 @@ async function openTendenciaModal(modulo, turno, valvula, esFlores, focusRowId, 
             const inIds = (ctxRow._all_row_ids || []).includes(ptObj.row_id) || ptObj.row_id === ctxRow.row_id;
             return censoBad || inIds;
           };
+          const isDigObs = (ptObj) => {
+            if (!isDigModal || !ctxRow) return false;
+            if (isTurnoPlantasPre) return ptObj.row_id === ctxRow.row_id;
+            if (ctxRow._all_row_ids?.length) return ctxRow._all_row_ids.includes(ptObj.row_id);
+            return ptObj.row_id === ctxRow.row_id || ptObj.Punto === ctxRow.punto;
+          };
           const isObsRow =
-            (isDigModal && ctxRow && (isTurnoPlantasPre ? pt.row_id === ctxRow.row_id : (pt.row_id === ctxRow.row_id || pt.Punto === ctxRow.punto))) ||
+            isDigObs(pt) ||
             isPlantasOut(pt) ||
             (isCosechModal && ctxRow && pt.row_id === ctxRow.row_id) ||
             isConcModal ||
@@ -3424,8 +3443,8 @@ async function openTendenciaModal(modulo, turno, valvula, esFlores, focusRowId, 
 
       const numFieldHi = (id, lbl, val, stageName) => {
         const isRowObs =
-          (isDigModal && ctxRow && (row.row_id === ctxRow.row_id || row.Punto === ctxRow.punto)) ||
-          (isPlantasModal && ctxRow && ((Number(row["Plantas Productivas"] ?? 0) + Number(row["Plantas No Productivas"] ?? 0)) < ctxRow.min_censo || (Number(row["Plantas Productivas"] ?? 0) + Number(row["Plantas No Productivas"] ?? 0)) > ctxRow.max_censo)) ||
+          (isDigModal && ctxRow && (ctxRow._all_row_ids?.length ? ctxRow._all_row_ids.includes(row.row_id) : (row.row_id === ctxRow.row_id || row.Punto === ctxRow.punto))) ||
+          (isPlantasModal && ctxRow && ((ctxRow.max_censo > 0 && ((Number(row["Plantas Productivas"] ?? 0) + Number(row["Plantas No Productivas"] ?? 0)) < ctxRow.min_censo || (Number(row["Plantas Productivas"] ?? 0) + Number(row["Plantas No Productivas"] ?? 0)) > ctxRow.max_censo)) || (ctxRow._all_row_ids || []).includes(row.row_id))) ||
           (isCosechModal && ctxRow && row.row_id === ctxRow.row_id) ||
           (isMalaModal && ctxRow && (ctxRow.row_ids || []).includes(row.row_id));
         const hi = isRowObs && flaggedStages.has(stageName);
