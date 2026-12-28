@@ -421,6 +421,32 @@ pub struct EvalConteoRow {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct EvalErrorRow {
+    #[serde(rename = "Semana_Num", default)]
+    pub semana_num: Option<i32>,
+    #[serde(rename = "DNI", default)]
+    pub dni: Option<String>,
+    #[serde(rename = "Nombres", default)]
+    pub nombres: Option<String>,
+    #[serde(rename = "Modulo", default)]
+    pub modulo: Option<String>,
+    #[serde(rename = "Turno", default)]
+    pub turno: Option<i32>,
+    #[serde(rename = "Valvula", default)]
+    pub valvula: Option<i32>,
+    #[serde(rename = "VARIEDAD", default)]
+    pub variedad: Option<String>,
+    #[serde(rename = "Punto", default)]
+    pub punto: Option<i32>,
+    #[serde(rename = "Labor", default)]
+    pub labor: Option<String>,
+    #[serde(rename = "Categoria_Error", default)]
+    pub categoria_error: Option<String>,
+    #[serde(rename = "Estado_Error", default)]
+    pub estado_error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct ProgConteoRow {
     #[serde(rename = "Semana")]
     pub semana: Option<i32>,
@@ -526,6 +552,8 @@ pub struct DashboardBundle {
     pub eval_conteo: Vec<EvalConteoRow>,
     #[serde(default)]
     pub prog_conteo: Vec<ProgConteoRow>,
+    #[serde(default)]
+    pub eval_errores: Vec<EvalErrorRow>,
     #[serde(default)]
     pub group_geoms: HashMap<String, GroupGeomEntry>,
 }

@@ -182,6 +182,32 @@ exportar_bundle_dashboard_rust <- function(
     df
   }
 
+  # Cargar registro de errores auditados de Conteo Rust (si existe) para indicadores de calidad de personal
+  eval_errores_df <- data.frame()
+  tryCatch({
+    cand_err <- c(
+      file.path(base_dir, "Conteo Rust", "data", "registro_errores_produccion.json.gz"),
+      file.path(resolver_raiz_arandano(), "Proyectos R", "estado_apps", "registro_errores_produccion.json.gz"),
+      "G:/Unidades compartidas/Compartido Proyecciones/3.- Arándano/Proyectos R/estado_apps/registro_errores_produccion.json.gz"
+    )
+    cand_ok <- cand_err[file.exists(cand_err)]
+    if (length(cand_ok) > 0) {
+      # Tomar el más reciente
+      mt <- file.info(cand_ok)$mtime
+      p_err <- cand_ok[which.max(mt)]
+      con_e <- gzfile(p_err, open = "rb")
+      txt_e <- paste(readLines(con_e, warn = FALSE, encoding = "UTF-8"), collapse = "\n")
+      close(con_e)
+      df_e <- jsonlite::fromJSON(txt_e)
+      if (is.data.frame(df_e) && nrow(df_e) > 0) {
+        eval_errores_df <- limpiar_df(df_e)
+        cat(sprintf("   ✔ Registro de errores Conteo cargado: %d registros (%s)\n", nrow(eval_errores_df), basename(p_err)))
+      }
+    }
+  }, error = function(e) {
+    cat(sprintf("   ⚠️ No se pudo leer registro_errores_produccion.json.gz: %s\n", e$message))
+  })
+
   bundle <- list(
     meta = meta_limpia,
     kmz_benchmark = db$kmz$benchmark,
@@ -204,6 +230,7 @@ exportar_bundle_dashboard_rust <- function(
     frecuencia_obj = limpiar_df(db$frecuencia_obj),
     eval_conteo = limpiar_df(db$eval_conteo),
     prog_conteo = limpiar_df(db$prog_conteo),
+    eval_errores = eval_errores_df,
     group_geoms = group_geoms
   )
 

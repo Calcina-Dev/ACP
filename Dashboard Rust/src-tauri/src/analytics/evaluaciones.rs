@@ -71,6 +71,7 @@ pub struct EvalDiarioRow {
     pub puntos_prog: f64,
     pub pl_jornal: f64,
     pub pl_jornal_prog: Option<f64>,
+    pub cumpl_pct: Option<f64>,
     pub frec_acum_pct: f64,
     #[serde(flatten)]
     pub stages: EvalStageMetrics,
@@ -107,6 +108,24 @@ pub struct EvalCorrelacionPoint {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EvalPersonalRow {
+    pub dni: String,
+    pub evaluador: String,
+    pub modulos: String,
+    pub jornales: usize,
+    pub puntos_eval: usize,
+    pub plantas: f64,
+    pub pl_jornal: f64,
+    pub org_pl: Option<f64>,
+    pub err_auditoria: usize,
+    pub err_fuera_fecha: usize,
+    pub err_faltante: usize,
+    pub total_errores: usize,
+    pub tasa_error_pct: f64,
+    pub estado: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EvaluacionesViewResponse {
     pub kpis: EvalKpis,
     pub resumen_conteo: Vec<EvalResumenConteoRow>,
@@ -117,6 +136,8 @@ pub struct EvaluacionesViewResponse {
     pub correlacion_r2: Option<f64>,
     pub correlacion_slope: Option<f64>,
     pub correlacion_intercept: Option<f64>,
+    pub top_evaluadores: Vec<EvalPersonalRow>,
+    pub top_errores: Vec<EvalPersonalRow>,
     pub map_payload: MapPayload,
     pub compute_ms: u128,
 }
@@ -545,6 +566,13 @@ pub fn compute_evaluaciones_view(
                 pl_jornal: if j > 0 { agg.plantas / j as f64 } else { 0.0 },
                 pl_jornal_prog: if jp > 0 && agg.plantas_prog > 0.0 {
                     Some(agg.plantas_prog / jp as f64)
+                } else {
+                    None
+                },
+                cumpl_pct: if agg.puntos_prog > 0.0 {
+                    Some((agg.puntos_eval as f64 / agg.puntos_prog) * 100.0)
+                } else if !agg.valv_prog.is_empty() {
+                    Some((agg.valvulas.len() as f64 / agg.valv_prog.len() as f64) * 100.0)
                 } else {
                     None
                 },
@@ -1168,6 +1196,274 @@ pub fn compute_evaluaciones_view(
         })
     };
 
+    // =========================================================================
+    // INDICADORES DE PERSONAL: MEJORES EVALUADORES & PERSONAL CON MÁS ERRORES
+    // =========================================================================
+    #[derive(Default)]
+    struct PersAcc {
+        dni: String,
+        nombre: String,
+        modulos: BTreeSet<String>,
+        jornales: HashSet<String>,
+        puntos_eval: usize,
+        plantas: f64,
+        org_sum: f64,
+        org_n: usize,
+        aud_keys: HashSet<String>,
+        ff_keys: HashSet<String>,
+        falt_keys: HashSet<String>,
+    }
+
+    let mut pers_map: HashMap<String, PersAcc> = HashMap::new();
+    let touch_pers = |map: &mut HashMap<String, PersAcc>,
+                      dni_opt: Option<&str>,
+                      nom_opt: Option<&str>,
+                      mod_opt: Option<&str>|
+     -> Option<String> {
+        let d = dni_opt.unwrap_or("").trim();
+        let n = nom_opt.unwrap_or("").trim();
+        let key = if !d.is_empty() && !d.eq_ignore_ascii_case("NA") {
+            d.to_string()
+        } else if !n.is_empty() && !n.eq_ignore_ascii_case("NA") {
+            n.to_uppercase()
+        } else {
+            return None;
+        };
+        let e = map.entry(key.clone()).or_insert_with(|| PersAcc {
+            dni: d.to_string(),
+            nombre: if !n.is_empty() { n.to_string() } else { d.to_string() },
+            ..Default::default()
+        });
+        if e.nombre == e.dni && !n.is_empty() {
+            e.nombre = n.to_string();
+        }
+        if let Some(m) = mod_opt {
+            let mt = m.trim();
+            if !mt.is_empty() && !mt.eq_ignore_ascii_case("NA") {
+                e.modulos.insert(mt.to_string());
+            }
+        }
+        Some(key)
+    };
+
+    // 1. Acumular productividad y Fuera de Fecha desde `eval_f`
+    for r in &eval_f {
+        let Some(k) = touch_pers(
+            &mut pers_map,
+            r.dni.as_deref(),
+            r.nombres.as_deref(),
+            r.modulo.as_deref(),
+        ) else {
+            continue;
+        };
+        let e = pers_map.get_mut(&k).unwrap();
+        e.puntos_eval += 1;
+        e.plantas += r.plantas_eval.unwrap_or(0.0).max(0.0);
+        if let Some(o) = r.org_pl {
+            if o.is_finite() {
+                e.org_sum += o;
+                e.org_n += 1;
+            }
+        }
+        if let Some(day_k) = r
+            .fecha
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| normalizar_dia_sem(r.dia.as_deref()))
+        {
+            e.jornales.insert(day_k.to_string());
+        }
+
+        // Chequear Fuera de Fecha contra prog_v
+        if let Some(cod) = r.codigo_norm.as_deref() {
+            if let Some(pr) = prog_v.get(cod) {
+                if pr.dia_prog.is_some() {
+                    let d_ev = normalizar_dia_sem(r.dia.as_deref());
+                    let fuera_dia = d_ev != pr.dia_prog.as_deref();
+                    let fuera_hora = match (r.fecha_subida_dt.as_deref(), pr.fecha_prog.as_deref()) {
+                        (Some(fs), Some(fp)) => {
+                            let lim = if pr.tiene_equipo { "17:30:00" } else { "18:30:00" };
+                            let dl = format!("{}T{}", fp, lim);
+                            fs > dl.as_str()
+                        }
+                        _ => false,
+                    };
+                    if fuera_dia || fuera_hora {
+                        let lab = r.tipo_eval.as_deref().unwrap_or("");
+                        e.ff_keys.insert(format!("{}|{}", cod, lab));
+                    }
+                }
+            }
+        }
+    }
+
+    // 2. Acumular Faltantes desde `prog_f` (válvulas programadas sin ejecución en `eval_v`)
+    for r in &prog_f {
+        let Some(cod) = r.codigo_norm.as_deref() else {
+            continue;
+        };
+        if !ids_activos.contains(cod) {
+            continue;
+        }
+        let ev_ok = eval_v.get(cod).map_or(false, |x| x.n_puntos > 0);
+        if !ev_ok {
+            if let Some(k) = touch_pers(
+                &mut pers_map,
+                r.dni_prog.as_deref(),
+                r.trabajador.as_deref(),
+                r.modulo.as_deref(),
+            ) {
+                let lab = r.labor.as_deref().unwrap_or("");
+                pers_map
+                    .get_mut(&k)
+                    .unwrap()
+                    .falt_keys
+                    .insert(format!("{}|{}", cod, lab));
+            }
+        }
+    }
+
+    // 3. Acumular errores auditados de Conteo Rust (`bundle.eval_errores`) para la semana/filtros activos
+    for er in &bundle.eval_errores {
+        if er.semana_num != Some(sem) {
+            continue;
+        }
+        let dni_s = er.dni.as_deref().unwrap_or("").trim();
+        let cat_s = er.categoria_error.as_deref().unwrap_or("").trim();
+        let cat_low = cat_s.to_lowercase();
+        if dni_s.to_uppercase().starts_with("LIDER:") || cat_low.contains("restauraci") {
+            continue;
+        }
+        // Filtrar por módulo / variedad / tipo_conteo si están activos
+        if !match_opt(&f.modulos, &er.modulo) || !match_opt(&f.variedades, &er.variedad) {
+            continue;
+        }
+        if tipo != "todos" {
+            let lab_er = er.labor.as_deref().unwrap_or("").to_lowercase();
+            let wants_fl = tipo.to_lowercase().contains("flor");
+            if wants_fl != lab_er.contains("flor") {
+                continue;
+            }
+        }
+        let Some(k) = touch_pers(
+            &mut pers_map,
+            er.dni.as_deref(),
+            er.nombres.as_deref(),
+            er.modulo.as_deref(),
+        ) else {
+            continue;
+        };
+        let e = pers_map.get_mut(&k).unwrap();
+        let dedup_k = format!(
+            "{}|{}|{}|{}|{}|{}",
+            er.modulo.as_deref().unwrap_or(""),
+            er.turno.unwrap_or(0),
+            er.valvula.unwrap_or(0),
+            er.punto.unwrap_or(0),
+            er.labor.as_deref().unwrap_or(""),
+            cat_low
+        );
+        if cat_low.contains("fuera") {
+            let cod_k = format!(
+                "M{}-T{}-V{}|{}",
+                er.modulo.as_deref().unwrap_or(""),
+                er.turno.unwrap_or(0),
+                er.valvula.unwrap_or(0),
+                er.labor.as_deref().unwrap_or("")
+            );
+            e.ff_keys.insert(cod_k);
+        } else if cat_low.contains("faltante") || cat_low.contains("secuencia") {
+            e.falt_keys.insert(dedup_k);
+        } else {
+            e.aud_keys.insert(dedup_k);
+        }
+    }
+
+    let mut personal_all: Vec<EvalPersonalRow> = pers_map
+        .into_values()
+        .map(|a| {
+            let j = a.jornales.len();
+            let err_aud = a.aud_keys.len();
+            let err_ff = a.ff_keys.len();
+            let err_falt = a.falt_keys.len();
+            let tot_err = err_aud + err_ff + err_falt;
+            let tasa = if a.puntos_eval > 0 {
+                ((tot_err as f64 / a.puntos_eval as f64) * 1000.0).round() / 10.0
+            } else if tot_err > 0 {
+                100.0
+            } else {
+                0.0
+            };
+            let estado = if tot_err == 0 {
+                "Excelente"
+            } else if tasa <= 10.0 {
+                "Aceptable"
+            } else if tasa <= 25.0 {
+                "Observar"
+            } else {
+                "Crítico"
+            };
+            EvalPersonalRow {
+                dni: a.dni,
+                evaluador: a.nombre,
+                modulos: a.modulos.into_iter().collect::<Vec<_>>().join(", "),
+                jornales: j,
+                puntos_eval: a.puntos_eval,
+                plantas: a.plantas,
+                pl_jornal: if j > 0 { a.plantas / j as f64 } else { 0.0 },
+                org_pl: if a.org_n > 0 {
+                    Some(a.org_sum / a.org_n as f64)
+                } else {
+                    None
+                },
+                err_auditoria: err_aud,
+                err_fuera_fecha: err_ff,
+                err_faltante: err_falt,
+                total_errores: tot_err,
+                tasa_error_pct: tasa,
+                estado: estado.to_string(),
+            }
+        })
+        .collect();
+
+    // Ranking 1: Personal que MÁS errores comete (mayor total_errores -> mayor tasa_error_pct)
+    let mut top_errores: Vec<EvalPersonalRow> = personal_all
+        .iter()
+        .filter(|r| r.total_errores > 0)
+        .cloned()
+        .collect();
+    top_errores.sort_by(|a, b| {
+        b.total_errores
+            .cmp(&a.total_errores)
+            .then_with(|| {
+                b.tasa_error_pct
+                    .partial_cmp(&a.tasa_error_pct)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            })
+            .then_with(|| b.puntos_eval.cmp(&a.puntos_eval))
+    });
+
+    // Ranking 2: Personas que MEJOR cuentan (prioriza >= 3 puntos, menor tasa de error, mayor plantas/jornal y puntos)
+    personal_all.retain(|r| r.puntos_eval > 0);
+    let mut top_evaluadores = personal_all;
+    top_evaluadores.sort_by(|a, b| {
+        let a_min = if a.puntos_eval >= 3 { 0 } else { 1 };
+        let b_min = if b.puntos_eval >= 3 { 0 } else { 1 };
+        a_min
+            .cmp(&b_min)
+            .then_with(|| {
+                a.tasa_error_pct
+                    .partial_cmp(&b.tasa_error_pct)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            })
+            .then_with(|| {
+                b.pl_jornal
+                    .partial_cmp(&a.pl_jornal)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            })
+            .then_with(|| b.puntos_eval.cmp(&a.puntos_eval))
+    });
+
     EvaluacionesViewResponse {
         kpis,
         resumen_conteo,
@@ -1178,6 +1474,8 @@ pub fn compute_evaluaciones_view(
         correlacion_r2,
         correlacion_slope,
         correlacion_intercept,
+        top_evaluadores,
+        top_errores,
         map_payload: MapPayload {
             use_cells: false,
             styles,

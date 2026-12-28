@@ -10,6 +10,8 @@
     evalMetrica: "cumplimiento",
     evalResumenModo: "operativo",
     evalDiarioModo: "operativo",
+    evalTopOkLimit: "10",
+    evalTopErrLimit: "10",
     lastEvalData: null
   };
 
@@ -476,6 +478,11 @@
         const plJ = r.pl_jornal_prog !== null && r.pl_jornal_prog !== undefined
           ? `${fmt(r.pl_jornal, 1)} / ${fmt(r.pl_jornal_prog, 1)}`
           : fmt(r.pl_jornal, 1);
+        const cVal = r.cumpl_pct;
+        const cCol = cVal === null || cVal === undefined
+          ? "#64748B"
+          : cVal >= 90 ? "#15803D" : cVal >= 50 ? "#D97706" : "#DC2626";
+        const cTxt = cVal !== null && cVal !== undefined ? `${fmt(cVal, 1)}%` : "—";
         return `
           <tr>
             <td style="font-weight:700;white-space:nowrap;">${dayDot(r)}</td>
@@ -483,6 +490,7 @@
             <td class="num">${fmt(r.puntos_eval, 0)} / ${fmt(r.puntos_prog, 0)}</td>
             <td class="num">${fmt(r.plantas, 0)} / ${fmt(r.plantas_prog, 0)}</td>
             <td class="num">${plJ}</td>
+            <td class="num" style="font-weight:700;color:${cCol};">${cTxt}</td>
             <td class="num">${fmt(r.frec_acum_pct, 1)}%</td>
           </tr>`;
       }).join("");
@@ -490,7 +498,7 @@
         <table class="rust-table">
           <thead><tr>
             <th>Día</th><th class="num">Jorn.</th><th class="num">Puntos E/P</th>
-            <th class="num">Plantas E/P</th><th class="num">Plts/Jr R/P</th><th class="num">Acum %</th>
+            <th class="num">Plantas E/P</th><th class="num">Plts/Jr R/P</th><th class="num">Cumpl. %</th><th class="num">Acum %</th>
           </tr></thead>
           <tbody>${body}</tbody>
         </table>`;
@@ -721,6 +729,120 @@
       }
       renderEvalDiarioTable();
     }
+
+    renderEvalPersonalCards();
+  }
+
+  function renderEvalPersonalCards() {
+    const data = f3.lastEvalData;
+    const elOk = document.getElementById("tbl-eval-top-ok");
+    const elErr = document.getElementById("tbl-eval-top-err");
+    const bOk = document.getElementById("badge-eval-top-ok");
+    const bErr = document.getElementById("badge-eval-top-err");
+    if (!data) return;
+
+    const okAll = data.top_evaluadores || [];
+    const errAll = data.top_errores || [];
+    const sinErrCount = okAll.filter((r) => r.total_errores === 0).length;
+    if (bOk) bOk.textContent = `${sinErrCount} sin errores / ${okAll.length}`;
+    if (bErr) bErr.textContent = `${errAll.length} con incidencias`;
+
+    const escH = (s) =>
+      String(s ?? "")
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;");
+
+    const pillEstado = (est, tasa) => {
+      if (est === "Excelente") {
+        return `<span style="display:inline-block;padding:2px 7px;border-radius:999px;font-size:10.5px;font-weight:700;background:#ECFDF5;color:#047857;border:1px solid #A7F3D0;">0% · Excelente</span>`;
+      }
+      if (est === "Aceptable") {
+        return `<span style="display:inline-block;padding:2px 7px;border-radius:999px;font-size:10.5px;font-weight:700;background:#EFF6FF;color:#1D4ED8;border:1px solid #BFDBFE;">${fmt(tasa, 1)}%</span>`;
+      }
+      if (est === "Observar") {
+        return `<span style="display:inline-block;padding:2px 7px;border-radius:999px;font-size:10.5px;font-weight:700;background:#FFFBEB;color:#B45309;border:1px solid #FDE68A;">${fmt(tasa, 1)}%</span>`;
+      }
+      return `<span style="display:inline-block;padding:2px 7px;border-radius:999px;font-size:10.5px;font-weight:700;background:#FEF2F2;color:#B91C1C;border:1px solid #FECACA;">${fmt(tasa, 1)}%</span>`;
+    };
+
+    if (elOk) {
+      const rows = f3.evalTopOkLimit === "all" ? okAll : okAll.slice(0, 10);
+      if (!rows.length) {
+        elOk.innerHTML = '<div style="padding:28px;text-align:center;color:#94A3B8;font-size:12px;">Sin evaluadores en esta selección</div>';
+      } else {
+        elOk.innerHTML = `<table class="rust-table">
+          <thead>
+            <tr>
+              <th style="width:32px;">#</th>
+              <th>Evaluador</th>
+              <th>Mód.</th>
+              <th class="num">Ptos</th>
+              <th class="num">Plts/Jr</th>
+              <th class="num">Órg/Pl</th>
+              <th class="num">Err.</th>
+              <th>Calidad</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${rows
+              .map(
+                (r, idx) => `<tr>
+                  <td style="font-weight:700;color:${idx < 3 ? "#047857" : "#64748B"};">${idx + 1}</td>
+                  <td><div style="font-weight:600;color:#0F172A;">${escH(r.evaluador)}</div><div style="font-size:10.5px;color:#64748B;">${escH(r.dni || "—")} · ${r.jornales} jr</div></td>
+                  <td style="font-size:11.5px;color:#475569;">${escH(r.modulos || "—")}</td>
+                  <td class="num" style="font-weight:600;">${fmt(r.puntos_eval, 0)}</td>
+                  <td class="num" style="font-weight:700;color:#0F172A;">${fmt(r.pl_jornal, 0)}</td>
+                  <td class="num">${r.org_pl !== null && r.org_pl !== undefined ? fmt(r.org_pl, 1) : "—"}</td>
+                  <td class="num" style="font-weight:700;color:${r.total_errores === 0 ? "#059669" : "#B45309"};">${r.total_errores}</td>
+                  <td>${pillEstado(r.estado, r.tasa_error_pct)}</td>
+                </tr>`
+              )
+              .join("")}
+          </tbody>
+        </table>`;
+      }
+    }
+
+    if (elErr) {
+      const rows = f3.evalTopErrLimit === "all" ? errAll : errAll.slice(0, 10);
+      if (!rows.length) {
+        elErr.innerHTML = '<div style="padding:28px;text-align:center;color:#059669;font-size:12px;font-weight:600;">✓ Sin errores registrados en esta selección</div>';
+      } else {
+        elErr.innerHTML = `<table class="rust-table">
+          <thead>
+            <tr>
+              <th style="width:32px;">#</th>
+              <th>Evaluador</th>
+              <th>Mód.</th>
+              <th class="num">Ptos</th>
+              <th class="num" title="Errores auditados en Conteo (Digitación, Mala Eval., Plantas, Concurrencia, etc.)">Aud.</th>
+              <th class="num" title="Válvulas subidas fuera de fecha/hora">F.Fecha</th>
+              <th class="num" title="Válvulas programadas faltantes">Falt.</th>
+              <th class="num">Total</th>
+              <th>Tasa</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${rows
+              .map(
+                (r, idx) => `<tr>
+                  <td style="font-weight:700;color:${idx < 3 ? "#B91C1C" : "#64748B"};">${idx + 1}</td>
+                  <td><div style="font-weight:600;color:#0F172A;">${escH(r.evaluador)}</div><div style="font-size:10.5px;color:#64748B;">${escH(r.dni || "—")}</div></td>
+                  <td style="font-size:11.5px;color:#475569;">${escH(r.modulos || "—")}</td>
+                  <td class="num">${fmt(r.puntos_eval, 0)}</td>
+                  <td class="num">${r.err_auditoria || "·"}</td>
+                  <td class="num">${r.err_fuera_fecha || "·"}</td>
+                  <td class="num">${r.err_faltante || "·"}</td>
+                  <td class="num" style="font-weight:800;color:#B91C1C;">${r.total_errores}</td>
+                  <td>${pillEstado(r.estado, r.tasa_error_pct)}</td>
+                </tr>`
+              )
+              .join("")}
+          </tbody>
+        </table>`;
+      }
+    }
   }
 
   async function refreshDestrabe() {
@@ -799,6 +921,24 @@
         btn.classList.add("is-active");
         f3.evalDiarioModo = btn.dataset.val;
         renderEvalDiarioTable();
+      });
+    });
+
+    document.querySelectorAll("#seg-eval-top-ok button").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        document.querySelectorAll("#seg-eval-top-ok button").forEach((b) => b.classList.remove("is-active"));
+        btn.classList.add("is-active");
+        f3.evalTopOkLimit = btn.dataset.val;
+        renderEvalPersonalCards();
+      });
+    });
+
+    document.querySelectorAll("#seg-eval-top-err button").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        document.querySelectorAll("#seg-eval-top-err button").forEach((b) => b.classList.remove("is-active"));
+        btn.classList.add("is-active");
+        f3.evalTopErrLimit = btn.dataset.val;
+        renderEvalPersonalCards();
       });
     });
 
