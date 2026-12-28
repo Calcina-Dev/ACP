@@ -250,6 +250,8 @@ pub fn calcular_evaluadores(
             "COS"
         } else if low.contains("fuera") {
             "FF"
+        } else if low.contains("faltante") || low.contains("secuencia") {
+            "FALT"
         } else {
             "OTRO"
         }
@@ -295,6 +297,15 @@ pub fn calcular_evaluadores(
             ));
         } else if cat_low.contains("fuera") {
             e.ff_keys.insert(format!("{}|{}|{}|{}", re.modulo, t, v, lk));
+        } else if cat_low.contains("faltante") || cat_low.contains("secuencia") {
+            e.falt_keys.insert(format!(
+                "{}|{}|{}|{}|{}",
+                re.modulo,
+                t,
+                v,
+                crate::norm::normalizar_variedad_clave(&re.variedad),
+                lk
+            ));
         } else if cat_low.contains("plantas") || cat_low.contains("censo") {
             e.pt_keys.insert(format!(
                 "{}|{}|{}|{}|{}",

@@ -156,10 +156,55 @@ pub fn agregar_fila_bd(state: &mut AppState, nuevo: NewConteoRow) -> Result<Cont
         origen_lote: Some(false),
     };
 
+    let ts_reg = row.fecha_subida.clone().unwrap_or_default();
+    let reg_err = RegistroErrorRow {
+        id_error: generar_id_error_unico(
+            sem_num,
+            &mod_norm,
+            nuevo.turno,
+            nuevo.valvula,
+            nuevo.punto,
+            labor_str,
+            row.dni.as_deref().unwrap_or(""),
+            "Faltante",
+        ),
+        fecha_hora_registro: ts_reg,
+        semana_num: Some(sem_num),
+        semana: format!("Sem {}", sem_num),
+        fecha: d_parsed.format("%Y-%m-%d").to_string(),
+        dni: row.dni.clone().unwrap_or_default(),
+        nombres: row.nombres.clone().unwrap_or_default(),
+        modulo: mod_norm,
+        turno: Some(nuevo.turno),
+        valvula: Some(nuevo.valvula),
+        variedad: var_up,
+        punto: Some(nuevo.punto),
+        labor: labor_str.to_string(),
+        categoria_error: "Faltante (Agregado manualmente)".to_string(),
+        severidad: "Media".to_string(),
+        detalle_error_original: format!(
+            "Punto faltante P{} en M{}-T{}-V{} ({})",
+            nuevo.punto,
+            row.modulo.as_deref().unwrap_or(""),
+            nuevo.turno,
+            nuevo.valvula,
+            labor_str
+        ),
+        valores_originales: format!("Punto P{} no enviado", nuevo.punto),
+        valores_corregidos: resumir_organos(&row),
+        observacion_datos: row
+            .observacion
+            .clone()
+            .unwrap_or_else(|| "Agregado manualmente (punto faltante)".to_string()),
+        estado_error: "Corregido".to_string(),
+    };
+
     state.bd_hist.push(row.clone());
+    state.registro_errores.push(reg_err);
     state.cambios_sin_volcar += 1;
     state.invalidate_baselines();
     state.persist_bd()?;
+    state.persist_errores()?;
     Ok(row)
 }
 
