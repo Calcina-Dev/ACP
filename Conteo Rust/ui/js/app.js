@@ -775,6 +775,8 @@ async function renderValidacionTab() {
         r.labor, r.dni_programado, r.evaluador_programado, r.pts_programados, r.pts_ejecutados,
         r.pts_faltantes, { __html: sevPill(r.estado) },
       ]),
+      rawItems: f1.faltante,
+      onRowClick: (r) => openTendenciaModal(r.modulo, r.turno, r.valvula, r.labor.toLowerCase().includes("flor"), null, r.estado || "Faltante", "fase1", r),
     });
   } else if (STATE.valSubF1 === "sobrante") {
     renderGenericTable(slot, {
@@ -1407,10 +1409,10 @@ async function renderAuditoriaDetallada() {
     if (STATE.valSubEv === "resumen") {
       renderGenericTable(slot, {
         exportName: "evaluadores_consolidado",
-        headers: ["DNI", "Evaluador", "Módulos", "Ptos Eval.", "Tot. Órganos", "Dig.", "Mala Eval.", "Dup.", "Plantas", "Conc.", "Cosech.", "Fuera Fecha", "Ubic./Envío", "Total Err.", "Tasa%", "Estado"],
+        headers: ["DNI", "Evaluador", "Módulos", "Ptos Eval.", "Tot. Órganos", "Dig.", "Mala Eval.", "Dup.", "Plantas", "Conc.", "Cosech.", "Fuera Fecha", "Falt./Sec.", "Ubic./Envío", "Total Err.", "Tasa%", "Estado"],
         rows: ev.resumen.map((r) => [
           r.dni, r.evaluador, r.modulos, r.puntos_evaluados, r.total_organos, r.err_digitacion,
-          r.err_mala_eval, r.err_duplicidad, r.err_plantas_totales ?? 0, r.err_concurrencia ?? 0, r.err_cosechables ?? 0, r.err_fuera_fecha, r.err_ubicacion ?? 0,
+          r.err_mala_eval, r.err_duplicidad, r.err_plantas_totales ?? 0, r.err_concurrencia ?? 0, r.err_cosechables ?? 0, r.err_fuera_fecha, r.err_faltante ?? 0, r.err_ubicacion ?? 0,
           r.total_errores, `${r.tasa_error_pct}%`, { __html: sevPill(r.estado) },
         ]),
       });
@@ -2849,6 +2851,134 @@ async function openTendenciaModal(modulo, turno, valvula, esFlores, focusRowId, 
   STATE.modalDrafts = modalDrafts;
   STATE.captureCurrentModalDraft = captureCurrentFormIntoDraft;
 
+  const isFaltanteModal =
+    isFase1Modal &&
+    ["Faltante", "Incompleta", "No ejecutada", "Secuencia incompleta"].includes(categoriaError || "");
+
+  const calcNextMissingPunto = () => {
+    const existingPts = new Set(payload.filas_actuales.map((x) => Number(x.Punto)).filter((n) => n > 0));
+    const maxProg = Number(ctxRow?.pts_programados || 3);
+    for (let p = 1; p <= maxProg; p++) {
+      if (!existingPts.has(p)) return p;
+    }
+    return existingPts.size + 1;
+  };
+
+  const buildAddPuntoCardHtml = (initiallyVisible) => {
+    const nextPto = calcNextMissingPunto();
+    const defFecha = ctxRow?.fecha_programada || payload.filas_actuales[0]?.Fecha || new Date().toISOString().slice(0, 10);
+    const defVar = ctxRow?.variedad || payload.variedad || payload.filas_actuales[0]?.VARIEDAD || "";
+    const defDni = ctxRow?.dni_programado || payload.filas_actuales[0]?.DNI || "";
+    const defNom = ctxRow?.evaluador_programado || payload.filas_actuales[0]?.Nombres || "";
+    const organAddFields = esFlores
+      ? `<div class="rust-field"><label>Botones Florales</label><input id="add_botones" type="number" step="1" value="0" /></div>
+         <div class="rust-field"><label>Flores</label><input id="add_flores" type="number" step="1" value="0" /></div>
+         <div class="rust-field"><label>Yemas Hinchadas</label><input id="add_yemas" type="number" step="1" value="0" /></div>`
+      : `<div class="rust-field"><label>Bayas Pequeñas</label><input id="add_bpeq" type="number" step="1" value="0" /></div>
+         <div class="rust-field"><label>Bayas Grandes</label><input id="add_bgra" type="number" step="1" value="0" /></div>
+         <div class="rust-field"><label>Fase 1</label><input id="add_f1" type="number" step="1" value="0" /></div>
+         <div class="rust-field"><label>Fase 2</label><input id="add_f2" type="number" step="1" value="0" /></div>
+         <div class="rust-field"><label>Bayas Cremas</label><input id="add_crem" type="number" step="1" value="0" /></div>
+         <div class="rust-field"><label>Bayas Maduras</label><input id="add_mad" type="number" step="1" value="0" /></div>
+         <div class="rust-field"><label>Bayas Cosechables</label><input id="add_bcos" type="number" step="1" value="0" /></div>
+         <div class="rust-field"><label>Plantas Prod.</label><input id="add_pprod" type="number" step="1" value="0" /></div>
+         <div class="rust-field"><label>Plantas No Prod.</label><input id="add_pnoprod" type="number" step="1" value="0" /></div>`;
+    return `
+      <div id="f1_add_punto_card" class="ek-f1-editor-card" style="${initiallyVisible ? "" : "display:none;"}margin-top:12px;border-color:#93c5fd;background:#eff6ff;">
+        <div class="ek-f1-editor-head" style="color:#1e3a8a;">
+          <span>+ Agregar punto faltante · M${esc(payload.modulo)}-T${payload.turno}-V${payload.valvula} (${esc(payload.labor)})</span>
+          <span style="font-size:11px;font-weight:500;color:#2563eb;">Se guarda directo en BD local (recuerda luego Guardar en Excel)</span>
+        </div>
+        <div class="rust-edit-grid" style="margin-top:0;">
+          <div class="rust-field"><label>Fecha</label><input id="add_fecha" type="text" value="${esc(defFecha)}" /></div>
+          <div class="rust-field"><label>Punto</label><input id="add_punto" type="number" step="1" value="${nextPto}" /></div>
+          <div class="rust-field"><label>Variedad</label><input id="add_variedad" type="text" value="${esc(defVar)}" /></div>
+          <div class="rust-field"><label>DNI Evaluador</label><input id="add_dni" type="text" value="${esc(defDni)}" /></div>
+          <div class="rust-field"><label>Evaluador</label><input id="add_nombres" type="text" value="${esc(defNom)}" /></div>
+          <div class="rust-field"><label>Muestra</label><input id="add_muestra" type="number" step="1" value="8" /></div>
+          ${organAddFields}
+          <div class="rust-field" style="grid-column: span 2;">
+            <label>Observación</label>
+            <input id="add_obs" type="text" value="Agregado manualmente (punto faltante)" />
+          </div>
+        </div>
+        <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:10px;">
+          ${initiallyVisible ? "" : `<button type="button" id="btn_cancel_add_punto" class="rust-btn-sm">Cancelar</button>`}
+          <button type="button" id="btn_confirm_add_punto" class="rust-btn-sm" style="background:#2563eb;color:#fff;border-color:#1d4ed8;font-weight:600;">Guardar nuevo punto</button>
+        </div>
+      </div>`;
+  };
+
+  const wireAddPuntoEvents = () => {
+    const toggleBtn = document.getElementById("btn_toggle_add_punto");
+    const addCard = document.getElementById("f1_add_punto_card");
+    const cancelBtn = document.getElementById("btn_cancel_add_punto");
+    const confirmBtn = document.getElementById("btn_confirm_add_punto");
+    if (toggleBtn && addCard) {
+      toggleBtn.onclick = () => {
+        const vis = addCard.style.display !== "none";
+        addCard.style.display = vis ? "none" : "";
+        if (!vis) addCard.scrollIntoView({ behavior: "smooth", block: "nearest" });
+      };
+    }
+    if (cancelBtn && addCard) {
+      cancelBtn.onclick = () => {
+        addCard.style.display = "none";
+      };
+    }
+    if (confirmBtn) {
+      confirmBtn.onclick = async () => {
+        const numV = (id) => {
+          const el = document.getElementById("add_" + id);
+          if (!el || el.value === "") return 0;
+          const n = parseFloat(el.value);
+          return Number.isFinite(n) ? n : 0;
+        };
+        const nuevo = {
+          fecha: (document.getElementById("add_fecha")?.value || "").trim(),
+          modulo: String(payload.modulo || modulo),
+          turno: Number(payload.turno ?? turno),
+          valvula: Number(payload.valvula ?? valvula),
+          variedad: (document.getElementById("add_variedad")?.value || "").trim(),
+          punto: Math.round(numV("punto")),
+          es_flores: esFlores,
+          dni: (document.getElementById("add_dni")?.value || "").trim(),
+          nombres: (document.getElementById("add_nombres")?.value || "").trim(),
+          muestra: numV("muestra") || 8,
+          botones_florales: esFlores ? numV("botones") : null,
+          flores: esFlores ? numV("flores") : null,
+          yemas_hinchadas: esFlores ? numV("yemas") : null,
+          bayas_pequenas: !esFlores ? numV("bpeq") : null,
+          bayas_grandes_verdes: !esFlores ? numV("bgra") : null,
+          fase_1: !esFlores ? numV("f1") : null,
+          fase_2: !esFlores ? numV("f2") : null,
+          bayas_cremas: !esFlores ? numV("crem") : null,
+          bayas_maduras: !esFlores ? numV("mad") : null,
+          bayas_cosechables: !esFlores ? numV("bcos") : null,
+          plantas_productivas: !esFlores ? numV("pprod") : null,
+          plantas_no_productivas: !esFlores ? numV("pnoprod") : null,
+          observacion: (document.getElementById("add_obs")?.value || "").trim() || null,
+        };
+        if (!nuevo.fecha || !nuevo.punto) {
+          toast("Ingresa Fecha y número de Punto válidos.", "error");
+          return;
+        }
+        confirmBtn.disabled = true;
+        confirmBtn.textContent = "Guardando...";
+        try {
+          const created = await invoke("agregar_fila", { nuevo });
+          toast(`Punto P${created.Punto ?? nuevo.punto} agregado correctamente.`, "success");
+          await openTendenciaModal(modulo, turno, valvula, esFlores, created.row_id ?? null, categoriaError, "fase1", ctxRow);
+          await renderActiveTab();
+        } catch (err) {
+          toast("Error agregando punto: " + err, "error");
+          confirmBtn.disabled = false;
+          confirmBtn.textContent = "Guardar nuevo punto";
+        }
+      };
+    }
+  };
+
   const renderPointEditor = (row) => {
     activeModalRow = row || null;
     syncSaveBtnLabel();
@@ -2867,6 +2997,21 @@ async function openTendenciaModal(modulo, turno, valvula, esFlores, focusRowId, 
     if (!row) {
       delBtn.style.display = "none";
       if (valOkBtn) valOkBtn.style.display = "none";
+      const saveBtn0 = document.getElementById("btn_modal_save");
+      if (saveBtn0) saveBtn0.style.display = "none";
+      if (isFaltanteModal) {
+        ed.innerHTML = `
+          <div class="ek-f1-banner">
+            <div>
+              <b>${esc(categoriaError || "Faltante")}</b> · 0 registros en BD para <b>M${esc(payload.modulo)}-T${payload.turno}-V${payload.valvula}</b> (${esc(ctxRow?.variedad || payload.variedad || "—")})
+              <div style="font-size:11.5px;color:#64748b;margin-top:2px;">Programados: <b>${ctxRow?.pts_programados ?? "—"}</b> punto(s) · Evaluador: ${esc(ctxRow?.evaluador_programado || "—")} (${esc(ctxRow?.dni_programado || "—")})</div>
+            </div>
+            <span class="rust-pill sev-alta">${esc(payload.labor)}</span>
+          </div>
+          ${buildAddPuntoCardHtml(true)}`;
+        wireAddPuntoEvents();
+        return;
+      }
       ed.innerHTML = `<p style="font-size:12.5px;color:#64748b;">No hay fila editable cargada para esta válvula en el filtro actual.</p>`;
       return;
     }
@@ -3143,7 +3288,14 @@ async function openTendenciaModal(modulo, turno, valvula, esFlores, focusRowId, 
                 : ""
             }
           </div>
-          <span class="rust-pill sev-alta">${esc(payload.labor)}</span>
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+            ${
+              isFaltanteModal
+                ? `<button type="button" id="btn_toggle_add_punto" class="rust-btn-sm" style="background:#2563eb;color:#fff;border-color:#1d4ed8;font-weight:600;">+ Agregar punto faltante</button>`
+                : ""
+            }
+            <span class="rust-pill sev-alta">${esc(payload.labor)}</span>
+          </div>
         </div>
 
         <div class="ek-f1-table-wrap">
@@ -3197,7 +3349,12 @@ async function openTendenciaModal(modulo, turno, valvula, esFlores, focusRowId, 
                   </div>
                 </div>
               </div>`
-        }`;
+        }
+        ${isFaltanteModal ? buildAddPuntoCardHtml(false) : ""}`;
+
+      if (isFaltanteModal) {
+        wireAddPuntoEvents();
+      }
 
       // Eliminación directa desde cada fila de la tabla comparativa
       ed.querySelectorAll("[data-quick-del]").forEach((btn) => {
@@ -3915,7 +4072,7 @@ function openExportErroresPngModal({ fase, semana, f1, f2Rows, evData }) {
           <tr>
             <th>DNI</th><th>Evaluador</th><th>Mód.</th><th class="is-num">Ptos</th>
             <th class="is-num">Dig.</th><th class="is-num">Mala</th><th class="is-num">Dup.</th><th class="is-num">Plantas</th><th class="is-num">Conc.</th><th class="is-num">Cos.</th>
-            <th class="is-num">F. Fecha</th><th class="is-num">Ubic.</th><th class="is-num">Total</th>
+            <th class="is-num">F. Fecha</th><th class="is-num">Falt.</th><th class="is-num">Ubic.</th><th class="is-num">Total</th>
             <th class="is-num">Tasa%</th><th>Estado</th>
           </tr>
         </thead>
@@ -3934,6 +4091,7 @@ function openExportErroresPngModal({ fase, semana, f1, f2Rows, evData }) {
                 <td class="is-num">${r.err_concurrencia || "·"}</td>
                 <td class="is-num">${r.err_cosechables || "·"}</td>
                 <td class="is-num">${r.err_fuera_fecha || "·"}</td>
+                <td class="is-num">${r.err_faltante || "·"}</td>
                 <td class="is-num">${r.err_ubicacion || "·"}</td>
                 <td class="is-num"><span style="background:#f4f4f5;border-radius:99px;padding:2px 8px;font-weight:700;">${r.total_errores}</span></td>
                 <td class="is-num" style="font-weight:600;">${r.tasa_error_pct}%</td>
@@ -3953,6 +4111,7 @@ function openExportErroresPngModal({ fase, semana, f1, f2Rows, evData }) {
                   <td class="is-num">${sumC((r) => r.err_concurrencia || 0)}</td>
                   <td class="is-num">${sumC((r) => r.err_cosechables || 0)}</td>
                   <td class="is-num">${sumC((r) => r.err_fuera_fecha)}</td>
+                  <td class="is-num">${sumC((r) => r.err_faltante || 0)}</td>
                   <td class="is-num">${sumC((r) => r.err_ubicacion || 0)}</td>
                   <td class="is-num">${sumErr}</td>
                   <td class="is-num">${tasaGlobal}%</td>
@@ -4115,9 +4274,11 @@ function openExportErroresPngModal({ fase, semana, f1, f2Rows, evData }) {
             flFalt: 0,
             flProg: 0,
             flExec: 0,
+            flSeqInc: false,
             faFalt: 0,
             faProg: 0,
             faExec: 0,
+            faSeqInc: false,
             minEnv: "",
             minTs: null,
             maxEnv: "",
@@ -4126,21 +4287,25 @@ function openExportErroresPngModal({ fase, semana, f1, f2Rows, evData }) {
           });
         }
         const g = faltGrp.get(k);
+        const esSeqInc = String(r.estado || "").toLowerCase().includes("secuencia");
         if ((r.labor || "").toLowerCase().includes("flor")) {
           g.flFalt += Number(r.pts_faltantes || 0);
           g.flProg += Number(r.pts_programados || 0);
           g.flExec += Number(r.pts_ejecutados || 0);
+          if (esSeqInc) g.flSeqInc = true;
         } else {
           g.faFalt += Number(r.pts_faltantes || 0);
           g.faProg += Number(r.pts_programados || 0);
           g.faExec += Number(r.pts_ejecutados || 0);
+          if (esSeqInc) g.faSeqInc = true;
         }
         mergeEnvio(g, r.primer_envio);
         mergeEnvio(g, r.ultimo_envio);
         if (r.estado) g.estados.add(r.estado);
       });
       const faltList = [...faltGrp.values()];
-      const fmtFaltCell = (falt, exec, prog) => {
+      const fmtFaltCell = (falt, exec, prog, seqInc) => {
+        if (seqInc) return `<b style="color:#d97706;">Sec. inc.</b>`;
         if (!falt && !prog) return `<span style="color:#cbd5e1;">·</span>`;
         if (!falt) return `<span style="color:#10b981;font-weight:600;">✓</span>`;
         const hint = prog > 0 ? ` <span style="color:#94a3b8;font-size:10.5px;">(${exec}/${prog})</span>` : "";
@@ -4154,7 +4319,7 @@ function openExportErroresPngModal({ fase, semana, f1, f2Rows, evData }) {
           </div>
           <table class="ek-f1-table" style="border:1px solid #e4e4e7;border-radius:8px;overflow:hidden;">
             <thead><tr><th>Evaluador</th><th>Líder Módulo</th><th>Válvula</th><th>Día Prog.</th><th class="is-num">Falt. Conteo</th><th class="is-num">Falt. Fases</th><th>1er Envío</th><th>Hora Fin</th><th>Estado</th></tr></thead>
-            <tbody>${faltList.slice(0, 35).map((g) => `<tr><td style="font-weight:600;">${esc(g.ev)}</td><td>${esc(g.lid)}</td><td class="is-code">${esc(g.valv)}</td><td class="is-code">${esc(g.dia)}</td><td class="is-num">${fmtFaltCell(g.flFalt, g.flExec, g.flProg)}</td><td class="is-num">${fmtFaltCell(g.faFalt, g.faExec, g.faProg)}</td><td class="is-code">${esc(fmtHoraCorta(g.minEnv, false))}</td><td class="is-code">${esc(fmtHoraCorta(g.maxEnv, false))}</td><td>${esc([...g.estados].join(" / "))}</td></tr>`).join("")}</tbody>
+            <tbody>${faltList.slice(0, 35).map((g) => `<tr><td style="font-weight:600;">${esc(g.ev)}</td><td>${esc(g.lid)}</td><td class="is-code">${esc(g.valv)}</td><td class="is-code">${esc(g.dia)}</td><td class="is-num">${fmtFaltCell(g.flFalt, g.flExec, g.flProg, g.flSeqInc)}</td><td class="is-num">${fmtFaltCell(g.faFalt, g.faExec, g.faProg, g.faSeqInc)}</td><td class="is-code">${esc(fmtHoraCorta(g.minEnv, false))}</td><td class="is-code">${esc(fmtHoraCorta(g.maxEnv, false))}</td><td>${esc([...g.estados].join(" / "))}</td></tr>`).join("")}</tbody>
           </table>
         </div>`);
     }

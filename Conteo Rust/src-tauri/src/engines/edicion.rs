@@ -38,6 +38,131 @@ pub struct RowPatch {
     pub categoria_error: Option<String>,
 }
 
+#[derive(Debug, Clone, Deserialize)]
+pub struct NewConteoRow {
+    pub fecha: String,
+    pub modulo: String,
+    pub turno: i32,
+    pub valvula: i32,
+    pub variedad: String,
+    pub punto: i32,
+    pub es_flores: bool,
+    pub dni: String,
+    pub nombres: String,
+    pub muestra: f64,
+    pub botones_florales: Option<f64>,
+    pub flores: Option<f64>,
+    pub yemas_hinchadas: Option<f64>,
+    pub bayas_pequenas: Option<f64>,
+    pub bayas_grandes_verdes: Option<f64>,
+    pub fase_1: Option<f64>,
+    pub fase_2: Option<f64>,
+    pub bayas_cremas: Option<f64>,
+    pub bayas_maduras: Option<f64>,
+    pub bayas_cosechables: Option<f64>,
+    pub plantas_productivas: Option<f64>,
+    pub plantas_no_productivas: Option<f64>,
+    pub observacion: Option<String>,
+}
+
+/// Agrega un nuevo punto faltante directamente a `bd_hist`, persiste `.json.gz` e incrementa `cambios_sin_volcar`.
+pub fn agregar_fila_bd(state: &mut AppState, nuevo: NewConteoRow) -> Result<ConteoBdRow> {
+    use chrono::Datelike;
+    let d_parsed = crate::norm::extraer_solo_fecha(&nuevo.fecha)
+        .ok_or_else(|| anyhow!("Fecha inválida: '{}'. Usa formato YYYY-MM-DD.", nuevo.fecha))?;
+    let anio = d_parsed.year();
+    let sem_num = d_parsed.iso_week().week() as i32;
+    let dia_es = match d_parsed.weekday() {
+        chrono::Weekday::Mon => "lunes",
+        chrono::Weekday::Tue => "martes",
+        chrono::Weekday::Wed => "miércoles",
+        chrono::Weekday::Thu => "jueves",
+        chrono::Weekday::Fri => "viernes",
+        chrono::Weekday::Sat => "sábado",
+        chrono::Weekday::Sun => "domingo",
+    };
+    let mod_norm = crate::norm::normalizar_modulo_acp(&nuevo.modulo, Some(nuevo.turno));
+    let var_up = nuevo.variedad.trim().to_uppercase();
+    let labor_str = if nuevo.es_flores {
+        "Conteo de Flores"
+    } else {
+        "Conteo de Fases"
+    };
+    let dni_clean = nuevo.dni.trim().to_string();
+    let nom_clean = if nuevo.nombres.trim().is_empty() {
+        state
+            .master_dni
+            .get(&dni_clean)
+            .map(|d| d.nombre_completo.clone())
+            .unwrap_or_else(|| dni_clean.clone())
+    } else {
+        nuevo.nombres.trim().to_string()
+    };
+    let ts_now = now_lima().format("%Y-%m-%d %H:%M:%S").to_string();
+    let total_organos = if nuevo.es_flores {
+        nuevo.botones_florales.unwrap_or(0.0) + nuevo.flores.unwrap_or(0.0)
+    } else {
+        nuevo.bayas_pequenas.unwrap_or(0.0)
+            + nuevo.bayas_grandes_verdes.unwrap_or(0.0)
+            + nuevo.fase_1.unwrap_or(0.0)
+            + nuevo.fase_2.unwrap_or(0.0)
+            + nuevo.bayas_cremas.unwrap_or(0.0)
+            + nuevo.bayas_maduras.unwrap_or(0.0)
+    };
+    let total_plantas = if nuevo.es_flores {
+        None
+    } else {
+        Some(nuevo.plantas_productivas.unwrap_or(0.0) + nuevo.plantas_no_productivas.unwrap_or(0.0))
+    };
+    let row_id = state.next_row_id;
+    state.next_row_id += 1;
+
+    let row = ConteoBdRow {
+        anio: Some(anio),
+        semana: Some(format!("Sem {}", sem_num)),
+        dia: Some(dia_es.to_string()),
+        fecha: Some(d_parsed.format("%Y-%m-%d").to_string()),
+        evaluacion_fecha: Some(ts_now.clone()),
+        fecha_subida: Some(ts_now),
+        dni: Some(dni_clean),
+        nombres: Some(nom_clean),
+        modulo: Some(mod_norm.clone()),
+        turno: Some(nuevo.turno),
+        valvula: Some(nuevo.valvula),
+        variedad: Some(var_up.clone()),
+        punto: Some(nuevo.punto),
+        tipo_evaluacion: Some(labor_str.to_string()),
+        botones_florales: if nuevo.es_flores { Some(nuevo.botones_florales.unwrap_or(0.0)) } else { None },
+        flores: if nuevo.es_flores { Some(nuevo.flores.unwrap_or(0.0)) } else { None },
+        yemas_hinchadas: if nuevo.es_flores { Some(nuevo.yemas_hinchadas.unwrap_or(0.0)) } else { None },
+        bayas_pequenas: if !nuevo.es_flores { Some(nuevo.bayas_pequenas.unwrap_or(0.0)) } else { None },
+        bayas_grandes_verdes: if !nuevo.es_flores { Some(nuevo.bayas_grandes_verdes.unwrap_or(0.0)) } else { None },
+        fase_1: if !nuevo.es_flores { Some(nuevo.fase_1.unwrap_or(0.0)) } else { None },
+        fase_2: if !nuevo.es_flores { Some(nuevo.fase_2.unwrap_or(0.0)) } else { None },
+        bayas_cremas: if !nuevo.es_flores { Some(nuevo.bayas_cremas.unwrap_or(0.0)) } else { None },
+        bayas_maduras: if !nuevo.es_flores { Some(nuevo.bayas_maduras.unwrap_or(0.0)) } else { None },
+        bayas_cosechables: if !nuevo.es_flores { Some(nuevo.bayas_cosechables.unwrap_or(0.0)) } else { None },
+        plantas_productivas: if !nuevo.es_flores { Some(nuevo.plantas_productivas.unwrap_or(0.0)) } else { None },
+        plantas_no_productivas: if !nuevo.es_flores { Some(nuevo.plantas_no_productivas.unwrap_or(0.0)) } else { None },
+        muestra: Some(nuevo.muestra),
+        observacion: nuevo.observacion.filter(|s| !s.trim().is_empty()),
+        total_organos: Some(total_organos),
+        total_plantas,
+        mflores: None,
+        mfases: None,
+        concatenar: Some(format!("{}-{}-{}", mod_norm, nuevo.turno, nuevo.valvula)),
+        estado: Some("OK".to_string()),
+        row_id: Some(row_id),
+        origen_lote: Some(false),
+    };
+
+    state.bd_hist.push(row.clone());
+    state.cambios_sin_volcar += 1;
+    state.invalidate_baselines();
+    state.persist_bd()?;
+    Ok(row)
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct ConsolidacionResponse {
     pub ok: bool,

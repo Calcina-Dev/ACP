@@ -5,7 +5,7 @@ use crate::engines::auditoria_f2::{
     calcular_total_organos_acp, ConcurrenciaRow, CosechableNoProgRow, DuplicidadRow,
     ErrorDigitacionRow, MalaEvaluacionRow, PlantasTotalesRow,
 };
-use crate::engines::validacion_f1::FueraFechaRow;
+use crate::engines::validacion_f1::{FaltanteRow, FueraFechaRow};
 use crate::models::{ConteoBdRow, KpiCard, ProgramacionRow, RegistroErrorRow};
 
 #[derive(Debug, Clone, Serialize)]
@@ -19,6 +19,7 @@ pub struct ResumenEvaluadorRow {
     pub err_mala_eval: usize,
     pub err_duplicidad: usize,
     pub err_fuera_fecha: usize,
+    pub err_faltante: usize,
     pub err_ubicacion: usize,
     pub err_plantas_totales: usize,
     pub err_concurrencia: usize,
@@ -61,6 +62,7 @@ pub fn calcular_evaluadores(
     concurrencia: &[ConcurrenciaRow],
     cosech_no_prog: &[CosechableNoProgRow],
     ff: &[FueraFechaRow],
+    faltante: &[FaltanteRow],
     registro_errores: &[RegistroErrorRow],
     sem_filtro: Option<i32>,
 ) -> EvaluadoresPayload {
@@ -77,6 +79,7 @@ pub fn calcular_evaluadores(
         mala_keys: HashSet<String>,
         dup_keys: HashSet<String>,
         ff_keys: HashSet<String>,
+        falt_keys: HashSet<String>,
         ubic_keys: HashSet<String>,
         pt_keys: HashSet<String>,
         conc_keys: HashSet<String>,
@@ -98,6 +101,7 @@ pub fn calcular_evaluadores(
             mala_keys: HashSet::new(),
             dup_keys: HashSet::new(),
             ff_keys: HashSet::new(),
+            falt_keys: HashSet::new(),
             ubic_keys: HashSet::new(),
             pt_keys: HashSet::new(),
             conc_keys: HashSet::new(),
@@ -208,6 +212,17 @@ pub fn calcular_evaluadores(
             f.turno,
             f.valvula,
             lab_key(&f.labor)
+        ));
+    }
+    for ft in faltante {
+        let e = get_or_insert(&mut map, &ft.dni_programado, &ft.evaluador_programado, &ft.modulo);
+        e.falt_keys.insert(format!(
+            "{}|{}|{}|{}|{}",
+            ft.modulo,
+            ft.turno,
+            ft.valvula,
+            crate::norm::normalizar_variedad_clave(&ft.variedad),
+            lab_key(&ft.labor)
         ));
     }
 
@@ -504,6 +519,57 @@ pub fn calcular_evaluadores(
             });
         }
     }
+    for ft in faltante {
+        let vk = crate::norm::normalizar_variedad_clave(&ft.variedad);
+        let k = format!(
+            "{}|{}|{}|{}|{}|{}|FALT",
+            ft.dni_programado.trim(),
+            ft.modulo.trim(),
+            ft.turno,
+            ft.valvula,
+            vk,
+            lab_key(&ft.labor)
+        );
+        if seen_reg.insert(k) {
+            let cat_lbl = if ft.estado.to_lowercase().contains("secuencia") {
+                "Secuencia Incompleta".to_string()
+            } else {
+                format!("Faltante ({})", ft.estado)
+            };
+            reg_filtrado.push(RegistroErrorRow {
+                id_error: String::new(),
+                fecha_hora_registro: ts_now.clone(),
+                semana_num: sem_filtro,
+                semana: ft.semana.clone(),
+                fecha: ft.fecha_programada.clone(),
+                dni: ft.dni_programado.clone(),
+                nombres: ft.evaluador_programado.clone(),
+                modulo: ft.modulo.clone(),
+                turno: Some(ft.turno),
+                valvula: Some(ft.valvula),
+                variedad: ft.variedad.clone(),
+                punto: None,
+                labor: ft.labor.clone(),
+                categoria_error: cat_lbl,
+                severidad: if ft.estado.to_lowercase().contains("no ejecutada") {
+                    "Alta (Error)".to_string()
+                } else {
+                    "Media".to_string()
+                },
+                detalle_error_original: format!(
+                    "{} · Prog: {} ptos, Ejec: {} ptos, Falt: {} ptos",
+                    ft.estado, ft.pts_programados, ft.pts_ejecutados, ft.pts_faltantes
+                ),
+                valores_originales: format!(
+                    "Prog: {} | Ejec: {} | Falt: {}",
+                    ft.pts_programados, ft.pts_ejecutados, ft.pts_faltantes
+                ),
+                valores_corregidos: "Pendiente de revisión".to_string(),
+                observacion_datos: ft.estado.clone(),
+                estado_error: "Pendiente de revisión (activo)".to_string(),
+            });
+        }
+    }
     // Filtrar filas internas (LIDER / Restauración) para que el listado en pantalla coincida 1:1 con Consolidado
     reg_filtrado.retain(|r| {
         !r.dni.to_uppercase().starts_with("LIDER:")
@@ -522,11 +588,12 @@ pub fn calcular_evaluadores(
         let err_mala = acc.mala_keys.len();
         let err_dup = acc.dup_keys.len();
         let err_ff = acc.ff_keys.len();
+        let err_falt = acc.falt_keys.len();
         let err_ubic = acc.ubic_keys.len();
         let err_pt = acc.pt_keys.len();
         let err_conc = acc.conc_keys.len();
         let err_cos = acc.cosech_keys.len();
-        let total_err = err_dig + err_mala + err_dup + err_ff + err_ubic + err_pt + err_conc + err_cos;
+        let total_err = err_dig + err_mala + err_dup + err_ff + err_falt + err_ubic + err_pt + err_conc + err_cos;
         let tasa = if total_pts > 0 {
             ((total_err as f64 / total_pts as f64) * 1000.0).round() / 10.0
         } else {
@@ -552,6 +619,7 @@ pub fn calcular_evaluadores(
             err_mala_eval: err_mala,
             err_duplicidad: err_dup,
             err_fuera_fecha: err_ff,
+            err_faltante: err_falt,
             err_ubicacion: err_ubic,
             err_plantas_totales: err_pt,
             err_concurrencia: err_conc,

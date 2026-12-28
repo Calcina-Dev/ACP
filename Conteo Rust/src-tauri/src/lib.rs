@@ -28,12 +28,13 @@ use crate::engines::auditoria_f2::{
 };
 use crate::engines::comparar_prod::{comparar_test_vs_prod, CompararProdPayload};
 use crate::engines::edicion::{
-    consolidar_lote, editar_fila_bd, eliminar_filas_bd, restaurar_borrado_bd,
-    validar_como_correcto_bd, volcar_cambios_bd_a_excel, ConsolidacionResponse, RowPatch,
+    agregar_fila_bd, consolidar_lote, editar_fila_bd, eliminar_filas_bd, restaurar_borrado_bd,
+    validar_como_correcto_bd, volcar_cambios_bd_a_excel, ConsolidacionResponse, NewConteoRow,
+    RowPatch,
 };
 use crate::engines::evaluadores::{calcular_evaluadores, EvaluadoresPayload};
 use crate::engines::mapa::{calcular_mapa_payload, MapaPayload};
-use crate::engines::validacion_f1::{calcular_validacion_f1, ValidacionF1Payload};
+use crate::engines::validacion_f1::{calcular_validacion_f1_con_exec_global, ValidacionF1Payload};
 use crate::io::sync::sincronizar_programaciones;
 use crate::io::xlsx_reader::leer_y_mapear_excel_conteo;
 use crate::io::xlsx_writer::{exportar_tabla_csv, exportar_tabla_xlsx};
@@ -384,9 +385,17 @@ fn get_validacion_f1(
 ) -> Result<ValidacionF1Payload, String> {
     let st = state.read().map_err(|e| e.to_string())?;
     let datos = st.filtrar_bd(&filters);
+    let datos_global = if filters.trabajador.is_some() {
+        let mut f_no_trab = filters.clone();
+        f_no_trab.trabajador = None;
+        st.filtrar_bd(&f_no_trab)
+    } else {
+        datos.clone()
+    };
     let prog = st.filtrar_prog(&filters);
-    Ok(calcular_validacion_f1(
+    Ok(calcular_validacion_f1_con_exec_global(
         &datos,
+        &datos_global,
         &prog,
         &st.prog_bundle.data,
         &filters,
@@ -621,7 +630,11 @@ fn get_modal_tendencia(
     por_turno: Option<bool>,
 ) -> Result<ModalTendenciaPayload, String> {
     let st = state.read().map_err(|e| e.to_string())?;
-    let datos = st.filtrar_bd(&filters);
+    let mut f_modal = filters;
+    if row_ids_scope.is_none() {
+        f_modal.trabajador = None;
+    }
+    let datos = st.filtrar_bd(&f_modal);
     Ok(calcular_modal_tendencia(
         &datos,
         &st.bd_hist,
@@ -641,10 +654,25 @@ fn get_evaluadores(
 ) -> Result<EvaluadoresPayload, String> {
     let st = state.read().map_err(|e| e.to_string())?;
     let datos = st.filtrar_bd(&filters);
+    let datos_global = if filters.trabajador.is_some() {
+        let mut f_no_trab = filters.clone();
+        f_no_trab.trabajador = None;
+        st.filtrar_bd(&f_no_trab)
+    } else {
+        datos.clone()
+    };
     let prog = st.filtrar_prog(&filters);
     let umbral = filters.umbral_mala_eval.unwrap_or(30.0);
 
-    let f1 = calcular_validacion_f1(&datos, &prog, &st.prog_bundle.data, &filters, &st.kmz_valvulas, &st.master_dni);
+    let f1 = calcular_validacion_f1_con_exec_global(
+        &datos,
+        &datos_global,
+        &prog,
+        &st.prog_bundle.data,
+        &filters,
+        &st.kmz_valvulas,
+        &st.master_dni,
+    );
     let base_fl = st.get_baseline(true);
     let base_fa = st.get_baseline(false);
     let cosech_set = st.cosechables_prog_set();
@@ -672,6 +700,7 @@ fn get_evaluadores(
         &conc,
         &cosech_no_prog,
         &f1.fuera_fecha,
+        &f1.faltante,
         &st.registro_errores,
         filters.semana,
     ))
@@ -1400,6 +1429,12 @@ fn editar_fila(state: State<SharedState>, patch: RowPatch) -> Result<ConteoBdRow
 }
 
 #[tauri::command]
+fn agregar_fila(state: State<SharedState>, nuevo: NewConteoRow) -> Result<ConteoBdRow, String> {
+    let mut st = state.write().map_err(|e| e.to_string())?;
+    agregar_fila_bd(&mut st, nuevo).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 fn eliminar_filas(state: State<SharedState>, row_ids: Vec<usize>) -> Result<usize, String> {
     let mut st = state.write().map_err(|e| e.to_string())?;
     eliminar_filas_bd(&mut st, &row_ids).map_err(|e| e.to_string())
@@ -1447,10 +1482,25 @@ fn exportar_reporte_evaluadores_xlsx(
 ) -> Result<String, String> {
     let st = state.read().map_err(|e| e.to_string())?;
     let datos = st.filtrar_bd(&filters);
+    let datos_global = if filters.trabajador.is_some() {
+        let mut f_no_trab = filters.clone();
+        f_no_trab.trabajador = None;
+        st.filtrar_bd(&f_no_trab)
+    } else {
+        datos.clone()
+    };
     let prog = st.filtrar_prog(&filters);
     let umbral = filters.umbral_mala_eval.unwrap_or(30.0);
 
-    let f1 = calcular_validacion_f1(&datos, &prog, &st.prog_bundle.data, &filters, &st.kmz_valvulas, &st.master_dni);
+    let f1 = calcular_validacion_f1_con_exec_global(
+        &datos,
+        &datos_global,
+        &prog,
+        &st.prog_bundle.data,
+        &filters,
+        &st.kmz_valvulas,
+        &st.master_dni,
+    );
     let base_fl = st.get_baseline(true);
     let base_fa = st.get_baseline(false);
     let cosech_set = st.cosechables_prog_set();
@@ -1478,6 +1528,7 @@ fn exportar_reporte_evaluadores_xlsx(
         &conc,
         &cosech_no_prog,
         &f1.fuera_fecha,
+        &f1.faltante,
         &st.registro_errores,
         filters.semana,
     );
@@ -1500,7 +1551,7 @@ fn exportar_reporte_evaluadores_xlsx(
     let h_cons: Vec<String> = vec![
         "DNI", "Evaluador", "Módulos", "Ptos Evaluados", "Total Órganos",
         "Error Digitación", "Mala Evaluación", "Duplicidad", "Plantas", "Concurrencia",
-        "Cosech. No Prog.", "Fuera de Fecha", "Ubicación / Envío", "Total Errores", "Tasa Error %", "Estado",
+        "Cosech. No Prog.", "Fuera de Fecha", "Falt. / Sec.", "Ubicación / Envío", "Total Errores", "Tasa Error %", "Estado",
     ]
     .into_iter()
     .map(String::from)
@@ -1522,6 +1573,7 @@ fn exportar_reporte_evaluadores_xlsx(
                 serde_json::json!(r.err_concurrencia),
                 serde_json::json!(r.err_cosechables),
                 serde_json::json!(r.err_fuera_fecha),
+                serde_json::json!(r.err_faltante),
                 serde_json::json!(r.err_ubicacion),
                 serde_json::json!(r.total_errores),
                 serde_json::json!(r.tasa_error_pct),
@@ -2086,6 +2138,7 @@ pub fn run() {
             get_refresh_test_info,
             actualizar_test_desde_prod,
             editar_fila,
+            agregar_fila,
             eliminar_filas,
             get_papelera_borrados,
             restaurar_borrado,

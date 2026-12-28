@@ -303,6 +303,29 @@ pub fn calcular_validacion_f1(
     kmz_valvulas: &HashMap<String, HashSet<String>>,
     master_dni: &HashMap<String, DniInfo>,
 ) -> ValidacionF1Payload {
+    calcular_validacion_f1_con_exec_global(
+        datos,
+        datos,
+        prog_all,
+        prog_context,
+        filters,
+        kmz_valvulas,
+        master_dni,
+    )
+}
+
+/// Variante que recibe `datos_exec_global` (sin filtro de evaluador) para verificar si las válvulas
+/// programadas ya fueron ejecutadas en campo (aunque las haya cubierto otro evaluador), evitando falsos
+/// "No ejecutada" al filtrar por un evaluador específico.
+pub fn calcular_validacion_f1_con_exec_global(
+    datos: &[ConteoBdRow],
+    datos_exec_global: &[ConteoBdRow],
+    prog_all: &[ProgramacionRow],
+    prog_context: &[ProgramacionRow],
+    filters: &MasterFilters,
+    kmz_valvulas: &HashMap<String, HashSet<String>>,
+    master_dni: &HashMap<String, DniInfo>,
+) -> ValidacionF1Payload {
     let sem_actual = obtener_semana_en_curso_lima();
     let sem_eval = filters.semana.unwrap_or(sem_actual);
     let ahora = now_lima();
@@ -351,6 +374,17 @@ pub fn calcular_validacion_f1(
             r.labor_norm().to_string(),
         );
         exec_by_key.entry(k).or_default().push(r);
+    }
+    let mut exec_by_key_global: HashMap<Key5, Vec<&ConteoBdRow>> = HashMap::new();
+    for r in datos_exec_global {
+        let k = (
+            r.modulo_norm(),
+            r.turno.unwrap_or(0),
+            r.valvula.unwrap_or(0),
+            normalizar_variedad_clave(r.variedad.as_deref().unwrap_or("")),
+            r.labor_norm().to_string(),
+        );
+        exec_by_key_global.entry(k).or_default().push(r);
     }
 
     // 1. FALTANTE (contra programación con corte horario, incluyendo Variedad)
@@ -417,7 +451,7 @@ pub fn calcular_validacion_f1(
             continue;
         }
         let pts_prog_opt = pts_prog_definidos(p);
-        let uniq_ptos: HashSet<i32> = exec_by_key
+        let uniq_ptos: HashSet<i32> = exec_by_key_global
             .get(&k)
             .map(|rows| rows.iter().filter_map(|r| r.punto).collect())
             .unwrap_or_default();
@@ -435,7 +469,7 @@ pub fn calcular_validacion_f1(
                 } else {
                     "Incompleta".to_string()
                 };
-                let (p_env, u_env) = rango_envio(exec_by_key.get(&k));
+                let (p_env, u_env) = rango_envio(exec_by_key_global.get(&k));
                 faltante.push(FaltanteRow {
                     semana: p.semana.clone().unwrap_or_else(|| format!("Sem {}", sem_eval)),
                     dia_programado: p.dia_programado.clone().unwrap_or_default(),
@@ -486,7 +520,7 @@ pub fn calcular_validacion_f1(
     // Si una válvula está programada para HOY (antes de 17:30/18:30, por lo que aún no entra en `prog_corte`)
     // pero el evaluador YA subió registros incompletos (ej. 2 de 3 puntos como M7-T4-V8), debe marcarse
     // inmediatamente como Incompleta / Secuencia incompleta en Faltantes.
-    for (k, rows) in &exec_by_key {
+    for (k, rows) in &exec_by_key_global {
         if prog_corte_keys.contains(k) {
             continue;
         }
