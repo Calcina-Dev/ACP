@@ -1070,7 +1070,10 @@ if (tiene_sap) {
 # ------------------------------------------------------------------------------
 cat("📈 [3/5] Verificando matriz de control de proyecciones semanales (Incremental)...\n")
 
-dir_proy_det <- file.path(ruta_drive_raiz, "Campaña 26-27", "Proyección Semanal", "Proyección Semanal Detallada")
+dir_proy_det_od <- file.path(ruta_drive_raiz, "Campaña 26-27", "Proyección Semanal", "Proyección Semanal Detallada")
+dir_proy_det_g  <- file.path(ruta_gdrive_arandano, "Campaña 26-27", "Proyección Semanal", "Proyección Semanal Detallada")
+dirs_proy_det   <- unique(c(dir_proy_det_od, dir_proy_det_g))
+dirs_proy_det   <- dirs_proy_det[dir.exists(dirs_proy_det)]
 
 leer_proyeccion_excel <- function(f_p, s_num, v_num) {
   hojas <- excel_sheets(f_p)
@@ -1269,8 +1272,10 @@ leer_proyeccion_excel <- function(f_p, s_num, v_num) {
   list(proy = raw_p_proc, fruta = raw_fruta_proc)
 }
 
-if (dir.exists(dir_proy_det)) {
-  archivos_proy <- list.files(dir_proy_det, pattern = "\\.(xlsx|xls)$", full.names = TRUE)
+if (length(dirs_proy_det) > 0) {
+  archivos_proy <- unlist(lapply(dirs_proy_det, function(d) {
+    list.files(d, pattern = "\\.(xlsx|xls)$", full.names = TRUE)
+  }), use.names = FALSE)
   archivos_proy <- archivos_proy[!grepl("^~\\$", basename(archivos_proy))]
   
   sems_proy <- regmatches(basename(archivos_proy), regexec("Semana\\s*([0-9]+)", basename(archivos_proy), ignore.case = TRUE))
@@ -1290,14 +1295,34 @@ if (dir.exists(dir_proy_det)) {
     version   = vers_proy,
     mtime     = f_info$mtime,
     mtime_str = format(f_info$mtime, "%Y-%m-%d %H:%M:%S"),
-    fsize     = as.numeric(f_info$size)
+    fsize     = as.numeric(f_info$size),
+    es_gdrive = startsWith(normalizePath(archivos_proy, winslash = "/", mustWork = FALSE),
+                           normalizePath(dir_proy_det_g, winslash = "/", mustWork = FALSE))
   ) %>%
     filter(!is.na(semana)) %>%
-    arrange(semana, desc(version), desc(mtime)) %>%
+    arrange(semana, desc(version), desc(mtime), es_gdrive) %>%
     group_by(semana) %>%
     slice(1) %>%
     ungroup() %>%
     arrange(semana)
+  
+  # Si la versión más reciente de una semana solo está (o es más nueva) en Google Drive G:, replicarla a OneDrive
+  if (dir.exists(dir_proy_det_od)) {
+    proy_desde_g <- df_archivos_proy %>% filter(es_gdrive)
+    if (nrow(proy_desde_g) > 0) {
+      for (idx_g in seq_len(nrow(proy_desde_g))) {
+        src_g <- proy_desde_g$archivo[idx_g]
+        dst_od <- file.path(dir_proy_det_od, proy_desde_g$nombre[idx_g])
+        debe_copiar <- !file.exists(dst_od) || is.na(file.info(dst_od)$mtime) ||
+          (file.info(src_g)$mtime > file.info(dst_od)$mtime)
+        if (debe_copiar) {
+          cat(sprintf("   🔄 Proyección Sem %02d más reciente en G:; replicando hacia OneDrive: %s\n",
+                      proy_desde_g$semana[idx_g], proy_desde_g$nombre[idx_g]))
+          tryCatch(file.copy(src_g, dst_od, overwrite = TRUE), error = function(e) NULL)
+        }
+      }
+    }
+  }
   
   tiene_cache_valido <- nrow(df_proyecciones_prev) > 0 &&
     nrow(df_manifest_proy_prev) > 0 &&
@@ -1534,7 +1559,7 @@ estado_frecuencias_obj <- leer_rds_seguro(c(
 # 5C. CENSO FINAL 2026 — RANGOS MIN/MAX DE PLANTAS POR VÁLVULA Y VARIEDAD
 # ------------------------------------------------------------------------------
 cat("🌱 [4B/5] Procesando Censo Final 2026 (rangos min/max de plantas por válvula/variedad)...\n")
-ruta_censo_xlsx <- file.path(ruta_drive_raiz, "Campaña 26-27", "Censo", "Censo Final 2026_Revisado solo Proyecciones.xlsx")
+ruta_censo_xlsx <- file.path(ruta_drive_raiz, "Campaña 26-27", "Censo", "Censo Final 2026_Revisado y Cuadrado con Campo.xlsx")
 df_censo_plantas_rango <- tryCatch({
   if (!file.exists(ruta_censo_xlsx)) {
     cat("   ⚠️ No se encontró Censo Final 2026 en:", ruta_censo_xlsx, "\n")
@@ -1592,6 +1617,7 @@ df_censo_plantas_rango <- tryCatch({
     rutas_censo_json <- c(
       file.path(ruta_estado_apps, "censo_plantas_rango.json.gz"),
       "D:/ACP/Conteo Rust/data/censo_plantas_rango.json.gz",
+      "D:/ACP/Conteo Rust/src-tauri/assets/censo_plantas_rango.json.gz",
       "G:/Unidades compartidas/Compartido Proyecciones/3.- Arándano/Proyectos R/estado_apps/censo_plantas_rango.json.gz"
     )
     json_c <- jsonlite::toJSON(res_c, auto_unbox = TRUE, na = "null")
