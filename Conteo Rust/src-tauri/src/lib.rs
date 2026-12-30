@@ -704,7 +704,7 @@ fn get_evaluadores(
         &f1.fuera_fecha,
         &f1.faltante,
         &st.registro_errores,
-        filters.semana,
+        &filters,
     ))
 }
 
@@ -1532,7 +1532,7 @@ fn exportar_reporte_evaluadores_xlsx(
         &f1.fuera_fecha,
         &f1.faltante,
         &st.registro_errores,
-        filters.semana,
+        &filters,
     );
 
     let sem_lbl = filters

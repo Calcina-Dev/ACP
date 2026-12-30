@@ -6,7 +6,7 @@ use crate::engines::auditoria_f2::{
     ErrorDigitacionRow, MalaEvaluacionRow, PlantasTotalesRow,
 };
 use crate::engines::validacion_f1::{FaltanteRow, FueraFechaRow};
-use crate::models::{ConteoBdRow, KpiCard, ProgramacionRow, RegistroErrorRow};
+use crate::models::{ConteoBdRow, KpiCard, MasterFilters, ProgramacionRow, RegistroErrorRow};
 
 #[derive(Debug, Clone, Serialize)]
 pub struct ResumenEvaluadorRow {
@@ -64,8 +64,9 @@ pub fn calcular_evaluadores(
     ff: &[FueraFechaRow],
     faltante: &[FaltanteRow],
     registro_errores: &[RegistroErrorRow],
-    sem_filtro: Option<i32>,
+    filters: &MasterFilters,
 ) -> EvaluadoresPayload {
+    let sem_filtro = filters.semana;
     struct Acc {
         dni: String,
         nombre: String,
@@ -226,10 +227,111 @@ pub fn calcular_evaluadores(
         ));
     }
 
+    let dia_filtro_norm = filters
+        .dia
+        .as_deref()
+        .and_then(|d| crate::norm::normalizar_dia_es(d))
+        .map(|s| s.to_lowercase());
+    let mod_filtro_norm = filters
+        .modulo
+        .as_deref()
+        .map(|m| m.trim().to_string())
+        .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("todos"));
+    let var_filtro_key = filters
+        .variedad
+        .as_deref()
+        .map(crate::norm::normalizar_variedad_clave)
+        .filter(|s| !s.is_empty());
+    let trab_filtro_low = filters
+        .trabajador
+        .as_deref()
+        .map(|t| t.trim().to_lowercase())
+        .filter(|s| !s.is_empty() && s != "todos");
+    let trab_dni_only: Option<String> = trab_filtro_low.as_ref().map(|t| {
+        t.split('-')
+            .next()
+            .unwrap_or(t)
+            .trim()
+            .to_string()
+    });
+    let lab_filtro_low = filters
+        .labor
+        .as_deref()
+        .map(|l| l.trim().to_lowercase())
+        .filter(|s| !s.is_empty() && s != "todas" && s != "todos");
+
+    let reg_match_filters = |r: &RegistroErrorRow| -> bool {
+        if let Some(s) = sem_filtro {
+            if r.semana_num != Some(s) {
+                return false;
+            }
+        }
+        if let Some(ref df) = dia_filtro_norm {
+            let rd = crate::norm::extraer_solo_fecha(&r.fecha).map(|d| {
+                use chrono::Datelike;
+                match d.weekday() {
+                    chrono::Weekday::Mon => "lunes",
+                    chrono::Weekday::Tue => "martes",
+                    chrono::Weekday::Wed => "miércoles",
+                    chrono::Weekday::Thu => "jueves",
+                    chrono::Weekday::Fri => "viernes",
+                    chrono::Weekday::Sat => "sábado",
+                    chrono::Weekday::Sun => "domingo",
+                }
+            });
+            if rd != Some(df.as_str()) {
+                return false;
+            }
+        }
+        if let Some(ref mf) = mod_filtro_norm {
+            let rm = crate::norm::normalizar_modulo_acp(&r.modulo, r.turno);
+            let mf_n = crate::norm::normalizar_modulo_acp(mf, None);
+            if rm != mf_n && r.modulo.trim() != mf.as_str() {
+                return false;
+            }
+        }
+        if let Some(tf) = filters.turno {
+            if r.turno != Some(tf) {
+                return false;
+            }
+        }
+        if let Some(vf) = filters.valvula {
+            if r.valvula != Some(vf) {
+                return false;
+            }
+        }
+        if let Some(ref vk) = var_filtro_key {
+            if crate::norm::normalizar_variedad_clave(&r.variedad) != *vk {
+                return false;
+            }
+        }
+        if let Some(ref tl) = trab_filtro_low {
+            let d_ok = trab_dni_only
+                .as_deref()
+                .map(|d| !d.is_empty() && r.dni.trim().eq_ignore_ascii_case(d))
+                .unwrap_or(false);
+            let n_ok = r.nombres.to_lowercase().contains(tl)
+                || format!("{} - {}", r.dni.trim(), r.nombres.trim())
+                    .to_lowercase()
+                    .contains(tl);
+            if !d_ok && !n_ok {
+                return false;
+            }
+        }
+        if let Some(ref lf) = lab_filtro_low {
+            let wants_fl = lf.contains("flor");
+            let is_fl = r.labor.to_lowercase().contains("flor");
+            if wants_fl != is_fl {
+                return false;
+            }
+        }
+        true
+    };
+
     let mut reg_filtrado: Vec<RegistroErrorRow> = crate::data_store::deduplicar_registro_errores(
         registro_errores
             .iter()
-            .filter(|r| sem_filtro.map(|s| r.semana_num == Some(s)).unwrap_or(true))
+            .filter(|r| reg_match_filters(r))
             .cloned()
             .collect(),
     );

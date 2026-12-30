@@ -1581,6 +1581,8 @@ async function renderAuditoriaDetallada() {
           r.err_mala_eval, r.err_duplicidad, r.err_plantas_totales ?? 0, r.err_concurrencia ?? 0, r.err_cosechables ?? 0, r.err_fuera_fecha, r.err_faltante ?? 0, r.err_ubicacion ?? 0,
           r.total_errores, `${r.tasa_error_pct}%`, { __html: sevPill(r.estado) },
         ]),
+        rawItems: ev.resumen,
+        onRowClick: (r) => openEvaluadorDetalleModal(r, ev, filters),
       });
     } else if (STATE.valSubEv === "registro_originales") {
       renderGenericTable(slot, {
@@ -1640,6 +1642,26 @@ async function renderAuditoriaDetallada() {
           r.posicion, r.dni, r.evaluador, r.modulos, r.puntos_flores, r.puntos_fases,
           r.total_puntos, r.total_organos, r.prom_organos_pto,
         ]),
+        rawItems: ev.ranking,
+        onRowClick: (rk) => {
+          const match = (ev.resumen || []).find(
+            (x) => (rk.dni && x.dni === rk.dni) || x.evaluador === rk.evaluador
+          );
+          openEvaluadorDetalleModal(
+            match || {
+              dni: rk.dni,
+              evaluador: rk.evaluador,
+              modulos: rk.modulos,
+              puntos_evaluados: rk.total_puntos,
+              total_organos: rk.total_organos,
+              total_errores: 0,
+              tasa_error_pct: 0,
+              estado: "Sin incidencias",
+            },
+            ev,
+            filters
+          );
+        },
       });
     }
   } else {
@@ -4194,6 +4216,242 @@ async function openTendenciaModal(modulo, turno, valvula, esFlores, focusRowId, 
 
   const initialRow = payload.filas_actuales.find((r) => r.row_id === focusRowId) || payload.filas_actuales[0];
   renderPointEditor(initialRow);
+}
+
+function openEvaluadorDetalleModal(evRow, evData, filters) {
+  const host = document.getElementById("eval_det_capture_host");
+  const filterBar = document.getElementById("eval_det_filter_bar");
+  const titleEl = document.getElementById("eval_det_title");
+  const subEl = document.getElementById("eval_det_sub");
+  if (!host) return;
+
+  const dniKey = String(evRow.dni || "").trim();
+  const nomKey = String(evRow.evaluador || "").trim().toLowerCase();
+  const erroresEv = (evData?.registro_originales || []).filter((r) => {
+    const dOk = dniKey && String(r.DNI || "").trim() === dniKey;
+    const nOk = nomKey && String(r.Nombres || "").trim().toLowerCase() === nomKey;
+    return dOk || nOk;
+  });
+
+  const rkRow = (evData?.ranking || []).find(
+    (x) => (dniKey && String(x.dni || "").trim() === dniKey) || String(x.evaluador || "").trim().toLowerCase() === nomKey
+  );
+
+  const semTxt = filters?.semana ? `Semana ${filters.semana}` : "Todas las semanas";
+  const filtParts = [semTxt];
+  if (filters?.dia) filtParts.push(filters.dia);
+  if (filters?.modulo) filtParts.push(`Mód. ${filters.modulo}`);
+  if (filters?.turno) filtParts.push(`T${filters.turno}`);
+  if (filters?.variedad) filtParts.push(filters.variedad);
+  if (filters?.labor) filtParts.push(filters.labor);
+  const scopeTxt = filtParts.join(" · ");
+  const fechaGen = new Date().toLocaleString("es-PE");
+
+  if (titleEl) titleEl.textContent = `${evRow.evaluador || evRow.dni} · Reporte Individual`;
+  if (subEl) subEl.textContent = `${scopeTxt} · DNI ${evRow.dni || "—"}`;
+
+  const nCorr = erroresEv.filter((r) => String(r.Estado_Error || "").toLowerCase().includes("corregido")).length;
+  const nPend = erroresEv.length - nCorr;
+
+  const catCounts = new Map();
+  erroresEv.forEach((r) => {
+    const c = String(r.Categoria_Error || "Otro").trim();
+    catCounts.set(c, (catCounts.get(c) || 0) + 1);
+  });
+  let activeCat = "Todos";
+
+  const estadoDot =
+    evRow.estado === "Sin incidencias"
+      ? "#10b981"
+      : evRow.estado === "Aceptable"
+      ? "#3b82f6"
+      : evRow.estado === "Observar"
+      ? "#f59e0b"
+      : "#ef4444";
+
+  const kpiBox = (lbl, val, sub, dot) => `
+    <div style="border:1px solid #e4e4e7;border-radius:10px;padding:11px 13px;background:#fafafa;">
+      <div style="display:flex;align-items:center;gap:6px;font-size:11px;color:#71717a;font-weight:500;">
+        <span style="width:7px;height:7px;border-radius:999px;background:${dot};display:inline-block;"></span>${lbl}
+      </div>
+      <div style="font-size:20px;font-weight:700;color:#09090b;margin-top:3px;letter-spacing:-0.02em;font-variant-numeric:tabular-nums;">${val}</div>
+      ${sub ? `<div style="font-size:10.5px;color:#71717a;margin-top:2px;">${sub}</div>` : ""}
+    </div>`;
+
+  const renderBody = () => {
+    const list = activeCat === "Todos" ? erroresEv : erroresEv.filter((r) => String(r.Categoria_Error || "Otro").trim() === activeCat);
+
+    if (filterBar) {
+      if (catCounts.size > 1) {
+        filterBar.style.display = "flex";
+        const btns = [["Todos", erroresEv.length], ...catCounts.entries()];
+        filterBar.innerHTML = btns
+          .map(
+            ([cat, cnt]) =>
+              `<button type="button" class="rust-subtab-btn ${activeCat === cat ? "is-active" : ""}" data-ev-det-cat="${esc(cat)}" style="padding:4px 10px;font-size:11.5px;">${esc(cat)} <span class="rust-subtab-count">${cnt}</span></button>`
+          )
+          .join("");
+        filterBar.querySelectorAll("[data-ev-det-cat]").forEach((b) => {
+          b.onclick = () => {
+            activeCat = b.getAttribute("data-ev-det-cat") || "Todos";
+            renderBody();
+          };
+        });
+      } else {
+        filterBar.style.display = "none";
+      }
+    }
+
+    const catBreakdownChips = [
+      ["Digitación", evRow.err_digitacion],
+      ["Mala Eval.", evRow.err_mala_eval],
+      ["Duplicidad", evRow.err_duplicidad],
+      ["Plantas", evRow.err_plantas_totales],
+      ["Concurrencia", evRow.err_concurrencia],
+      ["Cosechables", evRow.err_cosechables],
+      ["Fuera Fecha", evRow.err_fuera_fecha],
+      ["Falt./Sec.", evRow.err_faltante],
+      ["Ubic./Envío", evRow.err_ubicacion],
+    ]
+      .filter(([, n]) => Number(n || 0) > 0)
+      .map(
+        ([lbl, n]) =>
+          `<span style="display:inline-flex;align-items:center;gap:5px;padding:3px 9px;border-radius:999px;border:1px solid #e4e4e7;background:#fafafa;font-size:11px;color:#18181b;font-weight:600;font-variant-numeric:tabular-nums;">${esc(lbl)} <b style="color:#dc2626;">${n}</b></span>`
+      )
+      .join("");
+
+    const rowsHtml = list.length
+      ? list
+          .map((r) => {
+            const valv = r.Modulo ? `M${r.Modulo}${r.Turno != null ? `-T${r.Turno}` : ""}${r.Valvula != null ? `-V${r.Valvula}` : ""}` : "—";
+            const pto = r.Punto != null ? ` · P${r.Punto}` : "";
+            const estLow = String(r.Estado_Error || "").toLowerCase();
+            const estBg = estLow.includes("corregido")
+              ? "background:#ecfdf5;color:#047857;border:1px solid #a7f3d0;"
+              : estLow.includes("pendiente")
+              ? "background:#fef2f2;color:#b91c1c;border:1px solid #fecaca;"
+              : "background:#fffbeb;color:#b45309;border:1px solid #fde68a;";
+            return `<tr>
+              <td style="white-space:nowrap;">${sevPill(r.Categoria_Error)}</td>
+              <td class="is-code" style="white-space:nowrap;font-weight:600;">${esc(valv)}${esc(pto)}</td>
+              <td class="is-code" style="white-space:nowrap;color:#52525b;">${esc(r.Fecha || "—")}</td>
+              <td style="font-size:11.5px;color:#3f3f46;">${esc(r.Labor || "—")}</td>
+              <td style="font-size:11.5px;color:#18181b;max-width:250px;">${esc(r.Valores_Originales || r.Detalle_Error_Original || "—")}</td>
+              <td style="font-size:11.5px;color:#047857;max-width:220px;">${esc(r.Valores_Corregidos || "—")}</td>
+              <td style="white-space:nowrap;"><span style="display:inline-block;padding:2px 8px;border-radius:999px;font-size:10.5px;font-weight:600;${estBg}">${esc(r.Estado_Error || "—")}</span></td>
+            </tr>`;
+          })
+          .join("")
+      : `<tr><td colspan="7" style="text-align:center;padding:28px;color:#059669;font-weight:600;font-size:12.5px;">✓ Sin errores registrados para este evaluador en el filtro actual.</td></tr>`;
+
+    host.innerHTML = `
+      <div style="display:flex;align-items:center;justify-content:space-between;padding-bottom:14px;border-bottom:1px solid #e4e4e7;gap:12px;flex-wrap:wrap;">
+        <div style="display:flex;align-items:center;gap:12px;">
+          <img src="assets/logo_cerro_prieto.png" style="height:30px;width:auto;" onerror="this.style.display='none';" />
+          <div>
+            <div style="font-size:16px;font-weight:700;color:#09090b;letter-spacing:-0.02em;">${esc(evRow.evaluador || evRow.dni)}</div>
+            <div style="font-size:11.5px;color:#71717a;margin-top:2px;">DNI ${esc(evRow.dni || "—")} · Módulos: ${esc(evRow.modulos || "—")} · ${esc(scopeTxt)}</div>
+          </div>
+        </div>
+        <div style="display:inline-flex;align-items:center;gap:6px;padding:4px 11px;border-radius:999px;border:1px solid #e4e4e7;background:#fafafa;font-size:11.5px;font-weight:600;color:#18181b;">
+          <span style="width:7px;height:7px;border-radius:999px;background:${estadoDot};display:inline-block;"></span>
+          ${esc(evRow.estado || "Sin incidencias")}
+        </div>
+      </div>
+
+      <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin:14px 0;">
+        ${kpiBox("Puntos Evaluados", evRow.puntos_evaluados ?? 0, rkRow ? `Fl: ${rkRow.puntos_flores} · Fa: ${rkRow.puntos_fases} · ${rkRow.prom_organos_pto} órg/pto` : `${evRow.total_organos ?? 0} órganos`, "#18181b")}
+        ${kpiBox("Total Errores", evRow.total_errores ?? 0, `${erroresEv.length} registro(s) en detalle`, (evRow.total_errores || 0) > 0 ? "#ef4444" : "#10b981")}
+        ${kpiBox("Tasa de Error", `${evRow.tasa_error_pct ?? 0}%`, "Errores / Puntos evaluados", estadoDot)}
+        ${kpiBox("Gestión", `${nCorr} / ${erroresEv.length}`, `${nCorr} corregidos · ${nPend} pendientes`, nPend > 0 ? "#f59e0b" : "#10b981")}
+      </div>
+
+      ${
+        catBreakdownChips
+          ? `<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:12px;">
+              <span style="font-size:11px;font-weight:600;color:#71717a;margin-right:2px;">Desglose:</span>
+              ${catBreakdownChips}
+            </div>`
+          : ""
+      }
+
+      <div style="border:1px solid #e4e4e7;border-radius:10px;overflow:hidden;">
+        <table class="ek-f1-table" style="margin:0;">
+          <thead>
+            <tr>
+              <th>Categoría</th>
+              <th>Válvula / Pto</th>
+              <th>Fecha</th>
+              <th>Labor</th>
+              <th>Valor Original / Detalle</th>
+              <th>Acción / Corrección</th>
+              <th>Estado</th>
+            </tr>
+          </thead>
+          <tbody>${rowsHtml}</tbody>
+        </table>
+      </div>
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-top:10px;font-size:10.5px;color:#a1a1aa;">
+        <span>ACP Conteo & Auditoría · ${esc(STATE.boot?.entorno || "PRODUCCIÓN")}</span>
+        <span>Generado: ${esc(fechaGen)}</span>
+      </div>`;
+  };
+
+  renderBody();
+  openModal("modal_eval_detalle");
+
+  const captureEvalCanvas = () => window.html2canvas(host, { scale: 2, useCORS: true, backgroundColor: "#ffffff" });
+  const safeName = String(evRow.evaluador || evRow.dni || "evaluador").replace(/[^a-zA-Z0-9_-]+/g, "_");
+
+  const btnDl = document.getElementById("btn_dl_eval_det_png");
+  if (btnDl) {
+    btnDl.onclick = async () => {
+      try {
+        const canvas = await captureEvalCanvas();
+        const a = document.createElement("a");
+        a.download = `reporte_${safeName}_Sem${filters?.semana || "Todas"}.png`;
+        a.href = canvas.toDataURL("image/png");
+        a.click();
+        toast("Imagen PNG del evaluador descargada.", "success");
+      } catch (err) {
+        toast("Error descargando PNG: " + err, "error");
+      }
+    };
+  }
+
+  const btnCopy = document.getElementById("btn_copy_eval_det_png");
+  if (btnCopy) {
+    btnCopy.onclick = async () => {
+      const prev = btnCopy.textContent;
+      btnCopy.disabled = true;
+      btnCopy.textContent = "Copiando...";
+      try {
+        const canvas = await captureEvalCanvas();
+        const dataUrl = canvas.toDataURL("image/png");
+        try {
+          await invoke("copiar_imagen_portapapeles", { pngBase64: dataUrl });
+          toast("Reporte del evaluador copiado al portapapeles (Ctrl+V en WhatsApp / Teams).", "success");
+        } catch (_e) {
+          await new Promise((resolve, reject) => {
+            canvas.toBlob(async (blob) => {
+              try {
+                await navigator.clipboard.write([new ClipboardItem({ "image/png": blob })]);
+                resolve();
+              } catch (err) {
+                reject(err);
+              }
+            }, "image/png");
+          });
+          toast("Reporte del evaluador copiado al portapapeles.", "success");
+        }
+      } catch (err) {
+        toast("No se pudo copiar al portapapeles: " + err, "error");
+      } finally {
+        btnCopy.disabled = false;
+        btnCopy.textContent = prev;
+      }
+    };
+  }
 }
 
 function openExportErroresPngModal({ fase, semana, f1, f2Rows, evData }) {
