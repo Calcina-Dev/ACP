@@ -628,6 +628,7 @@ fn get_modal_tendencia(
     es_flores: bool,
     row_ids_scope: Option<Vec<usize>>,
     por_turno: Option<bool>,
+    variedad: Option<String>,
 ) -> Result<ModalTendenciaPayload, String> {
     let st = state.read().map_err(|e| e.to_string())?;
     let mut f_modal = filters;
@@ -644,6 +645,7 @@ fn get_modal_tendencia(
         es_flores,
         row_ids_scope.as_deref(),
         por_turno.unwrap_or(false),
+        variedad.as_deref(),
     ))
 }
 

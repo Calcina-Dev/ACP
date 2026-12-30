@@ -2095,6 +2095,7 @@ impl StageSums {
 
 /// Construye el payload del modal de tendencia histórica (agrupada + por punto P1/P2/P3 + por estadio)
 /// con paridad 1:1 respecto a `construir_serie_historica_valvula` en Conteo R.
+#[allow(clippy::too_many_arguments)]
 pub fn calcular_modal_tendencia(
     datos_actuales: &[ConteoBdRow],
     df_hist: &[ConteoBdRow],
@@ -2104,10 +2105,24 @@ pub fn calcular_modal_tendencia(
     es_flores: bool,
     row_ids_scope: Option<&[usize]>,
     por_turno: bool,
+    variedad_scope: Option<&str>,
 ) -> ModalTendenciaPayload {
     let mut por_sem: HashMap<i32, StageSums> = HashMap::new();
     let mut por_sem_pto: HashMap<(i32, i32), StageSums> = HashMap::new();
-    let mut variedad = String::new();
+    let var_scope_key: Option<String> = variedad_scope
+        .map(normalizar_variedad_clave)
+        .filter(|s| !s.is_empty());
+    let mut variedad = variedad_scope
+        .map(|s| s.trim().to_uppercase())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_default();
+
+    let match_var = |r: &ConteoBdRow| -> bool {
+        match &var_scope_key {
+            Some(vk) => normalizar_variedad_clave(r.variedad.as_deref().unwrap_or("")) == *vk,
+            None => true,
+        }
+    };
 
     let actuales_keys: HashSet<String> = datos_actuales
         .iter()
@@ -2116,6 +2131,7 @@ pub fn calcular_modal_tendencia(
                 && r.modulo_norm() == modulo
                 && r.turno == Some(turno)
                 && r.valvula == Some(valvula)
+                && match_var(r)
         })
         .map(generar_clave_conteo_bd)
         .collect();
@@ -2127,6 +2143,7 @@ pub fn calcular_modal_tendencia(
                 && r.modulo_norm() == modulo
                 && r.turno == Some(turno)
                 && r.valvula == Some(valvula)
+                && match_var(r)
                 && !actuales_keys.contains(&generar_clave_conteo_bd(r))
         })
         .chain(datos_actuales.iter().filter(|r| {
@@ -2134,6 +2151,7 @@ pub fn calcular_modal_tendencia(
                 && r.modulo_norm() == modulo
                 && r.turno == Some(turno)
                 && r.valvula == Some(valvula)
+                && match_var(r)
         }));
 
     for r in merged_iter {
@@ -2234,6 +2252,7 @@ pub fn calcular_modal_tendencia(
                     && r.modulo_norm() == modulo
                     && r.turno == Some(turno)
                     && r.valvula == Some(valvula)
+                    && match_var(r)
             })
             .cloned()
             .collect()

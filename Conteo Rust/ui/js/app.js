@@ -787,7 +787,7 @@ async function renderValidacionTab() {
         r.pts_programados, r.pts_ejecutados, r.excedente, r.evaluadores,
       ]),
       rawItems: f1.sobrante,
-      onRowClick: (r) => openTendenciaModal(r.modulo, r.turno, r.valvula, r.labor.toLowerCase().includes("flor"), r.row_ids[0], "Sobrante", "fase1"),
+      onRowClick: (r) => openTendenciaModal(r.modulo, r.turno, r.valvula, r.labor.toLowerCase().includes("flor"), r.row_ids[0], "Sobrante", "fase1", r),
     });
   } else if (STATE.valSubF1 === "fuera_fecha") {
     renderGenericTable(slot, {
@@ -810,7 +810,7 @@ async function renderValidacionTab() {
         r.dni, r.nombres, { __html: sevPill(r.tipo_incidencia) }, r.detalle,
       ]),
       rawItems: ubicVarFutList,
-      onRowClick: (r) => openTendenciaModal(r.modulo, r.turno, r.valvula, r.labor.toLowerCase().includes("flor"), r.row_id, r.tipo_incidencia, "fase1"),
+      onRowClick: (r) => openTendenciaModal(r.modulo, r.turno, r.valvula, r.labor.toLowerCase().includes("flor"), r.row_id, r.tipo_incidencia, "fase1", r),
     });
   } else if (STATE.valSubF1 === "sin_prog") {
     renderGenericTable(slot, {
@@ -821,7 +821,7 @@ async function renderValidacionTab() {
         r.dni, r.nombres, { __html: sevPill(r.tipo_incidencia) }, r.detalle,
       ]),
       rawItems: sinProgList,
-      onRowClick: (r) => openTendenciaModal(r.modulo, r.turno, r.valvula, r.labor.toLowerCase().includes("flor"), r.row_id, r.tipo_incidencia, "fase1"),
+      onRowClick: (r) => openTendenciaModal(r.modulo, r.turno, r.valvula, r.labor.toLowerCase().includes("flor"), r.row_id, r.tipo_incidencia, "fase1", r),
     });
   } else if (STATE.valSubF1 === "eval_no_asignado") {
     renderGenericTable(slot, {
@@ -898,10 +898,23 @@ async function renderValidacionTab() {
       <div style="padding:14px 16px;display:flex;flex-direction:column;gap:16px;">
         <div style="border:1px solid ${f1.resumen_f1.length > 0 ? "#fecaca" : "#e2e8f0"};border-radius:12px;overflow:hidden;background:#fff;">
           <div style="display:flex;align-items:center;justify-content:space-between;padding:10px 14px;background:#fefefe;border-bottom:1px solid #f1f5f9;">
-            <span style="font-size:12.5px;font-weight:700;color:#0f172a;">01 · Errores de Evaluadores (Ejecución en Campo)</span>
+            <div>
+              <span style="font-size:12.5px;font-weight:700;color:#0f172a;">01 · Errores de Evaluadores (Ejecución en Campo)</span>
+              <span style="font-size:11px;color:#64748b;margin-left:8px;">Haz clic en un evaluador para filtrar el detalle corregible abajo</span>
+            </div>
             <span class="rust-pill ${f1.resumen_f1.length > 0 ? "sev-alta" : "sev-ok"}">${f1.resumen_f1.length} evaluador(es)</span>
           </div>
           <div id="f1_res_tbl"></div>
+        </div>
+        <div style="border:1px solid #e2e8f0;border-radius:12px;overflow:hidden;background:#fff;">
+          <div style="display:flex;align-items:center;justify-content:space-between;padding:10px 14px;background:#fefefe;border-bottom:1px solid #f1f5f9;flex-wrap:wrap;gap:8px;">
+            <div>
+              <span style="font-size:12.5px;font-weight:700;color:#0f172a;">01B · Detalle de Incidencias en Campo (clic para corregir)</span>
+              <span id="f1_res_det_eval_chip" style="margin-left:8px;"></span>
+            </div>
+            <div id="f1_res_det_chips" style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;"></div>
+          </div>
+          <div id="f1_res_det_tbl"></div>
         </div>
         <div style="border:1px solid ${liderRows.length > 0 ? "#ddd6fe" : "#e2e8f0"};border-radius:12px;overflow:hidden;background:#fff;">
           <div style="display:flex;align-items:center;justify-content:space-between;padding:10px 14px;background:#fefefe;border-bottom:1px solid #f1f5f9;">
@@ -912,6 +925,152 @@ async function renderValidacionTab() {
         </div>
       </div>`;
 
+    // Construir lista unificada corregible de incidencias Fase 1 (campo)
+    const f1AllInc = [];
+    (f1.faltante || []).forEach((r) => {
+      f1AllInc.push({
+        _tipo: "faltante",
+        tipoLbl: r.estado || "Faltante",
+        fecha: r.fecha_programada || r.dia_programado || "",
+        modulo: r.modulo,
+        turno: r.turno,
+        valvula: r.valvula,
+        variedad: r.variedad || "",
+        labor: r.labor || "",
+        dni: r.dni_programado || "",
+        evaluador: r.evaluador_programado || "",
+        detalle: `Prog: ${r.pts_programados} · Ejec: ${r.pts_ejecutados} · Falt: ${r.pts_faltantes}`,
+        open: () => openTendenciaModal(r.modulo, r.turno, r.valvula, (r.labor || "").toLowerCase().includes("flor"), null, r.estado || "Faltante", "fase1", r),
+      });
+    });
+    (f1.sobrante || []).forEach((r) => {
+      f1AllInc.push({
+        _tipo: "sobrante",
+        tipoLbl: "Sobrante",
+        fecha: r.fechas || r.dia || "",
+        modulo: r.modulo,
+        turno: r.turno,
+        valvula: r.valvula,
+        variedad: r.variedad || "",
+        labor: r.labor || "",
+        dni: "",
+        evaluador: r.evaluadores || "",
+        detalle: `Prog: ${r.pts_programados} · Ejec: ${r.pts_ejecutados} · Exc: +${r.excedente}`,
+        open: () => openTendenciaModal(r.modulo, r.turno, r.valvula, (r.labor || "").toLowerCase().includes("flor"), r.row_ids?.[0] ?? null, "Sobrante", "fase1", r),
+      });
+    });
+    (ubicVarFutList || []).forEach((r) => {
+      f1AllInc.push({
+        _tipo: "ubic",
+        tipoLbl: r.tipo_incidencia || "Ubicación / Variedad",
+        fecha: r.fecha || "",
+        modulo: r.modulo,
+        turno: r.turno,
+        valvula: r.valvula,
+        variedad: r.variedad || "",
+        labor: r.labor || "",
+        dni: r.dni || "",
+        evaluador: r.nombres || "",
+        detalle: r.detalle || "",
+        open: () => openTendenciaModal(r.modulo, r.turno, r.valvula, (r.labor || "").toLowerCase().includes("flor"), r.row_id ?? null, r.tipo_incidencia, "fase1", r),
+      });
+    });
+    (f1.fuera_fecha || []).forEach((r) => {
+      f1AllInc.push({
+        _tipo: "ff",
+        tipoLbl: "Fuera de Fecha",
+        fecha: r.fecha_eval || "",
+        modulo: r.modulo,
+        turno: r.turno,
+        valvula: r.valvula,
+        variedad: r.variedad || "",
+        labor: r.labor || "",
+        dni: r.dni || "",
+        evaluador: r.nombres || "",
+        detalle: `${r.motivo || ""} (${r.retraso_txt || ""})`,
+        open: () => openTendenciaModal(r.modulo, r.turno, r.valvula, (r.labor || "").toLowerCase().includes("flor"), r.row_id ?? null, "Fuera de Fecha", "fase1", r),
+      });
+    });
+
+    let f1DetTipo = "todos";
+    let f1DetEval = null; // { dni, evaluador }
+
+    const renderF1ResDetalle = () => {
+      const chipsHost = document.getElementById("f1_res_det_chips");
+      const evalChipHost = document.getElementById("f1_res_det_eval_chip");
+      const detHost = document.getElementById("f1_res_det_tbl");
+      if (!detHost) return;
+
+      const byEval = f1DetEval
+        ? f1AllInc.filter((it) => {
+            const dMatch = f1DetEval.dni && it.dni && it.dni.trim() === f1DetEval.dni.trim();
+            const nMatch = f1DetEval.evaluador && it.evaluador.toLowerCase().includes(f1DetEval.evaluador.toLowerCase());
+            return dMatch || nMatch;
+          })
+        : f1AllInc;
+
+      if (evalChipHost) {
+        evalChipHost.innerHTML = f1DetEval
+          ? `<span class="rust-pill sev-media" style="cursor:pointer;" id="btn_clear_f1_res_eval" title="Clic para ver todos">${esc(f1DetEval.evaluador)} ×</span>`
+          : "";
+        const clr = document.getElementById("btn_clear_f1_res_eval");
+        if (clr) {
+          clr.onclick = () => {
+            f1DetEval = null;
+            renderF1ResDetalle();
+          };
+        }
+      }
+
+      const cnts = {
+        todos: byEval.length,
+        faltante: byEval.filter((x) => x._tipo === "faltante").length,
+        sobrante: byEval.filter((x) => x._tipo === "sobrante").length,
+        ubic: byEval.filter((x) => x._tipo === "ubic").length,
+        ff: byEval.filter((x) => x._tipo === "ff").length,
+      };
+      if (chipsHost) {
+        const defs = [
+          ["todos", "Todos", cnts.todos],
+          ["faltante", "Faltantes / Sec.", cnts.faltante],
+          ["sobrante", "Sobrantes", cnts.sobrante],
+          ["ubic", "Ubic. / Var. / Futuro", cnts.ubic],
+          ["ff", "Fuera Fecha", cnts.ff],
+        ];
+        chipsHost.innerHTML = defs
+          .map(
+            ([k, lbl, n]) =>
+              `<button type="button" class="rust-subtab-btn ${f1DetTipo === k ? "is-active" : ""}" data-f1-det-tipo="${k}" style="padding:3px 9px;font-size:11px;">${lbl} <span class="rust-subtab-count">${n}</span></button>`
+          )
+          .join("");
+        chipsHost.querySelectorAll("[data-f1-det-tipo]").forEach((b) => {
+          b.onclick = () => {
+            f1DetTipo = b.dataset.f1DetTipo;
+            renderF1ResDetalle();
+          };
+        });
+      }
+
+      const filtered = f1DetTipo === "todos" ? byEval : byEval.filter((x) => x._tipo === f1DetTipo);
+      renderGenericTable(detHost, {
+        exportName: "fase1_resumen_detalle_corregible",
+        headers: ["Tipo Error", "Fecha", "Mód", "Tur", "Válv", "Variedad", "Labor", "Evaluador", "Detalle"],
+        rows: filtered.map((it) => [
+          { __html: sevPill(it.tipoLbl) },
+          it.fecha,
+          it.modulo,
+          it.turno,
+          it.valvula,
+          it.variedad || "—",
+          it.labor,
+          it.evaluador || it.dni || "—",
+          it.detalle,
+        ]),
+        rawItems: filtered,
+        onRowClick: (it) => it.open(),
+      });
+    };
+
     const headersF1 = ["DNI", "Evaluador", "Líder Módulo", "Módulos", "Faltantes", "Sobrantes", "Fuera Fecha", "Ubic. / Futuro", "Total Incidencias"];
     const rowsF1 = f1.resumen_f1.map((r) => [
       r.dni, r.evaluador, r.lider_modulo || "—", r.modulos, r.faltantes, r.sobrantes,
@@ -921,7 +1080,14 @@ async function renderValidacionTab() {
       exportName: "fase1_resumen_evaluadores",
       headers: headersF1,
       rows: rowsF1,
+      rawItems: f1.resumen_f1,
+      onRowClick: (r) => {
+        f1DetEval = { dni: r.dni, evaluador: r.evaluador };
+        renderF1ResDetalle();
+        document.getElementById("f1_res_det_tbl")?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+      },
     });
+    renderF1ResDetalle();
     renderGenericTable(document.getElementById("f1_res_lider_tbl"), {
       exportName: "fase1_resumen_lideres",
       headers: ["Líder de Módulo", "Motivo", "Válvula", "Fecha", "Evaluador", "Programado", "Pts Conteo", "Pts Fases", "Total"],
@@ -2348,6 +2514,11 @@ async function openTendenciaModal(modulo, turno, valvula, esFlores, focusRowId, 
   const isConcPre = categoriaError === "Concurrencia de Datos";
   const isTurnoPlantasPre =
     categoriaError === "Digitación" && String(ctxRow?.detalle || "").includes("[Turno ");
+  const isVarErrPre = String(categoriaError || "").toLowerCase().includes("variedad");
+  const variedadScope =
+    !isConcPre && !isTurnoPlantasPre && !isVarErrPre
+      ? String(ctxRow?.variedad || ctxRow?.VARIEDAD || "").trim() || null
+      : null;
   const payload = await invoke("get_modal_tendencia", {
     filters,
     modulo,
@@ -2356,6 +2527,7 @@ async function openTendenciaModal(modulo, turno, valvula, esFlores, focusRowId, 
     esFlores,
     rowIdsScope: isConcPre && ctxRow?.row_ids?.length ? ctxRow.row_ids : null,
     porTurno: isTurnoPlantasPre ? true : null,
+    variedad: variedadScope,
   });
 
   // Determinar si es modal de corrección Fase 1 (sin gráfico de tendencia ni "Validar como correcto")
