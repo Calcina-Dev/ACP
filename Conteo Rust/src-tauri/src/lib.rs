@@ -842,7 +842,11 @@ fn upload_reporte_excel(
     let _ = fs::remove_file(&tmp_path);
 
     let mut st = state.write().map_err(|e| e.to_string())?;
-    let existing_keys: HashSet<String> = st.bd_hist.iter().map(generar_clave_conteo_bd).collect();
+    let mut existing_obs_by_key: std::collections::HashMap<String, Option<String>> =
+        std::collections::HashMap::with_capacity(st.bd_hist.len());
+    for hr in &st.bd_hist {
+        existing_obs_by_key.insert(generar_clave_conteo_bd(hr), hr.observacion.clone());
+    }
     // Claves canónicas originales de registros ya editados/reemplazados o eliminados en Papelera:
     // si el reporte del servidor vuelve a traer el envío malo original (en cualquier formato de fecha), se omite automáticamente.
     let claves_ya_corregidas: HashSet<String> = st
@@ -853,6 +857,24 @@ fn upload_reporte_excel(
                 crate::norm::normalizar_clave_conteo_bd_str(&b.clave_bd),
                 generar_clave_conteo_bd(&b.registro),
             ]
+        })
+        .collect();
+    // Puntos que ya fueron editados/corregidos en sitio (misma clave en `bd_hist`, registrados como "Corregido" en `registro_errores`):
+    // si el reporte acumulado semanal vuelve a traer la fila cruda sin editar, se omite para no revertir la corrección.
+    let puntos_editados_bd: HashSet<(Option<i32>, String, Option<i32>, Option<i32>, String, Option<i32>, bool)> = st
+        .registro_errores
+        .iter()
+        .filter(|re| re.estado_error.to_lowercase().contains("corregido"))
+        .map(|re| {
+            (
+                re.semana_num,
+                crate::norm::normalizar_modulo_acp(&re.modulo, re.turno),
+                re.turno,
+                re.valvula,
+                crate::norm::normalizar_variedad_clave(&re.variedad),
+                re.punto,
+                re.labor.to_lowercase().contains("flor"),
+            )
         })
         .collect();
 
@@ -868,16 +890,52 @@ fn upload_reporte_excel(
             n_omitidas_edit += 1;
             continue;
         }
+        if let Some(old_obs_opt) = existing_obs_by_key.get(&k) {
+            let pt_key = (
+                r.semana_num(),
+                r.modulo_norm(),
+                r.turno,
+                r.valvula,
+                crate::norm::normalizar_variedad_clave(r.variedad.as_deref().unwrap_or("")),
+                r.punto,
+                r.es_flores(),
+            );
+            // Si este punto ya fue editado/corregido en bd_hist, omitir la fila cruda del reporte acumulado
+            if puntos_editados_bd.contains(&pt_key) {
+                n_omitidas_edit += 1;
+                continue;
+            }
+            // Preservar etiquetas "Validado correcto (...)" ya aprobadas en bd_hist para que no reaparezcan errores cerrados
+            if let Some(ref old_obs) = old_obs_opt {
+                let val_tags: Vec<String> = old_obs
+                    .split('|')
+                    .map(|p| p.trim())
+                    .filter(|p| p.to_lowercase().contains("validado correcto"))
+                    .map(|p| p.to_string())
+                    .collect();
+                if !val_tags.is_empty() {
+                    let mut cur = r.observacion.clone().unwrap_or_default();
+                    for t in val_tags {
+                        if !cur.to_lowercase().contains(&t.to_lowercase()) {
+                            cur = if cur.trim().is_empty() {
+                                t
+                            } else {
+                                format!("{} | {}", cur.trim(), t)
+                            };
+                        }
+                    }
+                    r.observacion = Some(cur);
+                }
+            }
+            n_dup += 1;
+        } else {
+            n_nuevas += 1;
+        }
         r.row_id = Some(st.next_row_id);
         st.next_row_id += 1;
         r.origen_lote = Some(true);
         if let Some(s) = r.semana_num() {
             sems.insert(s);
-        }
-        if existing_keys.contains(&k) {
-            n_dup += 1;
-        } else {
-            n_nuevas += 1;
         }
         filtradas.push(r);
     }
